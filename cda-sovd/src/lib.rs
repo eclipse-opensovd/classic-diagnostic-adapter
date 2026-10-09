@@ -45,6 +45,7 @@ pub use crate::sovd::{
     SovdLockStateProvider, error::VendorErrorCode, locks::Locks,
     request_guard::install_http_restriction_guard,
 };
+pub mod api_config;
 pub mod dynamic_router;
 mod openapi;
 mod request_log;
@@ -63,6 +64,8 @@ pub enum WebServerConfig {
 
 /// Static configuration for vehicle SOVD routes.
 pub struct VehicleConfig {
+    /// SOVD API base path used by the vehicle routes.
+    pub api_config: api_config::SovdApiConfig,
     pub flash_files_path: String,
     /// Default functional class used to resolve the flash services 0x34, 0x36 and 0x37.
     pub flash_functional_class_default: String,
@@ -101,7 +104,30 @@ pub async fn launch_webserver<F>(
 where
     F: Future<Output = ()> + Clone + Send + 'static,
 {
-    let dynamic_router = DynamicRouter::new();
+    launch_webserver_with_api_config(
+        config,
+        binary_encoding,
+        &api_config::SovdApiConfig::default(),
+        shutdown_signal,
+    )
+    .await
+}
+
+/// Like [`launch_webserver`], using the supplied SOVD API configuration.
+///
+/// # Errors
+/// Will return `Err` in case that the webserver couldn't be launched.
+#[tracing::instrument(skip(config, shutdown_signal))]
+pub async fn launch_webserver_with_api_config<F>(
+    config: WebServerConfig,
+    binary_encoding: cda_interfaces::BinaryEncoding,
+    api_config: &api_config::SovdApiConfig,
+    shutdown_signal: F,
+) -> Result<(DynamicRouter, tokio::task::JoinHandle<()>), DoipGatewaySetupError>
+where
+    F: Future<Output = ()> + Clone + Send + 'static,
+{
+    let dynamic_router = DynamicRouter::with_api_config(api_config.clone());
     let dynamic_router_for_service = dynamic_router.clone();
     let service = tower::service_fn(move |request: Request<axum::body::Body>| {
         let dr = dynamic_router_for_service.clone();
@@ -216,6 +242,7 @@ where
     sovd::apps::sovd2uds::operations::doip_connect_ecu::register_operation(
         dynamic_router,
         resources.doip_connect.as_ref(),
+        &config.api_config,
     )
     .await;
     let vehicle_router = build_vehicle_routes::<T, S>(config, resources)
@@ -223,12 +250,18 @@ where
         .map_err(|e| DoipGatewaySetupError::ServerError(e.to_string()))?;
 
     dynamic_router
-        .register_bulk_data_category(sovd::apps::sovd2uds::bulk_data::FLASHFILES_PATH)
+        .register_bulk_data_category(
+            &dynamic_router
+                .api_config()
+                .path("/apps/sovd2uds/bulk-data/flashfiles"),
+        )
         .await;
 
     dynamic_router
         .register_data_resource(
-            cda_interfaces::topology::NETWORK_STRUCTURE_ROUTE,
+            &dynamic_router
+                .api_config()
+                .path(cda_interfaces::topology::NETWORK_STRUCTURE_PATH),
             sovd::apps::sovd2uds::data::NETWORKSTRUCTURE_CATEGORY,
         )
         .await;
@@ -259,7 +292,8 @@ where
     T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone + Send + Sync + 'static,
     S: SecurityPluginLoader,
 {
-    let paths_filter = sovd::vehicle_openapi_paths_filter(resources.ecu_uds.clone());
+    let paths_filter =
+        sovd::vehicle_openapi_paths_filter(resources.ecu_uds.clone(), config.api_config.clone());
     // aide collects the schema definitions of the documentation in a thread-local context.
     // Build and finish the routes on one thread, so the definitions are not split across
     // threads when the task moves to another thread at an `.await` (e.g. during a runtime
@@ -271,13 +305,8 @@ where
         dynamic_router::reset_openapi_generation();
         runtime.block_on(
             sovd::route::<T, S>(
-                config.functional_group_config,
-                config.components_config,
+                config,
                 &resources.ecu_uds,
-                sovd::FlashConfig {
-                    files_path: config.flash_files_path,
-                    functional_class_default: config.flash_functional_class_default,
-                },
                 resources.locks,
                 resources.communication_access,
                 resources.doip_connect,
@@ -308,6 +337,7 @@ where
     L: cda_interfaces::runtime_update_api::LockStateProvider,
 {
     let route_state = RuntimeUpdateRouteState {
+        api_config: dynamic_router.api_config().clone(),
         plugin,
         vehicle_lock_states: lock_state,
         retry_after,
@@ -323,11 +353,15 @@ where
         .add_routes(aide::axum::ApiRouter::from(router))
         .await;
     for path in sovd::apps::sovd2uds::bulk_data::runtimefiles::CATEGORY_PATHS {
-        dynamic_router.register_bulk_data_category(path).await;
+        dynamic_router
+            .register_bulk_data_category(&dynamic_router.api_config().path(path))
+            .await;
     }
     dynamic_router
         .register_operation(
-            sovd::apps::sovd2uds::operations::runtimefilesupdate::PATH,
+            &dynamic_router
+                .api_config()
+                .path("/apps/sovd2uds/operations/runtimefilesupdate"),
             true,
         )
         .await;
@@ -347,6 +381,7 @@ pub async fn add_vehicle_topology_routes<S: SecurityPluginLoader>(
     retry_after: Duration,
 ) -> RouteHandle {
     let state = sovd::apps::sovd2uds::operations::networkreset::VehicleTopologyRouteState {
+        api_config: dynamic_router.api_config().clone(),
         plugin,
         locks,
         retry_after,
@@ -354,7 +389,12 @@ pub async fn add_vehicle_topology_routes<S: SecurityPluginLoader>(
     let router = sovd::apps::sovd2uds::operations::networkreset::routes::<S>(state);
     let handle = dynamic_router.add_routes(router).await;
     dynamic_router
-        .register_operation(sovd::apps::sovd2uds::operations::networkreset::PATH, true)
+        .register_operation(
+            &dynamic_router
+                .api_config()
+                .path("/apps/sovd2uds/operations/networkreset"),
+            true,
+        )
         .await;
     tracing::info!("Vehicle topology routes added to webserver");
     handle
@@ -362,11 +402,15 @@ pub async fn add_vehicle_topology_routes<S: SecurityPluginLoader>(
 
 /// Routes that remain available while an update execution blocks other HTTP requests.
 #[must_use]
-pub fn routes_accessible_during_update() -> Vec<HttpRouteMatcher> {
-    sovd::apps::sovd2uds::operations::runtimefilesupdate::routes_accessible_during_update()
+pub fn routes_accessible_during_update(
+    api_config: &api_config::SovdApiConfig,
+) -> Vec<HttpRouteMatcher> {
+    sovd::apps::sovd2uds::operations::runtimefilesupdate::routes_accessible_during_update(
+        api_config,
+    )
 }
 
-/// SOVD API version served under `/vehicle/v15`.
+/// SOVD API version served by the adapter.
 pub const SOVD_API_VERSION: &str = "1.1.0";
 
 /// Registers version endpoints using consistent implementation and API version information.
@@ -394,30 +438,43 @@ impl VersionRegistrar {
         }
     }
 
-    /// Registers the standard `/version-info` endpoint.
-    pub async fn register_version_info(&self, dynamic_router: &DynamicRouter) {
-        const BASE_URI: &str = "/vehicle/v15";
-
+    /// Registers the standard `version-info` resource at the API's parent path.
+    pub async fn register_version_info(
+        &self,
+        dynamic_router: &DynamicRouter,
+        api_config: &api_config::SovdApiConfig,
+    ) {
+        let sovd_info = vec![version_info::SovdInfo {
+            version: api_config::SOVD_STANDARD_VERSION.to_owned(),
+            base_uri: api_config.base_path.clone(),
+            vendor_info: version_info::VendorInfo {
+                name: self.vendor_name.clone(),
+                version: self.implementation_version.clone(),
+                commit: self.commit.clone(),
+                build_date: self.build_date.clone(),
+            },
+        }];
         let version_info = version_info::VersionInfo {
-            sovd_info: vec![version_info::SovdInfo {
-                version: SOVD_API_VERSION.to_owned(),
-                base_uri: BASE_URI.to_owned(),
-                vendor_info: version_info::VendorInfo {
-                    name: self.vendor_name.clone(),
-                    version: self.implementation_version.clone(),
-                    commit: self.commit.clone(),
-                    build_date: self.build_date.clone(),
-                },
-            }],
+            sovd_info,
             schema: Some(sovd::create_schema!(version_info::VersionInfo)),
         };
-        sovd::static_data::add_static_data_endpoint(
-            dynamic_router,
-            version_info,
-            "/version-info",
-            "identData",
-        )
-        .await;
+        let parent = api_config
+            .base_path
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| parent);
+        let mut paths = vec!["/version-info".to_owned()];
+        if !parent.is_empty() {
+            paths.push(format!("{parent}/version-info"));
+        }
+        for path in &paths {
+            sovd::static_data::add_static_data_endpoint(
+                dynamic_router,
+                version_info.clone(),
+                path,
+                "identData",
+            )
+            .await;
+        }
     }
 
     /// Registers a vendor-specific version data endpoint at `path`.

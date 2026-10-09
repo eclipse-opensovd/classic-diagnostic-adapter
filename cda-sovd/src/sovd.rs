@@ -21,6 +21,7 @@ use std::{
 pub mod request_guard;
 
 use aide::{
+    UseApi,
     axum::{
         ApiRouter as Router,
         routing::{self, get_with},
@@ -54,6 +55,7 @@ use error::{ApiError, api_error_from_diag_response};
 use http::{Uri, header};
 use indexmap::IndexMap;
 pub use locks::Locks;
+use opensovd_axum_extra::ExtractHost;
 use schemars::Schema;
 use sovd_interfaces::{
     IncludeSchemaQuery, Resource,
@@ -690,6 +692,7 @@ pub(crate) fn remove_reserved_execution<E>(
 
 #[derive(Clone)]
 pub(crate) struct WebserverState<T: UdsEcu + Clone> {
+    api_config: crate::api_config::SovdApiConfig,
     uds: T,
     locks: Arc<Locks>,
     flash_data: Arc<RwLock<sovd_interfaces::sovd2uds::FileList>>,
@@ -759,20 +762,10 @@ pub(crate) fn data_list_response(data: Vec<(String, String)>, include_schema: bo
         .into_response()
 }
 
-/// Flash API related configuration.
-pub struct FlashConfig {
-    /// Folder that contains the flash files.
-    pub files_path: String,
-    /// Functional class used to resolve the flash services when the client provides none.
-    pub functional_class_default: String,
-}
-
-const COMPONENTS_PATH: &str = "/vehicle/v15/components";
-
 /// Returns the ECU name and mode id if `path` is the path of a single ECU mode,
 /// i.e. `/vehicle/v15/components/{ecu}/modes/{mode}`.
-fn ecu_mode_path(path: &str) -> Option<(&str, &str)> {
-    let rest = path.strip_prefix(COMPONENTS_PATH)?.strip_prefix('/')?;
+fn ecu_mode_path<'a>(path: &'a str, components_path: &str) -> Option<(&'a str, &'a str)> {
+    let rest = path.strip_prefix(components_path)?.strip_prefix('/')?;
     let (ecu, mode) = rest.split_once("/modes/")?;
     (!ecu.is_empty() && !ecu.contains('/') && !mode.is_empty() && !mode.contains('/'))
         .then_some((ecu, mode))
@@ -791,13 +784,15 @@ fn ecu_mode_path(path: &str) -> Option<(&str, &str)> {
 /// yet are documented without their optional modes.
 pub(crate) fn vehicle_openapi_paths_filter<T: UdsEcu + Clone + Send + Sync + 'static>(
     uds: T,
+    api_config: crate::api_config::SovdApiConfig,
 ) -> crate::OpenApiPathsFilter {
     Arc::new(move |paths: Vec<String>| {
         let uds = uds.clone();
+        let components_path = api_config.path("/components");
         Box::pin(async move {
             let mut hidden = HashSet::new();
             for path in paths {
-                let Some((ecu, mode)) = ecu_mode_path(&path) else {
+                let Some((ecu, mode)) = ecu_mode_path(&path, &components_path) else {
                     continue;
                 };
                 if !components::ecu::modes::is_mode_available(
@@ -820,25 +815,24 @@ pub async fn route<
     T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone,
     S: SecurityPluginLoader,
 >(
-    functional_group_config: FunctionalDescriptionConfig,
-    components_config: ComponentsConfig,
+    config: crate::VehicleConfig,
     uds: &T,
-    flash_config: FlashConfig,
     locks: Arc<Locks>,
     communication_access: Arc<dyn CommunicationAccess>,
     doip_connect: Option<Arc<dyn DoipConnect>>,
 ) -> ApiRoutes {
     let flash_data = Arc::new(RwLock::new(sovd_interfaces::sovd2uds::FileList {
         files: Vec::new(),
-        path: Some(PathBuf::from(flash_config.files_path)),
+        path: Some(PathBuf::from(config.flash_files_path)),
         schema: None,
     }));
     let state = WebserverState {
+        api_config: config.api_config,
         uds: uds.clone(),
         locks,
         flash_data: Arc::clone(&flash_data),
-        flash_functional_class_default: Arc::from(flash_config.functional_class_default),
-        components_config: Arc::new(RwLock::new(components_config)),
+        flash_functional_class_default: Arc::from(config.flash_functional_class_default),
+        components_config: Arc::new(RwLock::new(config.components_config)),
         communication_access,
         doip_connect,
     };
@@ -846,7 +840,7 @@ pub async fn route<
     let mut ecu_docs = FinishedDocs::default();
     let router = components_route::<T>(state.clone(), &mut ecu_docs).await;
 
-    let router = vehicle_route::<T, S>(state, router, functional_group_config)
+    let router = vehicle_route::<T, S>(state, router, config.functional_group_config)
         .await
         .layer(middleware::from_fn(security_plugin_middleware::<S>))
         .with_state(uds.clone());
@@ -858,8 +852,11 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
     router: Router<WebserverState<T>>,
     functional_group_config: FunctionalDescriptionConfig,
 ) -> Router<T> {
+    let network_structure_path = state
+        .api_config
+        .path(cda_interfaces::topology::NETWORK_STRUCTURE_PATH);
     let router = router.nest_api_service(
-        "/vehicle/v15/functions",
+        &state.api_config.path("/functions"),
         functions::functional_groups::create_functional_group_routes(
             state.clone(),
             functional_group_config,
@@ -872,12 +869,12 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
     let router = apps::sovd2uds::operations::doip_connect_ecu::add_routes(router, &state);
     router
         .api_route(
-            "/vehicle/v15/locks",
+            &state.api_config.path("/locks"),
             routing::post_with(locks::vehicle::post, locks::vehicle::docs_post)
                 .get_with(locks::vehicle::get, locks::vehicle::docs_get),
         )
         .api_route(
-            "/vehicle/v15/locks/{lock}",
+            &state.api_config.path("/locks/{lock}"),
             routing::get_with(locks::vehicle::lock::get, locks::vehicle::lock::docs_get)
                 .put_with(locks::vehicle::lock::put, locks::vehicle::lock::docs_put)
                 .delete_with(
@@ -885,36 +882,42 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
                     locks::vehicle::lock::docs_delete,
                 ),
         )
-        .route("/vehicle/v15", routing::get(vehicle::get))
-        .route(vehicle::DATA_PATH, routing::get(vehicle::data_get))
-        .route("/vehicle/v15/apps", routing::get(apps::get))
+        .route(&state.api_config.base_path, routing::get(vehicle::get))
         .route(
-            "/vehicle/v15/apps/sovd2uds",
+            &state.api_config.path("/data"),
+            routing::get(vehicle::data_get),
+        )
+        .route(&state.api_config.path("/apps"), routing::get(apps::get))
+        .route(
+            &state.api_config.path("/apps/sovd2uds"),
             routing::get(apps::sovd2uds::get),
         )
         .route(
-            apps::sovd2uds::DATA_PATH,
+            &state.api_config.path("/apps/sovd2uds/data"),
             routing::get(apps::sovd2uds::data_get),
         )
         .route(
-            apps::sovd2uds::BULK_DATA_PATH,
+            &state.api_config.path("/apps/sovd2uds/bulk-data"),
             routing::get(apps::sovd2uds::bulk_data::get),
         )
         .route(
-            apps::sovd2uds::OPERATIONS_PATH,
+            &state.api_config.path("/apps/sovd2uds/operations"),
             routing::get(apps::sovd2uds::operations_get),
         )
         .api_route(
-            "/vehicle/v15/apps/sovd2uds/bulk-data/flashfiles",
+            &state.api_config.path("/apps/sovd2uds/bulk-data/flashfiles"),
             routing::get_with(
                 apps::sovd2uds::bulk_data::flash_files::get,
                 apps::sovd2uds::bulk_data::flash_files::docs_get,
             ),
         )
-        .route("/vehicle/v15/authorize", routing::post(S::authorize))
+        .route(
+            &state.api_config.path("/authorize"),
+            routing::post(S::authorize),
+        )
         .with_state(state)
         .api_route(
-            cda_interfaces::topology::NETWORK_STRUCTURE_ROUTE,
+            &network_structure_path,
             routing::get_with(
                 apps::sovd2uds::data::networkstructure::get::<T>,
                 apps::sovd2uds::data::networkstructure::docs_get,
@@ -924,11 +927,12 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
 
 async fn get_components<T: UdsEcu + SchemaProvider + Clone>(
     State(state): State<WebserverState<T>>,
+    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
     WithRejection(Query(query), _): WithRejection<Query<IncludeSchemaQuery>, ApiError>,
 ) -> Response {
-    fn ecu_to_resource(ecu: String) -> Resource {
+    fn ecu_to_resource(ecu: String, base_path: &str, host: &str) -> Resource {
         Resource {
-            href: format!("http://localhost:20002/Vehicle/v15/components/{ecu}"),
+            href: format!("http://{host}{base_path}/components/{ecu}"),
             id: ecu.to_lowercase(),
             name: ecu,
             translation_id: None,
@@ -943,7 +947,7 @@ async fn get_components<T: UdsEcu + SchemaProvider + Clone>(
             .get_ecus_with_sds(true, conditions)
             .await
             .into_iter()
-            .map(ecu_to_resource)
+            .map(|ecu| ecu_to_resource(ecu, &state.api_config.base_path, &host))
             .collect::<Vec<_>>();
         additional_fields.insert(key.to_owned(), items);
     }
@@ -966,7 +970,10 @@ async fn get_components<T: UdsEcu + SchemaProvider + Clone>(
     (
         StatusCode::OK,
         Json(ComponentsResponse::<Resource> {
-            items: ecus.into_iter().map(ecu_to_resource).collect::<Vec<_>>(),
+            items: ecus
+                .into_iter()
+                .map(|ecu| ecu_to_resource(ecu, &state.api_config.base_path, &host))
+                .collect::<Vec<_>>(),
             additional_fields,
             schema,
         }),
@@ -996,8 +1003,10 @@ async fn components_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + C
     state: WebserverState<T>,
     ecu_docs: &mut FinishedDocs,
 ) -> Router<WebserverState<T>> {
-    let mut router =
-        Router::new().api_route(COMPONENTS_PATH, get_with(get_components, docs_components));
+    let mut router = Router::new().api_route(
+        &state.api_config.path("/components"),
+        get_with(get_components, docs_components),
+    );
     let mut ecus = state.uds.get_physical_ecus().await;
     for ecu_name in ecus.drain(0..) {
         let (ecu_path, nested) = ecu_route::<T>(&ecu_name, &state);
@@ -1025,7 +1034,7 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
         flash_data: Arc::clone(&state.flash_data),
         flash_functional_class_default: Arc::clone(&state.flash_functional_class_default),
     };
-    let ecu_path = format!("{COMPONENTS_PATH}/{ecu_lower}");
+    let ecu_path = state.api_config.path(&format!("/components/{ecu_lower}"));
 
     let router = Router::new()
         .api_route(
@@ -1239,39 +1248,6 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
                 x_sovd2uds_download::transferexit::docs_put,
             ),
         )
-        .route(
-            "/x-sovd2uds-bulk-data",
-            routing::get(x_sovd2uds_bulk_data::get),
-        )
-        .api_route(
-            "/x-sovd2uds-bulk-data/mdd-embedded-files",
-            routing::get_with(
-                x_sovd2uds_bulk_data::mdd_embedded_files::get,
-                x_sovd2uds_bulk_data::mdd_embedded_files::docs_get,
-            ),
-        )
-        .api_route(
-            "/x-sovd2uds-bulk-data/mdd-embedded-files/{id}",
-            routing::get_with(
-                x_sovd2uds_bulk_data::mdd_embedded_files::id::get,
-                x_sovd2uds_bulk_data::mdd_embedded_files::id::docs_get,
-            ),
-        )
-        .route("/bulk-data", routing::get(x_sovd2uds_bulk_data::get))
-        .api_route(
-            "/bulk-data/mdd-embedded-files",
-            routing::get_with(
-                x_sovd2uds_bulk_data::mdd_embedded_files::get,
-                x_sovd2uds_bulk_data::mdd_embedded_files::docs_get,
-            ),
-        )
-        .api_route(
-            "/bulk-data/mdd-embedded-files/{id}",
-            routing::get_with(
-                x_sovd2uds_bulk_data::mdd_embedded_files::id::get,
-                x_sovd2uds_bulk_data::mdd_embedded_files::id::docs_get,
-            ),
-        )
         .api_route(
             "/faults",
             routing::get_with(faults::get, faults::docs_get)
@@ -1281,14 +1257,61 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
             "/faults/{id}",
             routing::get_with(faults::id::get, faults::id::docs_get)
                 .delete_with(faults::id::delete, faults::id::docs_delete),
-        );
-
-    let router = router
-        .with_state(ecu_state)
+        )
+        .with_state(ecu_state.clone())
         .with_path_items(crate::openapi::defunct_lock_path)
         .with_path_items(|op| op.tag(ecu_name));
 
-    (ecu_path, router)
+    (
+        ecu_path,
+        router.merge(bulk_data_routes(ecu_state, ecu_name)),
+    )
+}
+
+/// Bulk-data routes (Table 7). They are also served under the former
+/// `x-sovd2uds-bulk-data` path, so existing clients keep working.
+fn bulk_data_routes<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
+    ecu_state: WebserverEcuState<T>,
+    ecu_name: &str,
+) -> Router {
+    [
+        (x_sovd2uds_bulk_data::BULK_DATA_PATH, false),
+        (x_sovd2uds_bulk_data::DEPRECATED_BULK_DATA_PATH, true),
+    ]
+    .into_iter()
+    .fold(Router::new(), |router, (prefix, deprecated)| {
+        router
+            .route(prefix, routing::get(x_sovd2uds_bulk_data::get))
+            .api_route(
+                &format!("{prefix}/mdd-embedded-files"),
+                routing::get_with(x_sovd2uds_bulk_data::mdd_embedded_files::get, move |op| {
+                    mark_deprecated(
+                        x_sovd2uds_bulk_data::mdd_embedded_files::docs_get(op),
+                        deprecated,
+                    )
+                }),
+            )
+            .api_route(
+                &format!("{prefix}/mdd-embedded-files/{{id}}"),
+                routing::get_with(
+                    x_sovd2uds_bulk_data::mdd_embedded_files::id::get,
+                    move |op| {
+                        mark_deprecated(
+                            x_sovd2uds_bulk_data::mdd_embedded_files::id::docs_get(op),
+                            deprecated,
+                        )
+                    },
+                ),
+            )
+    })
+    .with_state(ecu_state)
+    .with_path_items(crate::openapi::defunct_lock_path)
+    .with_path_items(|op| op.tag(ecu_name))
+}
+
+fn mark_deprecated(mut op: TransformOperation<'_>, deprecated: bool) -> TransformOperation<'_> {
+    op.inner_mut().deprecated = deprecated;
+    op
 }
 
 fn get_payload_data<'a, T>(
@@ -1640,7 +1663,14 @@ pub(crate) mod static_data {
         async fn version_registration_uses_consistent_values_at_each_supplied_path() {
             let router = DynamicRouter::new();
             let versions = crate::VersionRegistrar::new("CDA", "0.1.0", "abc123", "2026-11-19");
-            versions.register_version_info(&router).await;
+            versions
+                .register_version_info(
+                    &router,
+                    &crate::api_config::SovdApiConfig {
+                        base_path: "/vehicle/v15".to_owned(),
+                    },
+                )
+                .await;
             versions.register_data(&router, "/custom/version").await;
             versions.register_data(&router, "/other/version").await;
 
@@ -1678,6 +1708,34 @@ pub(crate) mod static_data {
             }
             let (status, _) = get_json(&router, "/vehicle/v15/data/version").await;
             assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+
+        #[tokio::test]
+        async fn version_info_lists_the_configured_base_path() {
+            let router = DynamicRouter::new();
+            let versions = crate::VersionRegistrar::new("CDA", "0.1.0", "abc123", "2026-11-19");
+            versions
+                .register_version_info(&router, &crate::api_config::SovdApiConfig::default())
+                .await;
+
+            let expected_base_uris = ["/vehicle/v1"];
+            for path in ["/version-info", "/vehicle/version-info"] {
+                let (status, value) = get_json(&router, path).await;
+                assert_eq!(status, StatusCode::OK);
+                let base_uris: Vec<&str> = value
+                    .get("sovd_info")
+                    .and_then(serde_json::Value::as_array)
+                    .expect("sovd_info is an array")
+                    .iter()
+                    .map(|entry| {
+                        entry
+                            .get("base_uri")
+                            .and_then(serde_json::Value::as_str)
+                            .expect("base_uri is a string")
+                    })
+                    .collect();
+                assert_eq!(base_uris, expected_base_uris, "path {path}");
+            }
         }
     }
 }
@@ -2138,25 +2196,52 @@ pub(crate) mod tests {
     #[test]
     fn ecu_mode_path_matches_only_single_ecu_modes() {
         assert_eq!(
-            ecu_mode_path("/vehicle/v15/components/ecu1/modes/authentication"),
+            ecu_mode_path(
+                "/vehicle/v15/components/ecu1/modes/authentication",
+                "/vehicle/v15/components"
+            ),
             Some(("ecu1", "authentication"))
         );
         assert_eq!(
-            ecu_mode_path("/vehicle/v15/components/ecu1/modes/commctrl"),
+            ecu_mode_path(
+                "/vehicle/v15/components/ecu1/modes/commctrl",
+                "/vehicle/v15/components"
+            ),
             Some(("ecu1", "commctrl"))
         );
-        assert_eq!(ecu_mode_path("/vehicle/v15/components/ecu1/modes"), None);
-        assert_eq!(ecu_mode_path("/vehicle/v15/components/ecu1/modes/"), None);
         assert_eq!(
-            ecu_mode_path("/vehicle/v15/components//modes/authentication"),
+            ecu_mode_path(
+                "/vehicle/v15/components/ecu1/modes",
+                "/vehicle/v15/components"
+            ),
             None
         );
         assert_eq!(
-            ecu_mode_path("/vehicle/v15/components/a/b/modes/authentication"),
+            ecu_mode_path(
+                "/vehicle/v15/components/ecu1/modes/",
+                "/vehicle/v15/components"
+            ),
             None
         );
         assert_eq!(
-            ecu_mode_path("/vehicle/v15/functions/fg/modes/commctrl"),
+            ecu_mode_path(
+                "/vehicle/v15/components//modes/authentication",
+                "/vehicle/v15/components"
+            ),
+            None
+        );
+        assert_eq!(
+            ecu_mode_path(
+                "/vehicle/v15/components/a/b/modes/authentication",
+                "/vehicle/v15/components"
+            ),
+            None
+        );
+        assert_eq!(
+            ecu_mode_path(
+                "/vehicle/v15/functions/fg/modes/commctrl",
+                "/vehicle/v15/components"
+            ),
             None
         );
     }
@@ -2179,7 +2264,12 @@ pub(crate) mod tests {
                 .returning(|ecu, _, _| ecu == "full");
             clone
         });
-        let filter = vehicle_openapi_paths_filter(uds);
+        let filter = vehicle_openapi_paths_filter(
+            uds,
+            crate::api_config::SovdApiConfig {
+                base_path: "/vehicle/v15".to_owned(),
+            },
+        );
 
         let modes = ["authentication", "commctrl", "dtcsetting", "security"];
         let paths: Vec<String> = ["full", "minimal"]

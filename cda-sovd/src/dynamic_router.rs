@@ -318,6 +318,7 @@ pub struct RouteGroupNotFound {
 /// to be replaced or removed later (e.g., during a runtime database reload).
 #[derive(Clone)]
 pub struct DynamicRouter {
+    api_config: crate::api_config::SovdApiConfig,
     route_groups: RouteGroups,
     finalizers: Arc<RwLock<Vec<RouteFinalizer>>>,
     router: Arc<RwLock<axum::Router>>,
@@ -331,6 +332,12 @@ impl DynamicRouter {
     /// Creates a new [`DynamicRouter`] with default base layers and no route groups.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_api_config(crate::api_config::SovdApiConfig::default())
+    }
+
+    /// Creates a router for the configured SOVD API base path.
+    #[must_use]
+    pub fn with_api_config(api_config: crate::api_config::SovdApiConfig) -> Self {
         configure_openapi_generation();
 
         let route_groups = Arc::new(RwLock::new(IndexMap::new()));
@@ -347,6 +354,7 @@ impl DynamicRouter {
         );
 
         Self {
+            api_config,
             route_groups,
             finalizers,
             router: Arc::new(RwLock::new(initial_router)),
@@ -355,6 +363,12 @@ impl DynamicRouter {
             operation_resources,
             bulk_data_categories,
         }
+    }
+
+    /// Returns the API configuration shared by the registered routes.
+    #[must_use]
+    pub fn api_config(&self) -> &crate::api_config::SovdApiConfig {
+        &self.api_config
     }
 
     /// Registers a resource served under a `/data` collection, so that the collection
@@ -589,6 +603,11 @@ mod tests {
 
     use super::*;
 
+    /// The operations collection of the `sovd2uds` app.
+    const OPERATIONS_PATH: &str = "/vehicle/v15/apps/sovd2uds/operations";
+    /// The data collection of the vehicle.
+    const DATA_PATH: &str = "/vehicle/v15/data";
+
     async fn body_to_string(body: axum::body::Body) -> String {
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
@@ -649,9 +668,9 @@ mod tests {
     #[tokio::test]
     async fn operations_collection_lists_registered_operations() {
         let dr = DynamicRouter::new();
-        let operations = crate::sovd::apps::sovd2uds::OPERATIONS_PATH;
+        let operations = OPERATIONS_PATH;
         dr.add_routes(ApiRouter::new().route(
-            crate::sovd::apps::sovd2uds::OPERATIONS_PATH,
+            OPERATIONS_PATH,
             axum::routing::get(crate::sovd::apps::sovd2uds::operations_get),
         ))
         .await;
@@ -723,10 +742,9 @@ mod tests {
     #[tokio::test]
     async fn data_collection_lists_registered_resources_with_category() {
         let dr = DynamicRouter::new();
-        dr.add_routes(ApiRouter::new().route(
-            sovd::vehicle::DATA_PATH,
-            axum::routing::get(sovd::vehicle::data_get),
-        ))
+        dr.add_routes(
+            ApiRouter::new().route(DATA_PATH, axum::routing::get(sovd::vehicle::data_get)),
+        )
         .await;
         crate::VersionRegistrar::new("CDA", "0.1.0", "abc123", "2026-11-19")
             .register_data(&dr, "/vehicle/v15/data/version")
@@ -734,13 +752,16 @@ mod tests {
         dr.register_data_resource("/vehicle/v15/data/x-vendor-info", "sysInfo")
             .await;
         // Resources of other collections are not listed.
-        dr.register_data_resource(cda_interfaces::topology::NETWORK_STRUCTURE_ROUTE, "sysInfo")
-            .await;
+        dr.register_data_resource(
+            "/vehicle/v15/apps/sovd2uds/data/networkstructure",
+            "sysInfo",
+        )
+        .await;
 
         let resp = dr
             .get_router()
             .await
-            .oneshot(request("GET", sovd::vehicle::DATA_PATH))
+            .oneshot(request("GET", DATA_PATH))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);

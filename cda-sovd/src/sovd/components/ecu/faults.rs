@@ -219,8 +219,10 @@ pub(crate) mod id {
         }
     }
 
-    const EXTENDED_DATA_ERROR_PATH: &str = "/environment_data/extended_data_records";
-    const SNAPSHOT_ERROR_PATH: &str = "/environment_data/snapshots";
+    const EXTENDED_DATA_SECTION_PATH: &str = "/environment_data/extended_data_records";
+    const EXTENDED_DATA_ERROR_PATH: &str = "/environment_data/extended_data_records/data";
+    const SNAPSHOT_SECTION_PATH: &str = "/environment_data/snapshots";
+    const SNAPSHOT_ERROR_PATH: &str = "/environment_data/snapshots/data";
 
     fn field_parse_errors_at(
         errors: impl IntoIterator<Item = cda_interfaces::diagservices::FieldParseError>,
@@ -238,22 +240,34 @@ pub(crate) mod id {
 
     /// Splits the environment data from its parse errors, so the errors can be
     /// reported in the top-level `errors` list of the fault response.
+    /// An error points at the `data` member only if it is present in the response,
+    /// otherwise at its section, so the JSON pointer always resolves.
     fn environment_data_into_sovd(
         extended_data_records: Option<datatypes::ExtendedDataRecords>,
         snapshots: Option<datatypes::ExtendedSnapshots>,
     ) -> (Option<EnvironmentData>, Vec<DataError<VendorErrorCode>>) {
         let mut errors = Vec::new();
         let extended_data_records = extended_data_records.map(|records| {
+            let path = if records.data.is_some() {
+                EXTENDED_DATA_ERROR_PATH
+            } else {
+                EXTENDED_DATA_SECTION_PATH
+            };
             errors.extend(field_parse_errors_at(
                 records.errors.unwrap_or_default(),
-                EXTENDED_DATA_ERROR_PATH,
+                path,
             ));
             ExtendedDataRecords { data: records.data }
         });
         let snapshots = snapshots.map(|snapshots| {
+            let path = if snapshots.data.is_some() {
+                SNAPSHOT_ERROR_PATH
+            } else {
+                SNAPSHOT_SECTION_PATH
+            };
             errors.extend(field_parse_errors_at(
                 snapshots.errors.unwrap_or_default(),
-                SNAPSHOT_ERROR_PATH,
+                path,
             ));
             ExtendedSnapshots {
                 data: snapshots
@@ -448,7 +462,7 @@ pub(crate) mod id {
 
     #[cfg(test)]
     mod tests {
-        use cda_interfaces::{DataParseError, datatypes, diagservices::FieldParseError};
+        use cda_interfaces::{DataParseError, HashMap, datatypes, diagservices::FieldParseError};
 
         use super::environment_data_into_sovd;
 
@@ -507,6 +521,26 @@ pub(crate) mod id {
                     error.path
                 );
             }
+        }
+
+        #[test]
+        fn environment_data_errors_point_at_data_leaf_when_present() {
+            let (_, errors) = environment_data_into_sovd(
+                Some(datatypes::ExtendedDataRecords {
+                    data: Some(HashMap::from_iter([(
+                        "record".to_owned(),
+                        serde_json::json!(1),
+                    )])),
+                    errors: Some(vec![field_parse_error("/discarded/extended/path")]),
+                }),
+                None,
+            );
+
+            let paths = errors
+                .iter()
+                .map(|error| error.path.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(paths, vec!["/environment_data/extended_data_records/data"]);
         }
     }
 }

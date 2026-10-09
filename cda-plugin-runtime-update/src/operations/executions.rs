@@ -40,18 +40,22 @@ pub(crate) struct ExecutionParams<'a, S, R: ?Sized, T, L> {
     pub(crate) communication_access: &'a Arc<dyn CommunicationAccess>,
     pub(crate) http_protections: &'a HttpProtectionRegistry,
     pub(crate) update_retry_after: Duration,
+    pub(crate) api_config: cda_sovd::api_config::SovdApiConfig,
     pub(crate) post_update_mode: PostUpdateCommunicationMode,
     pub(crate) mdd_decompress: bool,
     pub(crate) lock_state_provider: &'a L,
 }
 
-fn http_protection_config_for_update(retry_after: Duration) -> HttpProtectionConfig {
+fn http_protection_config_for_update(
+    retry_after: Duration,
+    api_config: &cda_sovd::api_config::SovdApiConfig,
+) -> HttpProtectionConfig {
     HttpProtectionConfig::new(
         HttpProtectionReason::UpdateInProgress,
         HttpStatusCode::CONFLICT,
         "Update in progress",
     )
-    .with_exempt_routes(cda_sovd::routes_accessible_during_update())
+    .with_exempt_routes(cda_sovd::routes_accessible_during_update(api_config))
     .with_retry_after(retry_after)
 }
 
@@ -96,7 +100,10 @@ async fn acquire_execution_guards<S, R: ?Sized, T, L>(
 ) -> Result<(OwnedHttpProtection, Box<dyn DisableGuard>), RuntimeUpdateError> {
     let protection = params
         .http_protections
-        .protect(http_protection_config_for_update(params.update_retry_after))
+        .protect(http_protection_config_for_update(
+            params.update_retry_after,
+            &params.api_config,
+        ))
         .map_err(|error| {
             // Built in-process, so this is a programming error. Refuse the
             // execution rather than run it unprotected.
@@ -491,6 +498,9 @@ mod tests {
                 communication_disable: &self.communication_disable,
                 http_protections: &self.http_restriction_manager,
                 update_retry_after: Duration::from_secs(1),
+                api_config: cda_sovd::api_config::SovdApiConfig {
+                    base_path: "/vehicle/v15".to_owned(),
+                },
                 post_update_mode: PostUpdateCommunicationMode::Enabled,
                 mdd_decompress: false,
                 lock_state_provider: &self.lock_provider,
@@ -793,6 +803,7 @@ mod tests {
             communication_disable: &f.communication_disable,
             http_protections: &f.http_restriction_manager,
             update_retry_after: Duration::from_secs(1),
+            api_config: cda_sovd::api_config::SovdApiConfig::default(),
             post_update_mode: PostUpdateCommunicationMode::Enabled,
             mdd_decompress: false,
             lock_state_provider: &f.lock_provider,
@@ -829,6 +840,7 @@ mod tests {
             communication_disable: &f.communication_disable,
             http_protections: &f.http_restriction_manager,
             update_retry_after: Duration::from_secs(1),
+            api_config: cda_sovd::api_config::SovdApiConfig::default(),
             post_update_mode: PostUpdateCommunicationMode::Enabled,
             mdd_decompress: false,
             lock_state_provider: &f.lock_provider,

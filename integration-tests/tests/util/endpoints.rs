@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! Paths of the SOVD resources of the CDA, relative to `/vehicle/v15/`, see
+//! Paths of the SOVD resources of the CDA, relative to `/vehicle/v1/`, see
 //! [`vehicle_url`](crate::util::http::vehicle_url).
 
 use const_format::formatcp;

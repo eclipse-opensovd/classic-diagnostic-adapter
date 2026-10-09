@@ -399,7 +399,7 @@ impl TestEnv {
         server_url(&self.config, path)
     }
 
-    /// The URL of `endpoint` below `/vehicle/v15/` of the CDA of this
+    /// The URL of `endpoint` below `/vehicle/v1/` of the CDA of this
     /// environment, e.g. `components/flxc1000/data`. Changes whenever the CDA
     /// is replaced, see [`Self::replace_cda`].
     pub(crate) fn vehicle_url(&self, endpoint: &str) -> String {

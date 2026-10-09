@@ -25,7 +25,7 @@ fi
 
 CDA_URL="${CDA_URL:-http://localhost:${CDA_PORT:-20002}}"
 SIM_URL="${SIM_URL:-http://localhost:${SIM_CONTROL_PORT:-8181}}"
-SOVD="${CDA_URL}/vehicle/v15"
+SOVD="${CDA_URL}/vehicle/v1"
 ECU="${ECU:-FLXC1000}"
 OUT_DIR="${OUT_DIR:-${DEMO_DIR}/out}"
 CAPTURE_IMAGE="${CAPTURE_IMAGE:-nicolaka/netshoot}"

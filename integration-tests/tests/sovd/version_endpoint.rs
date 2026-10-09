@@ -104,16 +104,24 @@ async fn test_version_info_endpoint() {
             .expect("GET version-info failed");
     let version_info: VersionInfo =
         response_to_t(&response).expect("Failed to parse version-info response");
-    let [sovd_info] = version_info.sovd_info.as_slice() else {
-        panic!("Expected exactly one sovd_info entry: {version_info:?}");
-    };
-    assert_eq!(sovd_info.version, "1.1.0");
-    assert_eq!(sovd_info.base_uri, "/vehicle/v15");
+    let base_uris: Vec<&str> = version_info
+        .sovd_info
+        .iter()
+        .map(|info| info.base_uri.as_str())
+        .collect();
     assert_eq!(
-        sovd_info.vendor_info.name,
-        "Eclipse OpenSOVD Classic Diagnostic Adapter"
+        base_uris,
+        ["/vehicle/v1"],
+        "Expected one sovd_info entry for the configured base path: {version_info:?}"
     );
-    assert_eq!(sovd_info.vendor_info.version, cda_version());
+    for sovd_info in &version_info.sovd_info {
+        assert_eq!(sovd_info.version, "1.1.0");
+        assert_eq!(
+            sovd_info.vendor_info.name,
+            "Eclipse OpenSOVD Classic Diagnostic Adapter"
+        );
+        assert_eq!(sovd_info.vendor_info.version, cda_version());
+    }
 
     let mut schema_url = url;
     schema_url.set_query(Some("include-schema=true"));

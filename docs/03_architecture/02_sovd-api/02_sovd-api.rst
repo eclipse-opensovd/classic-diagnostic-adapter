@@ -156,7 +156,8 @@ Entities
     Returns detailed information about a specific ECU entity, including:
 
     - The ECU identifier and name
-    - Variant information (name, base variant flag, connectivity state, and logical address)
+    - Variant identification (ISO 17978-3 Table 53 C3) as a map of strings with the keys ``name``,
+      ``logical_address`` (hex string, e.g. ``0x1000``) and ``is_base_variant`` (``true``/``false``)
     - A ``last_seen`` timestamp of the last reply of the ECU (see :need:`arch~dt-ecu-states`), if the ECU has
       ever been contacted (either in the current session, or, when loaded from a persisted ECU list, in a
       previous session). It is formatted as RFC 3339 in UTC with second precision and omitted if the ECU was never contacted.
@@ -1155,10 +1156,10 @@ Faults -- SID 14\ :sub:`16` & 19\ :sub:`16`
     It can be used multiple times to combine different status flags. The values correspond to the DTC status bits
     defined in ISO 14229-1.
 
-    Available keys:
+    Available keys (matched case-insensitively), as spelled in ISO 14229-1 Annex D.2.3:
 
-    - confirmedDtc
-    - pendingDtc
+    - confirmedDTC
+    - pendingDTC
     - testFailed
     - testFailedSinceLastClear
     - testFailedThisOperationCycle
@@ -1167,6 +1168,9 @@ Faults -- SID 14\ :sub:`16` & 19\ :sub:`16`
     - warningIndicatorRequested
 
     All values are either boolean values (true/false), or a bit value (0/1).
+
+    The ``status`` object of a returned fault uses the same keys (ISO 17978-3 Table 61 Note), plus ``mask``
+    with the complete status byte as hex string.
 
     Additionally, a special key called ``mask`` is available, which takes a hexadecimal mask as a value
     to allow filtering by the complete status byte (e.g. ``29`` or ``0x29``).
@@ -1670,11 +1674,14 @@ Version Endpoint
             ]
         }
 
-    **Version segments**
+    The endpoint is also available under the parent of the configured API base path, for example
+    ``/vehicle/version-info`` for the default base path.
 
-    The SOVD routes are currently mounted under ``/vehicle/v15``, which is reported in ``sovd_info``
-    with ``version`` ``1.1.0``. The standard's ``v1`` version identifier and configurable base URI
-    are tracked in `issue #181 <https://github.com/eclipse-opensovd/classic-diagnostic-adapter/issues/181>`_.
+    **API base path**
+
+    SOVD routes are mounted under the single ``[sovd_api] base_path``, defaulting to ``/vehicle/v1``.
+    The path can be changed for deployments that need a different prefix. ``sovd_info`` contains one
+    entry for the configured path with ``version`` ``1.1.0``.
 
     **Optional Vendor-Specific Endpoints: /data/version, /apps/sovd2uds/data/version**
 

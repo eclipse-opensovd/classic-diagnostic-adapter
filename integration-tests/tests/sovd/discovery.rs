@@ -24,12 +24,12 @@ use crate::util::{
     test_env::TestEnv,
 };
 
-/// The path of `link` below `/vehicle/v15` without surrounding slashes, e.g.
+/// The path of `link` below `/vehicle/v1` without surrounding slashes, e.g.
 /// `components/flxc1000`, or `None` if `link` points elsewhere.
 ///
 /// The CDA lowercases request paths, so the case of the prefix is not significant.
 fn relative_path(link: &str) -> Option<String> {
-    const PREFIX: &str = "/vehicle/v15";
+    const PREFIX: &str = "/vehicle/v1";
     let url = reqwest::Url::parse(link).ok()?;
     let path = url.path();
     let (head, rest) = (path.get(..PREFIX.len())?, path.get(PREFIX.len()..)?);

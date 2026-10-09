@@ -25,13 +25,10 @@ use crate::{
     sovd::{error::ApiError, resource_response},
 };
 
-/// The `flashfiles` category.
-pub(crate) const FLASHFILES_PATH: &str = "/vehicle/v15/apps/sovd2uds/bulk-data/flashfiles";
-
 pub(crate) mod flash_files;
 pub(crate) mod runtimefiles;
 
-/// Lists the categories registered in [`BULK_DATA_PATH`](super::BULK_DATA_PATH).
+/// Lists the categories registered in the app's bulk-data collection.
 ///
 /// The `runtimefiles-*` categories only exist with a runtime update plugin, so they are
 /// registered together with its routes.
@@ -44,7 +41,7 @@ pub(crate) async fn get(
     >,
     OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let categories = resources.list(super::BULK_DATA_PATH).await;
+    let categories = resources.list(uri.path()).await;
     resource_response(
         &host,
         &uri,

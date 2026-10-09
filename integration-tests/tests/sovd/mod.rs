@@ -35,6 +35,7 @@ use crate::util::{
 
 mod authentication;
 mod binary_encoding;
+mod conformance;
 mod custom_routes;
 mod data;
 mod deferred_init;
@@ -301,6 +302,30 @@ pub(crate) fn compute_security_key(seed_response: &str) -> String {
 ///
 /// # Errors
 /// Returns an error if the request fails or the response cannot be parsed.
+/// The entity status (`{ecu}/status`), which carries the connection state since the
+/// capability document only holds the variant map.
+pub(crate) async fn ecu_entity_status(
+    test_env: &TestEnv,
+    ecu_endpoint: &str,
+) -> Result<sovd_interfaces::components::ecu::status::get::Response, TestingError> {
+    let http_response = send_authenticated_cda_request(
+        test_env,
+        &format!("{ecu_endpoint}/status"),
+        StatusCode::OK,
+        Method::GET,
+        None,
+        None,
+    )
+    .await?;
+    response_to_t(&http_response)
+}
+
+pub(crate) fn variant_name(ecu: &sovd_interfaces::components::ecu::get::Response) -> &str {
+    ecu.variant
+        .get(sovd_interfaces::components::ecu::variant::NAME)
+        .map_or("", String::as_str)
+}
+
 pub(crate) async fn ecu_status(
     test_env: &TestEnv,
     ecu_endpoint: &str,

@@ -54,15 +54,9 @@ pub(crate) mod doip_connect_ecu {
         },
     };
 
-    pub(crate) const PATH: &str = "/vehicle/v15/apps/sovd2uds/operations/doip-connect-ecu";
     /// Base path of the operation in its capability description, relative to the
     /// SOVD base URI like the ECU operation docs.
     const DOCS_BASE_PATH: &str = "/apps/sovd2uds/operations/doip-connect-ecu";
-    pub(crate) const EXECUTIONS_ROUTE: &str =
-        "/vehicle/v15/apps/sovd2uds/operations/doip-connect-ecu/executions";
-    pub(crate) const DOCS_ROUTE: &str =
-        "/vehicle/v15/apps/sovd2uds/operations/doip-connect-ecu/docs";
-
     /// Name of the operation in the operations collection.
     pub(crate) const OPERATION_ID: &str = "doip-connect-ecu";
 
@@ -73,9 +67,12 @@ pub(crate) mod doip_connect_ecu {
         doip_connect: Option<
             &std::sync::Arc<dyn cda_interfaces::communication_control::DoipConnect>,
         >,
+        api_config: &crate::api_config::SovdApiConfig,
     ) {
         if doip_connect.is_some() {
-            dynamic_router.register_operation(PATH, false).await;
+            dynamic_router
+                .register_operation(&api_config.path(DOCS_BASE_PATH), false)
+                .await;
         }
     }
 
@@ -90,12 +87,20 @@ pub(crate) mod doip_connect_ecu {
             return router;
         }
         router
-            .api_route(PATH, routing::get_with(details, docs_get))
             .api_route(
-                DOCS_ROUTE,
+                &state.api_config.path(DOCS_BASE_PATH),
+                routing::get_with(details, docs_get),
+            )
+            .api_route(
+                &state.api_config.path(&format!("{DOCS_BASE_PATH}/docs")),
                 routing::get_with(docs_endpoint, docs_endpoint_transform),
             )
-            .api_route(EXECUTIONS_ROUTE, routing::post_with(post::<T>, docs_post))
+            .api_route(
+                &state
+                    .api_config
+                    .path(&format!("{DOCS_BASE_PATH}/executions")),
+                routing::post_with(post::<T>, docs_post),
+            )
     }
 
     /// The operation resource: its collection entry, and with `include-schema`
@@ -289,6 +294,12 @@ pub(crate) mod doip_connect_ecu {
         use super::*;
         use crate::sovd::{Locks, locks::insert_test_vehicle_lock};
 
+        const OPERATIONS_PATH: &str = "/vehicle/v15/apps/sovd2uds/operations";
+        const PATH: &str = "/vehicle/v15/apps/sovd2uds/operations/doip-connect-ecu";
+        const EXECUTIONS_ROUTE: &str =
+            "/vehicle/v15/apps/sovd2uds/operations/doip-connect-ecu/executions";
+        const DOCS_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/operations/doip-connect-ecu/docs";
+
         struct FakeDoipConnect(Result<(), DiagServiceError>);
 
         #[async_trait::async_trait]
@@ -320,6 +331,9 @@ pub(crate) mod doip_connect_ecu {
             locks: Arc<Locks>,
         ) -> WebserverState<MockUdsEcu> {
             WebserverState {
+                api_config: crate::api_config::SovdApiConfig {
+                    base_path: "/vehicle/v15".to_owned(),
+                },
                 uds: MockUdsEcu::new(),
                 locks,
                 flash_data: Arc::new(RwLock::new(sovd_interfaces::sovd2uds::FileList {
@@ -351,10 +365,17 @@ pub(crate) mod doip_connect_ecu {
                     Arc::new(FakeDoipConnect(Ok(())))
                         as Arc<dyn cda_interfaces::communication_control::DoipConnect>
                 });
-                register_operation(&dynamic_router, doip_connect.as_ref()).await;
+                register_operation(
+                    &dynamic_router,
+                    doip_connect.as_ref(),
+                    &crate::api_config::SovdApiConfig {
+                        base_path: "/vehicle/v15".to_owned(),
+                    },
+                )
+                .await;
                 dynamic_router
                     .add_routes(ApiRouter::new().api_route(
-                        crate::sovd::apps::sovd2uds::OPERATIONS_PATH,
+                        OPERATIONS_PATH,
                         routing::get(crate::sovd::apps::sovd2uds::operations_get),
                     ))
                     .await;
@@ -618,12 +639,6 @@ pub(crate) mod runtimefilesupdate {
         DbUpdateErrorResponse, RuntimeUpdateRouteState, require_vehicle_lock,
     };
 
-    pub(crate) const PATH: &str = "/vehicle/v15/apps/sovd2uds/operations/runtimefilesupdate";
-    const EXECUTIONS_ROUTE: &str =
-        "/vehicle/v15/apps/sovd2uds/operations/runtimefilesupdate/executions";
-    const EXECUTIONS_ID_ROUTE: &str =
-        "/vehicle/v15/apps/sovd2uds/operations/runtimefilesupdate/executions/{id}";
-
     pub(crate) async fn get<P: RuntimeFilesUpdatePlugin, L: LockStateProvider>(
         State(route_state): State<RuntimeUpdateRouteState<P, L>>,
     ) -> impl IntoResponse {
@@ -660,7 +675,15 @@ pub(crate) mod runtimefilesupdate {
             .await
             .map_or_else(
                 |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
-                |id| super::execution_created_response(&host, EXECUTIONS_ROUTE, id),
+                |id| {
+                    super::execution_created_response(
+                        &host,
+                        &route_state
+                            .api_config
+                            .path("/apps/sovd2uds/operations/runtimefilesupdate/executions"),
+                        id,
+                    )
+                },
             )
     }
 
@@ -713,10 +736,17 @@ pub(crate) mod runtimefilesupdate {
     ) -> axum::Router {
         axum::Router::new()
             .route(
-                EXECUTIONS_ROUTE,
+                &state
+                    .api_config
+                    .path("/apps/sovd2uds/operations/runtimefilesupdate/executions"),
                 axum::routing::get(get::<P, L>).post(post::<P, L>),
             )
-            .route(EXECUTIONS_ID_ROUTE, axum::routing::get(id::get::<P, L>))
+            .route(
+                &state
+                    .api_config
+                    .path("/apps/sovd2uds/operations/runtimefilesupdate/executions/{id}"),
+                axum::routing::get(id::get::<P, L>),
+            )
             .layer(axum::middleware::from_fn(
                 cda_plugin_security::security_plugin_middleware::<S>,
             ))
@@ -725,27 +755,34 @@ pub(crate) mod runtimefilesupdate {
 
     /// Returns the [`HttpRouteMatcher`]s that must remain accessible while an update
     /// execution owns the transport disable lease.
-    pub fn routes_accessible_during_update() -> Vec<HttpRouteMatcher> {
+    pub fn routes_accessible_during_update(
+        api_config: &crate::api_config::SovdApiConfig,
+    ) -> Vec<HttpRouteMatcher> {
+        let parent = api_config
+            .base_path
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| parent);
         vec![
             HttpRouteMatcher::new("/health", vec![HttpMethod::GET]),
             HttpRouteMatcher::new("/version-info", vec![HttpMethod::GET]),
-            HttpRouteMatcher::new("/vehicle/v15/data/version", vec![HttpMethod::GET]),
+            HttpRouteMatcher::new(format!("{parent}/version-info"), vec![HttpMethod::GET]),
+            HttpRouteMatcher::new(api_config.path("/data/version"), vec![HttpMethod::GET]),
             HttpRouteMatcher::new(
-                "/vehicle/v15/apps/sovd2uds/data/version",
+                api_config.path("/apps/sovd2uds/data/version"),
                 vec![HttpMethod::GET],
             ),
             HttpRouteMatcher::new(
-                "/vehicle/v15/authorize",
+                api_config.path("/authorize"),
                 vec![HttpMethod::GET, HttpMethod::POST],
             ),
             // Locks may be created, listed and extended but not deleted, so a
             // client cannot drop its lock mid-flash.
             HttpRouteMatcher::new(
-                "/vehicle/v15/locks",
+                api_config.path("/locks"),
                 vec![HttpMethod::GET, HttpMethod::POST, HttpMethod::PUT],
             ),
             HttpRouteMatcher {
-                prefix: EXECUTIONS_ROUTE.to_string(),
+                prefix: api_config.path("/apps/sovd2uds/operations/runtimefilesupdate/executions"),
                 methods: vec![HttpMethod::GET],
             },
         ]
@@ -771,6 +808,9 @@ pub(crate) mod runtimefilesupdate {
 
         use super::*;
         use crate::sovd::{Locks, SovdLockStateProvider, locks::insert_test_vehicle_lock_with};
+
+        const EXECUTIONS_ROUTE: &str =
+            "/vehicle/v15/apps/sovd2uds/operations/runtimefilesupdate/executions";
 
         /// Records started executions; the other requests are not used by these tests.
         #[derive(Default)]
@@ -837,6 +877,9 @@ pub(crate) mod runtimefilesupdate {
             insert_test_vehicle_lock_with(&locks, "test_user", true, expires_at).await;
             let plugin = Arc::new(StubPlugin::default());
             let state = RuntimeUpdateRouteState {
+                api_config: crate::api_config::SovdApiConfig {
+                    base_path: "/vehicle/v15".to_owned(),
+                },
                 plugin: Arc::clone(&plugin),
                 vehicle_lock_states: Arc::new(SovdLockStateProvider::new(locks)),
                 retry_after: Duration::from_secs(1),
@@ -924,15 +967,9 @@ pub(crate) mod networkreset {
 
     /// Name of the operation in the operations collection.
     pub(crate) const OPERATION_ID: &str = "networkreset";
-    pub(crate) const PATH: &str = "/vehicle/v15/apps/sovd2uds/operations/networkreset";
     /// Base path of the operation in its capability description, relative to the
     /// SOVD base URI like the ECU operation docs.
     const DOCS_BASE_PATH: &str = "/apps/sovd2uds/operations/networkreset";
-    const EXECUTIONS_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/operations/networkreset/executions";
-    const EXECUTIONS_ID_ROUTE: &str =
-        "/vehicle/v15/apps/sovd2uds/operations/networkreset/executions/{id}";
-    const DOCS_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/operations/networkreset/docs";
-
     /// The status of an execution, with the vendor specific error codes of the CDA.
     type ExecutionResponse =
         sovd_interfaces::apps::sovd2uds::operations::networkreset::ExecutionResponse<
@@ -942,6 +979,7 @@ pub(crate) mod networkreset {
     /// State of the `networkreset` routes.
     #[derive(Clone)]
     pub struct VehicleTopologyRouteState {
+        pub api_config: crate::api_config::SovdApiConfig,
         pub plugin: Arc<dyn VehicleTopologyPlugin>,
         pub locks: Arc<SovdLockStateProvider>,
         /// Sent as `Retry-After` when a conflicting execution or operation prevents a reset.
@@ -1039,7 +1077,7 @@ pub(crate) mod networkreset {
             ),
             NetworkResetError::ExecutionConflict | NetworkResetError::OperationsInProgress(_) => (
                 StatusCode::CONFLICT,
-                ErrorCode::PreconditionsNotFulfilled,
+                ErrorCode::PreconditionNotFulfilled,
                 None,
                 Some(retry_after),
             ),
@@ -1145,7 +1183,9 @@ pub(crate) mod networkreset {
                 // succeeds is reported by GET on the execution (ISO 17978-3 Section 7.14.6).
                 super::execution_accepted_response(
                     &host,
-                    EXECUTIONS_ROUTE,
+                    &state
+                        .api_config
+                        .path("/apps/sovd2uds/operations/networkreset/executions"),
                     &location_id,
                     ExecutionStartedResponse {
                         id,
@@ -1260,7 +1300,7 @@ pub(crate) mod networkreset {
     ) -> ApiRouter {
         ApiRouter::new()
             .api_route(
-                PATH,
+                &state.api_config.path(DOCS_BASE_PATH),
                 get_with(details, |op| {
                     crate::openapi::response_with_description::<200, Json<OperationResponse>>(
                         op.description("Retrieve network reset details and supported capabilities"),
@@ -1268,9 +1308,14 @@ pub(crate) mod networkreset {
                     )
                 }),
             )
-            .api_route(DOCS_ROUTE, get_with(docs_endpoint, docs_endpoint_transform))
             .api_route(
-                EXECUTIONS_ROUTE,
+                &state.api_config.path(&format!("{DOCS_BASE_PATH}/docs")),
+                get_with(docs_endpoint, docs_endpoint_transform),
+            )
+            .api_route(
+                &state
+                    .api_config
+                    .path(&format!("{DOCS_BASE_PATH}/executions")),
                 get_with(get, |op| {
                     op.description("List network reset executions")
                         .response::<200, Json<ExecutionListResponse>>()
@@ -1278,7 +1323,9 @@ pub(crate) mod networkreset {
                 .merge(post_with(post, docs_post)),
             )
             .api_route(
-                EXECUTIONS_ID_ROUTE,
+                &state
+                    .api_config
+                    .path(&format!("{DOCS_BASE_PATH}/executions/{{id}}")),
                 get_with(get_id, |op| {
                     op.description("Read network reset execution status")
                         .response::<200, Json<ExecutionResponse>>()
@@ -1323,10 +1370,7 @@ pub(crate) mod networkreset {
                 HttpMethod, HttpProtectionConfig, HttpProtectionReason, HttpProtectionRegistry,
                 HttpRouteMatcher, HttpStatusCode, OwnedHttpProtection,
             },
-            topology::{
-                NETWORK_STRUCTURE_ROUTE, NetworkResetExecution, NetworkResetFlags,
-                NetworkResetStatus,
-            },
+            topology::{NetworkResetExecution, NetworkResetFlags, NetworkResetStatus},
         };
         use cda_plugin_security::mock::TestSecurityPlugin;
         use tower::ServiceExt;
@@ -1340,6 +1384,14 @@ pub(crate) mod networkreset {
             },
             request_guard::HttpRestrictionLayer,
         };
+
+        const NETWORK_STRUCTURE_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/data/networkstructure";
+        const PATH: &str = "/vehicle/v15/apps/sovd2uds/operations/networkreset";
+        const EXECUTIONS_ROUTE: &str =
+            "/vehicle/v15/apps/sovd2uds/operations/networkreset/executions";
+        const EXECUTIONS_ID_ROUTE: &str =
+            "/vehicle/v15/apps/sovd2uds/operations/networkreset/executions/{id}";
+        const DOCS_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/operations/networkreset/docs";
 
         #[derive(Default)]
         struct StubPlugin {
@@ -1465,6 +1517,9 @@ pub(crate) mod networkreset {
 
         async fn state(plugin: &Arc<StubPlugin>, lock: Lock) -> VehicleTopologyRouteState {
             VehicleTopologyRouteState {
+                api_config: crate::api_config::SovdApiConfig {
+                    base_path: "/vehicle/v15".to_owned(),
+                },
                 plugin: Arc::clone(plugin) as Arc<dyn VehicleTopologyPlugin>,
                 locks: locks(lock).await,
                 retry_after: Duration::from_secs(1),

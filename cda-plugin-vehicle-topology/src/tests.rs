@@ -200,6 +200,7 @@ fn build_fixture(
     let verdict = Arc::new(std::sync::Mutex::new(None));
     let fail_clear = Arc::new(AtomicBool::new(false));
     let plugin = DefaultVehicleTopologyPlugin::new(VehicleTopologyDeps {
+        network_structure_path: "/vehicle/v15/apps/sovd2uds/data/networkstructure".to_owned(),
         network_reset: Arc::new(FakeNetworkReset {
             calls: Arc::clone(&calls),
             settle: Arc::clone(&settle),
@@ -284,7 +285,10 @@ async fn wait_finished(plugin: &DefaultVehicleTopologyPlugin, id: &str) -> Netwo
 fn network_structure_blocked(protections: &HttpProtectionRegistry) -> bool {
     use cda_interfaces::http_protection::registry::HttpRestrictionGuard as _;
     protections
-        .evaluate(NETWORK_STRUCTURE_ROUTE, &HttpMethod::GET)
+        .evaluate(
+            "/vehicle/v15/apps/sovd2uds/data/networkstructure",
+            &HttpMethod::GET,
+        )
         .is_err()
 }
 
