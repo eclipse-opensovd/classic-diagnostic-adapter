@@ -36,6 +36,14 @@ SOVD-API
 
     Verifies retrieval of special data groups on ECU, data and operation level.
 
+.. testset:: ECU Status and Restart
+    :id: testset~sovd-api-ecu-status-restart
+    :links: itest~sovd-api-ecu-status-restart, itest~sovd-api-ecu-restart-nrc
+    :status: draft
+
+    Verifies the ECU status and restart endpoints, including lock enforcement,
+    request validation, successful reset and negative ECU responses.
+
 .. testset:: Authentication Modes
     :id: testset~sovd-api-authentication-modes
     :links: itest~sovd-api-authentication-modes-pki, itest~sovd-api-authentication-modes-pki-bidirectional, itest~sovd-api-authentication-modes-challenge-response, itest~sovd-api-authentication-modes-rejected, itest~sovd-api-authentication-modes-expiration, itest~sovd-api-authentication-modes-nrc, itest~sovd-api-authentication-modes-invalid
