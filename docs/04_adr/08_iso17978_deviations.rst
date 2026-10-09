@@ -125,6 +125,53 @@ capability document links.
 **Record.** :need:`req~sovd-api-functional-communication`,
 :need:`req~sovd-api-lock-fg-enforcement`.
 
+Deviation 4: Explicit ECU restart type
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Standard.** ISO 17978-3:2026 Table 284 marks the general restart request's
+``parameters`` attribute as optional. Clause 8.7 specifies a ``ResetType``
+parameter for the ECUReset mapping. Clauses 7.1 and 7.2.2 also address omitted
+optional parameters and capability descriptions, so the precise conformance
+implications depend on the capability description.
+
+**CDA.** ``PUT /components/{ecu}/status/restart`` requires a JSON body with a
+``parameters`` object containing a string ``ResetType`` naming an ECU-supported
+reset service. Missing, malformed, or unsupported values are rejected with
+400 (Bad Request); no reset type is selected by default.
+
+**Reason.** A UDS ECUReset request requires a subfunction. The diagnostic
+description may provide multiple reset services with different effects. Hard
+reset is not necessarily supported and its effects depend on the ECU (ISO
+14229-1:2020 Table 34). Choosing it, or another service, implicitly could
+perform an action the client did not intend.
+
+**Client impact.** Clients must supply a supported ``ResetType`` even though
+the general restart request defines ``parameters`` as optional. An empty or
+omitted request body cannot initiate a restart.
+
+**Record.** :need:`arch~sovd-api-operations-handling` and this ADR.
+
+Deviation 5: HTTP 502 for ECU restart negative responses
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Standard.** ISO 17978-3:2026 Table 285 lists 409 (Conflicted) for a restart
+that cannot be performed because a precondition is not fulfilled.
+
+**CDA.** When the ECU responds to the restart request with a negative response,
+``PUT /components/{ecu}/status/restart`` returns 502 (Bad Gateway) with
+``error_code: error-response`` and the available NRC details in the error
+parameters. Other failures, including lock conflicts, are handled separately.
+
+**Reason.** The ECU has rejected a diagnostic request forwarded by the CDA;
+the negative response does not necessarily mean a resource conflict or an
+unsatisfied restart precondition. Returning 502 uses the same error handling as
+other ECU negative responses in the CDA and preserves the diagnostic details.
+
+**Client impact.** Clients must handle 502 and inspect the error parameters
+for ECU negative responses instead of relying on 409 for a refused restart.
+
+**Record.** :need:`arch~sovd-api-operations-handling` and this ADR.
+
 Rationale
 ---------
 
@@ -151,5 +198,6 @@ Consequences
 References
 ----------
 
-* ISO 17978-3, §5.3.4, §5.4.5, §7.9.1, §7.17.1, Table 8, Table 241
+* ISO 17978-3, §5.3.4, §5.4.5, §7.1, §7.2.2, §7.9.1, §7.17.1, §7.19.4, §8.7, Table 8, Table 241, Tables 284 and 285
+* ISO 14229-1:2020, Tables 33 and 34
 * classic-diagnostic-adapter#553 (conformance audit), #600 (P0 work list)

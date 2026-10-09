@@ -31,7 +31,7 @@ use crate::{
         endpoints::APPS_SOVD2UDS_DATA_NETWORKSTRUCTURE,
         http::{
             QueryParams, extract_field_from_json, response_to_json, response_to_t,
-            send_authenticated_cda_request, send_cda_request,
+            send_authenticated_cda_request, send_cda_request, vehicle_url,
         },
         locks::{self, create_lock, lock_operation},
         test_env::{TestEnv, Transport, skip_unless},
@@ -140,6 +140,129 @@ async fn test_component_bulk_data_alias() {
         listings.get(1),
         "bulk-data and x-sovd2uds-bulk-data should list the same resources"
     );
+}
+
+/// [[ itest~sovd-api-ecu-status-restart, ECU status and restart over HTTP, itest ]]
+#[tokio::test]
+async fn test_status_restart_end_to_end() {
+    let test_env = TestEnv::builder().await.unwrap();
+    let ecu = sovd::COMPONENTS_FLXC1000_BASE;
+    let status_path = format!("{ecu}/status");
+    let restart_path = format!("{status_path}/restart");
+    let body = r#"{"parameters":{"ResetType":"hardreset"}}"#;
+
+    send_authenticated_cda_request(
+        &test_env,
+        &restart_path,
+        StatusCode::CONFLICT,
+        Method::PUT,
+        Some(body),
+        None,
+    )
+    .await
+    .expect("restart without a write lock must be rejected");
+
+    let lock = locks::Lock::acquire(
+        &test_env,
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        locks::default_timeout(),
+    )
+    .await;
+    force_variant_detection(&test_env, ecu).await.unwrap();
+
+    let response = send_authenticated_cda_request(
+        &test_env,
+        &status_path,
+        StatusCode::OK,
+        Method::GET,
+        None,
+        None,
+    )
+    .await
+    .expect("status request should succeed");
+    let status = response_to_json(&response).unwrap();
+    assert_eq!(status.get("status"), Some(&json!("ready")));
+    assert_eq!(
+        status.get("restart"),
+        Some(&json!(vehicle_url(&test_env.config, &restart_path)))
+    );
+
+    for invalid_body in [r"{}", r#"{"parameters":{"ResetType":"invalid"}}"#] {
+        send_authenticated_cda_request(
+            &test_env,
+            &restart_path,
+            StatusCode::BAD_REQUEST,
+            Method::PUT,
+            Some(invalid_body),
+            None,
+        )
+        .await
+        .expect("invalid restart request must be rejected");
+    }
+
+    switch_session("extended", &test_env, ecu, StatusCode::OK)
+        .await
+        .unwrap();
+    let response = send_authenticated_cda_request(
+        &test_env,
+        &restart_path,
+        StatusCode::ACCEPTED,
+        Method::PUT,
+        Some(body),
+        None,
+    )
+    .await
+    .expect("restart should be accepted");
+    assert_eq!(
+        response
+            .header(http::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        vehicle_url(&test_env.config, &status_path)
+    );
+    assert_eq!(
+        session(&test_env, ecu).await.unwrap().value.to_lowercase(),
+        "default"
+    );
+    lock.release(&test_env).await;
+}
+
+/// [[ itest~sovd-api-ecu-restart-nrc, ECU restart negative response over HTTP, itest ]]
+#[tokio::test]
+async fn test_status_restart_nrc_end_to_end() {
+    const INTERCEPTOR: &str = "restart_nrc";
+    let test_env = TestEnv::builder().await.unwrap();
+    let ecu = sovd::COMPONENTS_FLXC1000_BASE;
+    let lock = locks::Lock::acquire(
+        &test_env,
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        locks::default_timeout(),
+    )
+    .await;
+    force_variant_detection(&test_env, ecu).await.unwrap();
+    ecusim::set_interceptor(&test_env.ecu_sim, "FLXC1000", INTERCEPTOR, "1101", "7f1122")
+        .await
+        .expect("failed to install reset interceptor");
+
+    let response = send_authenticated_cda_request(
+        &test_env,
+        &format!("{ecu}/status/restart"),
+        StatusCode::BAD_GATEWAY,
+        Method::PUT,
+        Some(r#"{"parameters":{"ResetType":"hardreset"}}"#),
+        None,
+    )
+    .await;
+    ecusim::clear_interceptor(&test_env.ecu_sim, "FLXC1000", INTERCEPTOR)
+        .await
+        .expect("failed to remove reset interceptor");
+    let error = response_to_json(&response.expect("negative reset response should return 502"))
+        .expect("negative reset response should be JSON");
+    assert_eq!(error.get("error_code"), Some(&json!("error-response")));
+    assert_eq!(error.pointer("/parameters/NRC"), Some(&json!(0x22)));
+    assert_eq!(error.pointer("/parameters/SID"), Some(&json!(0x11)));
+    lock.release(&test_env).await;
 }
 
 /// HOVR4000 uses a non-default protocol (`DMC_DoIP`) in its MDD. The global
@@ -1345,65 +1468,48 @@ async fn test_ecu_sdg_retrieval() {
     .await
     .unwrap();
 
+    let base = vehicle_url(&test_env.config, ecu_endpoint);
     let d = data
         .get("data")
         .unwrap()
         .as_str()
         .expect("should contain data");
-    assert_eq!(
-        d,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/data"
-    );
+    assert_eq!(d, format!("{base}/data"));
 
     let operations = data
         .get("operations")
         .unwrap()
         .as_str()
         .expect("should contain operations");
-    assert_eq!(
-        operations,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/operations"
-    );
+    assert_eq!(operations, format!("{base}/operations"));
 
     let configurations = data
         .get("configurations")
         .unwrap()
         .as_str()
         .expect("should contain configurations");
-    assert_eq!(
-        configurations,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/configurations"
-    );
+    assert_eq!(configurations, format!("{base}/configurations"));
 
     let modes = data
         .get("modes")
         .unwrap()
         .as_str()
         .expect("should contain modes");
-    assert_eq!(
-        modes,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/modes"
-    );
+    assert_eq!(modes, format!("{base}/modes"));
 
     let locks = data
         .get("locks")
         .unwrap()
         .as_str()
         .expect("should contain locks");
-    assert_eq!(
-        locks,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/locks"
-    );
+    assert_eq!(locks, format!("{base}/locks"));
 
     let faults = data
         .get("faults")
         .unwrap()
         .as_str()
         .expect("should contain faults");
-    assert_eq!(
-        faults,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/faults"
-    );
+    assert_eq!(faults, format!("{base}/faults"));
 
     let sdgs = data
         .get("sdgs")
