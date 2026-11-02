@@ -22,7 +22,6 @@ use axum_extra::extract::WithRejection;
 use cda_interfaces::{
     BinaryEncoding, DiagComm, DiagServiceError, DynamicPlugin, SchemaProvider, UdsEcu,
     diagservices::{DiagServiceJsonResponse, DiagServiceResponseType},
-    file_manager::FileManager,
 };
 use cda_plugin_security::{Secured, SecurityPlugin};
 use http::{HeaderMap, StatusCode};
@@ -51,8 +50,8 @@ pub(crate) mod x_sovd2uds_bulk_data;
 pub(crate) mod x_sovd2uds_download;
 
 // [[ dimpl~sovd-api-component-sdgsd, GET /components/{ecu} SDG handler ]]
-pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T, U>>,
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::components::ComponentQuery>,
         ApiError,
@@ -176,14 +175,14 @@ pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
         })
 }
 
-pub(crate) async fn post<T: UdsEcu + Clone, U: FileManager>(
+pub(crate) async fn post<T: UdsEcu + Clone>(
     UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
     State(WebserverEcuState {
         ecu_name,
         uds,
         locks,
         ..
-    }): State<WebserverEcuState<T, U>>,
+    }): State<WebserverEcuState<T>>,
 ) -> Response {
     require_ecu_access!(write, security_plugin, &ecu_name, &locks, false);
     update(&ecu_name, uds).await
@@ -197,14 +196,14 @@ pub(crate) async fn post<T: UdsEcu + Clone, U: FileManager>(
 // the resulting variant on success or an error response if detection fails.
 // Detection sends UDS requests and changes the state other clients rely on,
 // so it needs a token and a write lock like every other ECU write.
-pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
+pub(crate) async fn put<T: UdsEcu + Clone>(
     UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
     State(WebserverEcuState {
         ecu_name,
         uds,
         locks,
         ..
-    }): State<WebserverEcuState<T, U>>,
+    }): State<WebserverEcuState<T>>,
 ) -> Response {
     require_ecu_access!(write, security_plugin, &ecu_name, &locks, false);
     update(&ecu_name, uds).await
