@@ -41,6 +41,7 @@ members = [
   "integration-tests",
   "cda-build",
   "override-macros",
+  "cda-openapi-gen",
 ]
 
 [workspace.dependencies]
