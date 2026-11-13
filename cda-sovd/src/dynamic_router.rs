@@ -183,6 +183,19 @@ impl ApiRoutes {
         self.paths_filter = Some(filter);
         self
     }
+
+    /// Returns the finished documentation of these routes as an in-memory document: their
+    /// paths and the schemas they reference.
+    ///
+    /// Meant for tools working on the documentation of a single route group (e.g. offline
+    /// `OpenAPI` generation). The server assembles `openapi.json` from the serialized form.
+    ///
+    /// # Errors
+    /// Returns an error if the serialized documentation cannot be read back.
+    pub fn openapi(&self) -> Result<OpenApi, serde_json::Error> {
+        let json = openapi_document::build(&OpenApi::default(), std::iter::once((self, None)))?;
+        serde_json::from_slice(&json)
+    }
 }
 
 impl From<ApiRouter> for ApiRoutes {
