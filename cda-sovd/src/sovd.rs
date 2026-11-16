@@ -2193,7 +2193,7 @@ pub(crate) mod tests {
         });
         let filter = vehicle_openapi_paths_filter(uds);
 
-        let modes = ["authentication", "commctrl", "security"];
+        let modes = ["authentication", "commctrl", "dtcsetting", "security"];
         let paths: Vec<String> = ["full", "minimal"]
             .into_iter()
             .flat_map(|ecu| modes.map(|mode| format!("/vehicle/v15/components/{ecu}/modes/{mode}")))
@@ -2205,6 +2205,7 @@ pub(crate) mod tests {
             HashSet::from([
                 "/vehicle/v15/components/minimal/modes/authentication".to_owned(),
                 "/vehicle/v15/components/minimal/modes/commctrl".to_owned(),
+                "/vehicle/v15/components/minimal/modes/dtcsetting".to_owned(),
             ])
         );
     }
