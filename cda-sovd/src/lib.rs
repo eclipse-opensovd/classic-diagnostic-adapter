@@ -29,7 +29,7 @@ use cda_interfaces::{
 };
 use cda_plugin_security::SecurityPluginLoader;
 use dynamic_router::DynamicRouter;
-pub use dynamic_router::{RouteGroupNotFound, RouteHandle};
+pub use dynamic_router::{ApiRoutes, OpenApiPathsFilter, RouteGroupNotFound, RouteHandle};
 pub use http::Method;
 use opensovd_axum_extra::ExtractHost;
 use sovd::apps::sovd2uds::bulk_data::runtimefiles::RuntimeUpdateRouteState;
@@ -261,12 +261,13 @@ pub struct VehicleRoutesCancelled;
 pub async fn build_vehicle_routes<T, M, S>(
     config: VehicleConfig,
     resources: VehicleResources<T, M>,
-) -> Result<dynamic_router::ApiRoutes, VehicleRoutesCancelled>
+) -> Result<ApiRoutes, VehicleRoutesCancelled>
 where
     T: UdsEcu + SchemaProvider + Clone + Send + Sync + 'static,
     M: FileManager + Send + Sync + 'static,
     S: SecurityPluginLoader,
 {
+    let paths_filter = sovd::vehicle_openapi_paths_filter(resources.ecu_uds.clone());
     // aide collects the schema definitions of the documentation in a thread-local context.
     // Build and finish the routes on one thread, so the definitions are not split across
     // threads when the task moves to another thread at an `.await` (e.g. during a runtime
@@ -294,7 +295,7 @@ where
         )
     };
     match tokio::task::spawn_blocking(build).await {
-        Ok(routes) => Ok(routes),
+        Ok(routes) => Ok(routes.with_openapi_paths_filter(paths_filter)),
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         Err(_) => Err(VehicleRoutesCancelled),
     }

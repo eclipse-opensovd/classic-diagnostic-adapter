@@ -11,9 +11,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use aide::{
@@ -22,6 +25,7 @@ use aide::{
     transform::TransformOpenApi,
 };
 use axum::middleware;
+use futures::future::BoxFuture;
 use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
@@ -117,8 +121,16 @@ impl BulkDataCategories {
 /// Insertion order determines override precedence in the fallback chain.
 type RouteGroups = Arc<RwLock<IndexMap<u64, ApiRoutes>>>;
 
+/// Selects the `OpenAPI` paths of a route group to leave out whenever `openapi.json` is
+/// built: called with the paths of the group, returns those to hide.
+///
+/// Used to hide paths whose availability is only known at runtime, e.g. after variant
+/// detection of an ECU. The routes themselves stay registered.
+pub type OpenApiPathsFilter =
+    Arc<dyn Fn(Vec<String>) -> BoxFuture<'static, HashSet<String>> + Send + Sync>;
+
 /// A route group to register with a [`DynamicRouter`]: its request-handling router and its
-/// finished `OpenAPI` documentation.
+/// finished `OpenAPI` documentation, optionally with an [`OpenApiPathsFilter`].
 ///
 /// The documentation is split off and finished on creation, so recompositions only clone
 /// the cheap axum router instead of the whole [`ApiRouter`] including its documentation.
@@ -131,6 +143,7 @@ pub struct ApiRoutes {
     paths_json: Vec<Box<[u8]>>,
     /// Serialized schemas (`#/components/schemas`) referenced by the paths.
     schemas_json: Option<Box<[u8]>>,
+    paths_filter: Option<OpenApiPathsFilter>,
 }
 
 impl ApiRoutes {
@@ -159,7 +172,16 @@ impl ApiRoutes {
             router,
             paths_json,
             schemas_json,
+            paths_filter: None,
         }
+    }
+
+    /// Sets a filter that selects paths of this group to leave out of `openapi.json`, applied
+    /// on every `openapi.json` request.
+    #[must_use]
+    pub fn with_openapi_paths_filter(mut self, filter: OpenApiPathsFilter) -> Self {
+        self.paths_filter = Some(filter);
+        self
     }
 }
 
@@ -381,6 +403,7 @@ impl DynamicRouter {
     /// `transform` sets the document-level information (info, servers, ...). Paths and
     /// schemas are copied from the stored documentation of the route groups as raw JSON, so
     /// the document never exists in memory as a whole. Later-added groups win per path.
+    /// Paths selected by the [`OpenApiPathsFilter`] of their group are left out.
     ///
     /// # Errors
     /// Returns an error if the document-level information cannot be serialized.
@@ -390,8 +413,36 @@ impl DynamicRouter {
     ) -> Result<Vec<u8>, serde_json::Error> {
         let mut header = OpenApi::default();
         let _ = transform(TransformOpenApi::new(&mut header));
+        let hidden = self.hidden_paths().await;
         let groups = self.route_groups.read().await;
-        openapi_document::build(&header, groups.values().rev())
+        openapi_document::build(
+            &header,
+            groups
+                .iter()
+                .rev()
+                .map(|(id, group)| (group, hidden.get(id))),
+        )
+    }
+
+    /// Runs the [`OpenApiPathsFilter`] of each route group that has one and returns the
+    /// paths to hide per group.
+    async fn hidden_paths(&self) -> HashMap<u64, HashSet<String>> {
+        // Collected first, so the lock is not held while the filters run.
+        let filtered: Vec<_> = {
+            let groups = self.route_groups.read().await;
+            groups
+                .iter()
+                .filter_map(|(id, group)| {
+                    let filter = group.paths_filter.clone()?;
+                    Some((*id, openapi_document::path_keys(group), filter))
+                })
+                .collect()
+        };
+        let mut hidden = HashMap::with_capacity(filtered.len());
+        for (id, paths, filter) in filtered {
+            hidden.insert(id, filter(paths).await);
+        }
+        hidden
     }
 
     /// Registers a route group and recomposes the router.
@@ -1036,6 +1087,64 @@ mod tests {
             Some("CDA")
         );
         assert!(doc.pointer("/paths/~1first/get").is_some());
+    }
+
+    #[tokio::test]
+    async fn openapi_applies_paths_filter() {
+        let dr = DynamicRouter::new();
+
+        let group = ApiRouter::new()
+            .api_route(
+                "/keep",
+                routing::get_with(|| async { "keep".into_response() }, |op| op),
+            )
+            .api_route(
+                "/hide",
+                routing::get_with(|| async { "hide".into_response() }, |op| op),
+            );
+        let filter: OpenApiPathsFilter = Arc::new(|paths: Vec<String>| {
+            Box::pin(async move {
+                assert_eq!(paths, ["/keep", "/hide"]);
+                HashSet::from(["/hide".to_owned()])
+            })
+        });
+        dr.add_routes(ApiRoutes::from(group).with_openapi_paths_filter(filter))
+            .await;
+
+        let api = openapi(&dr).await;
+        let paths = &api.paths.as_ref().unwrap().paths;
+        assert!(paths.contains_key("/keep"));
+        assert!(!paths.contains_key("/hide"));
+
+        // The route itself stays registered, the filter only affects the documentation.
+        let router = dr.get_router().await;
+        let resp = router.oneshot(request("GET", "/hide")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// A path hidden by a later group is still served by that group, so the documentation
+    /// of an earlier group for the same path must not show up instead.
+    #[tokio::test]
+    async fn openapi_paths_filter_hides_overridden_paths_of_earlier_groups() {
+        let dr = DynamicRouter::new();
+        let route = |description: &'static str| {
+            ApiRouter::new().api_route(
+                "/foo",
+                routing::get_with(
+                    || async { "foo".into_response() },
+                    move |op| op.description(description),
+                ),
+            )
+        };
+        let filter: OpenApiPathsFilter =
+            Arc::new(|paths: Vec<String>| Box::pin(async move { paths.into_iter().collect() }));
+
+        dr.add_routes(route("earlier")).await;
+        dr.add_routes(ApiRoutes::from(route("later")).with_openapi_paths_filter(filter))
+            .await;
+
+        let api = openapi(&dr).await;
+        assert_eq!(get_path_description(&api, "/foo"), None);
     }
 
     #[tokio::test]

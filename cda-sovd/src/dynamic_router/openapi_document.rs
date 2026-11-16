@@ -24,6 +24,7 @@ use std::{
 
 use aide::openapi::OpenApi;
 use indexmap::IndexMap;
+use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 
 use super::ApiRoutes;
@@ -36,11 +37,15 @@ type Renames = HashMap<String, String>;
 
 /// Builds the document from `header` (info, servers, ...) and the route `groups`, latest
 /// first: the first group serving a path wins.
+///
+/// Each group comes with the paths to hide, selected by its
+/// [`OpenApiPathsFilter`](super::OpenApiPathsFilter). A hidden path is still claimed by
+/// its group, as the group keeps serving it, so earlier groups do not document it either.
 pub(super) fn build<'a>(
     header: &OpenApi,
-    groups: impl Iterator<Item = &'a ApiRoutes>,
+    groups: impl Iterator<Item = (&'a ApiRoutes, Option<&'a HashSet<String>>)>,
 ) -> Result<Vec<u8>, serde_json::Error> {
-    let groups: Vec<&ApiRoutes> = groups.collect();
+    let (groups, hidden): (Vec<&ApiRoutes>, Vec<Option<&HashSet<String>>>) = groups.unzip();
 
     let mut header = match serde_json::to_value(header)? {
         serde_json::Value::Object(header) => header,
@@ -74,7 +79,8 @@ pub(super) fn build<'a>(
 
     out.extend_from_slice(b"\"paths\":{");
     let mut claimed: HashSet<String> = HashSet::new();
-    for (group, renames) in groups.iter().zip(&renames) {
+    let mut written = false;
+    for ((group, renames), hidden) in groups.iter().zip(&renames).zip(hidden) {
         for json in &group.paths_json {
             let Ok(paths) = serde_json::from_slice::<IndexMap<String, &RawValue>>(json)
                 .inspect_err(|e| tracing::error!(error = %e, "Failed to read OpenAPI paths"))
@@ -87,13 +93,18 @@ pub(super) fn build<'a>(
                 if !path.starts_with('/') || claimed.contains(&path) {
                     continue;
                 }
-                if !claimed.is_empty() {
+                if hidden.is_some_and(|hidden| hidden.contains(&path)) {
+                    claimed.insert(path);
+                    continue;
+                }
+                if written {
                     out.push(b',');
                 }
                 serde_json::to_writer(&mut out, &path)?;
                 out.push(b':');
                 out.extend_from_slice(rewrite_refs(item.get(), renames).as_bytes());
                 claimed.insert(path);
+                written = true;
             }
         }
     }
@@ -120,6 +131,21 @@ pub(super) fn build<'a>(
     }
     out.push(b'}');
     Ok(out)
+}
+
+/// Returns the paths documented by `group`, in their serialized order.
+pub(super) fn path_keys(group: &ApiRoutes) -> Vec<String> {
+    group
+        .paths_json
+        .iter()
+        .filter_map(|json| {
+            serde_json::from_slice::<IndexMap<String, IgnoredAny>>(json)
+                .inspect_err(|e| tracing::error!(error = %e, "Failed to read OpenAPI paths"))
+                .ok()
+        })
+        .flat_map(IndexMap::into_keys)
+        .filter(|path| path.starts_with('/'))
+        .collect()
 }
 
 /// Adds the schemas of `group` to `schemas` and returns the names that had to be changed.
@@ -231,6 +257,7 @@ mod tests {
                 .map(|part| serde_json::to_vec(part).unwrap().into_boxed_slice())
                 .collect(),
             schemas_json: schemas.map(|s| serde_json::to_vec(&s).unwrap().into_boxed_slice()),
+            paths_filter: None,
         }
     }
 
@@ -255,7 +282,20 @@ mod tests {
 
     /// Builds the document and parses it, which also checks that it is valid JSON.
     fn build_doc(header: &OpenApi, groups: &[ApiRoutes]) -> Value {
-        serde_json::from_slice(&build(header, groups.iter()).unwrap()).unwrap()
+        build_doc_hiding(header, groups, &[])
+    }
+
+    /// Builds the document with `hidden[i]` as the paths to hide of `groups[i]`.
+    fn build_doc_hiding(
+        header: &OpenApi,
+        groups: &[ApiRoutes],
+        hidden: &[HashSet<String>],
+    ) -> Value {
+        let groups = groups
+            .iter()
+            .enumerate()
+            .map(|(index, group)| (group, hidden.get(index)));
+        serde_json::from_slice(&build(header, groups).unwrap()).unwrap()
     }
 
     /// Path keys of the document in their serialized order.
@@ -264,7 +304,9 @@ mod tests {
         struct Doc {
             paths: IndexMap<String, serde::de::IgnoredAny>,
         }
-        let doc: Doc = serde_json::from_slice(&build(header, groups.iter()).unwrap()).unwrap();
+        let doc: Doc =
+            serde_json::from_slice(&build(header, groups.iter().map(|g| (g, None))).unwrap())
+                .unwrap();
         doc.paths.into_keys().collect()
     }
 
@@ -364,6 +406,55 @@ mod tests {
         );
         assert!(path(&doc, "/only-earlier").is_some());
         assert_eq!(path_order(&header(), &groups), ["/shared", "/only-earlier"]);
+    }
+
+    #[test]
+    fn build_leaves_out_hidden_paths() {
+        let groups = [group(
+            &[json!({"/a": {}, "/b": {}}), json!({"/c": {}})],
+            None,
+        )];
+        let hidden = [HashSet::from(["/a".to_owned(), "/c".to_owned()])];
+        let doc = build_doc_hiding(&header(), &groups, &hidden);
+
+        assert_eq!(doc.get("paths"), Some(&json!({"/b": {}})));
+    }
+
+    /// The group hiding a path still serves it, so an earlier group serving the same path
+    /// is not documented either.
+    #[test]
+    fn build_does_not_fall_back_to_earlier_groups_for_hidden_paths() {
+        let groups = [
+            group(
+                &[json!({"/shared": {"get": {"description": "latest"}}})],
+                None,
+            ),
+            group(
+                &[json!({
+                    "/shared": {"get": {"description": "earlier"}},
+                    "/other": {}
+                })],
+                None,
+            ),
+        ];
+        let hidden = [HashSet::from(["/shared".to_owned()])];
+        let doc = build_doc_hiding(&header(), &groups, &hidden);
+
+        assert_eq!(doc.get("paths"), Some(&json!({"/other": {}})));
+    }
+
+    #[test]
+    fn path_keys_lists_the_paths_of_all_parts_without_extensions() {
+        let mut routes = group(&[], None);
+        routes.paths_json = [
+            r#"{"/b":{},"x-internal":true,"/a":{}}"#,
+            "{not json",
+            r#"{"/c":{}}"#,
+        ]
+        .map(|part| part.as_bytes().into())
+        .into();
+
+        assert_eq!(path_keys(&routes), ["/b", "/a", "/c"]);
     }
 
     #[test]
