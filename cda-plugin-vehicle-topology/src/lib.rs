@@ -203,9 +203,9 @@ fn map_disable_error(error: DisableError) -> NetworkResetError {
              operation, retry later"
                 .to_owned(),
         ),
-        DisableError::InUse => NetworkResetError::OperationsInProgress(
-            "diagnostic operations are in progress".to_owned(),
-        ),
+        DisableError::InUse(in_use) => NetworkResetError::OperationsInProgress(format!(
+            "diagnostic operations are in progress, {in_use}"
+        )),
         DisableError::Failed(failure) => NetworkResetError::Failed(failure.to_string()),
     }
 }

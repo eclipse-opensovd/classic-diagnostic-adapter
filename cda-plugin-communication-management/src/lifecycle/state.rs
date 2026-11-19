@@ -13,7 +13,7 @@
 
 //! Authoritative lifecycle state tracking for the communication framework.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use cda_interfaces::{
     HashSet,
@@ -92,6 +92,16 @@ pub(crate) enum EnabledActivity {
     Detecting(OperationResultReceiver),
 }
 
+/// A disable claimed from `Enabled` that waits for in-flight work to finish.
+///
+/// Carries the detection it displaced, so the detection can still publish its
+/// result, and a timed out wait restores it.
+#[derive(Debug)]
+pub(crate) struct DrainingDisable {
+    pub(crate) owner: DisableOwner,
+    pub(crate) detection: Option<OperationResultReceiver>,
+}
+
 /// Coupled lifecycle state and ownership. No phase can carry another phase's
 /// owner or result receiver. The public state is derived, never stored separately.
 #[derive(Debug)]
@@ -99,6 +109,9 @@ pub(crate) enum LifecyclePhase {
     Disabled,
     Enabled(EnabledActivity),
     Enabling(ActivationAttempt),
+    /// A claimed disable that still waits for in-flight requests and detection
+    /// to finish. The transport is untouched; publicly `Disabling`.
+    Draining(DrainingDisable),
     Disabling(DisableOwner),
     DisabledExclusive(DisableOwner),
     RecoveryRequired(CommunicationOperationFailure),
@@ -113,7 +126,7 @@ impl LifecyclePhase {
             Self::Disabled | Self::Stopped(Ok(())) => CommunicationState::Disabled,
             Self::Enabled(_) => CommunicationState::Enabled,
             Self::Enabling(attempt) => CommunicationState::Enabling(attempt.kind.operation()),
-            Self::Disabling(_) => CommunicationState::Disabling,
+            Self::Draining(_) | Self::Disabling(_) => CommunicationState::Disabling,
             Self::DisabledExclusive(_) => CommunicationState::DisabledExclusive,
             Self::RecoveryRequired(failure) => {
                 CommunicationState::RecoveryRequired(failure.clone())
@@ -143,6 +156,17 @@ pub(crate) struct CommunicationStateData {
     /// IDs of guards currently holding communication in use. Each ID is removed
     /// when its guard is dropped; active guards prevent disabling.
     pub(crate) active_guards: HashSet<CommunicationGuardId>,
+    /// Guards held by preemptible background work such as tester present.
+    ///
+    /// Unlike `active_guards`, they block neither a disable nor a new
+    /// detection. A disable cuts their holders off during deinitialization.
+    pub(crate) preemptible_guards: HashSet<CommunicationGuardId>,
+    /// How long a disable waits for `active_guards` and an in-flight detection
+    /// to clear before refusing. Zero refuses immediately.
+    pub(crate) disable_drain_timeout: Duration,
+    /// Signalled whenever the last request guard is released, detection
+    /// finishes or shutdown begins, so a waiting disable re-checks.
+    pub(crate) idle: Arc<tokio::sync::Notify>,
     /// The configured detection policy, fixed for the process lifetime.
     pub(crate) configured_variant_detection: VariantDetectionMode,
     /// The registered whole-vehicle variant detector. While it is `None`, no
@@ -182,6 +206,9 @@ impl CommunicationStateData {
         Self {
             phase,
             active_guards: HashSet::default(),
+            preemptible_guards: HashSet::default(),
+            disable_drain_timeout: Duration::ZERO,
+            idle: Arc::new(tokio::sync::Notify::new()),
             configured_variant_detection,
             variant_detector: None,
             variant_detection: VariantDetectionMode::Never,
@@ -207,15 +234,16 @@ impl CommunicationStateData {
     pub(crate) fn detection(&self) -> Option<&OperationResultReceiver> {
         match &self.phase {
             LifecyclePhase::Enabled(EnabledActivity::Detecting(attempt)) => Some(attempt),
+            LifecyclePhase::Draining(drain) => drain.detection.as_ref(),
             _ => None,
         }
     }
 
     pub(crate) fn disable_owner(&self) -> Option<DisableOwner> {
         match self.phase {
-            LifecyclePhase::Disabling(owner) | LifecyclePhase::DisabledExclusive(owner) => {
-                Some(owner)
-            }
+            LifecyclePhase::Draining(DrainingDisable { owner, .. })
+            | LifecyclePhase::Disabling(owner)
+            | LifecyclePhase::DisabledExclusive(owner) => Some(owner),
             _ => None,
         }
     }
@@ -233,9 +261,11 @@ impl CommunicationStateData {
             LifecyclePhase::Enabling(current) => {
                 current.kind.operation() == operation && current.result.same_channel(attempt)
             }
-            LifecyclePhase::Enabled(EnabledActivity::Detecting(current)) => {
-                operation == CommunicationOperation::Detect && current.same_channel(attempt)
-            }
+            LifecyclePhase::Enabled(EnabledActivity::Detecting(current))
+            | LifecyclePhase::Draining(DrainingDisable {
+                detection: Some(current),
+                ..
+            }) => operation == CommunicationOperation::Detect && current.same_channel(attempt),
             _ => false,
         };
         if owns {
@@ -361,15 +391,71 @@ impl CommunicationStateData {
     /// Applies an admitted disable. Like
     /// [`claim_activation`](Self::claim_activation), only valid after `decide`
     /// admitted it under the same lock.
+    ///
+    /// When requests or a detection are still in flight, the disable enters
+    /// `Draining` instead of `Disabling`. Either way it is publicly
+    /// `Disabling` at once and refuses new request guards, so a stream of
+    /// short requests cannot keep the wait from ever finishing.
     pub(crate) fn claim_disable(&mut self, owner: DisableOwner) -> Result<(), DisableError> {
-        if !matches!(
-            decide(self, false, LifecycleRequest::Disable),
-            LifecycleDecision::ClaimDisable { .. }
-        ) {
+        let LifecycleDecision::ClaimDisable { drain, .. } =
+            decide(self, false, LifecycleRequest::Disable)
+        else {
             return Err(DisableError::Conflict);
-        }
-        self.phase = LifecyclePhase::Disabling(owner);
+        };
+        self.phase = if drain {
+            let previous = std::mem::replace(&mut self.phase, LifecyclePhase::Disabled);
+            let detection = match previous {
+                LifecyclePhase::Enabled(EnabledActivity::Detecting(detection)) => Some(detection),
+                _ => None,
+            };
+            LifecyclePhase::Draining(DrainingDisable { owner, detection })
+        } else {
+            LifecyclePhase::Disabling(owner)
+        };
         Ok(())
+    }
+
+    /// Whether the disable `id` still waits for in-flight work.
+    pub(crate) fn is_draining(&self, id: DisableLeaseId) -> bool {
+        matches!(&self.phase, LifecyclePhase::Draining(drain) if drain.owner.id == id)
+    }
+
+    /// Whether request guards or a detection still block a disable.
+    pub(crate) fn blocks_disable(&self) -> bool {
+        !self.active_guards.is_empty() || self.detection().is_some()
+    }
+
+    /// Lets the waiting disable `id` proceed once nothing blocks it anymore.
+    /// Returns whether it did.
+    pub(crate) fn commit_drain(&mut self, id: DisableLeaseId) -> bool {
+        if self.shutting_down || self.blocks_disable() {
+            return false;
+        }
+        match self.phase {
+            LifecyclePhase::Draining(DrainingDisable { owner, .. }) if owner.id == id => {
+                self.phase = LifecyclePhase::Disabling(owner);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Restores `Enabled` when the waiting disable `id` gives up. Nothing
+    /// physical changed while it waited, so the transport is still up; a
+    /// detection that is still running keeps running.
+    pub(crate) fn rollback_drain(&mut self, id: DisableLeaseId) {
+        // Shutdown publishes its own terminal state.
+        if self.shutting_down || !self.is_draining(id) {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.phase, LifecyclePhase::Disabled);
+        let detection = match previous {
+            LifecyclePhase::Draining(drain) => drain.detection,
+            _ => None,
+        };
+        self.phase = LifecyclePhase::Enabled(
+            detection.map_or(EnabledActivity::Idle, EnabledActivity::Detecting),
+        );
     }
 
     /// Settles only the matching disable generation; late drops are harmless.
@@ -414,6 +500,8 @@ impl CommunicationStateData {
     pub(crate) fn publish_shutdown(&mut self, outcome: Result<(), CommunicationOperationFailure>) {
         self.shutting_down = true;
         self.phase = LifecyclePhase::Stopped(outcome);
+        // A disable waiting for requests to finish must stop waiting now.
+        self.idle.notify_waiters();
     }
 
     /// Whether an *automatic* activation for `operation` runs the detection
@@ -470,7 +558,13 @@ impl CommunicationStateData {
         attempt: &OperationResultReceiver,
     ) -> Result<CommunicationState, CommunicationOperationFailure> {
         self.validate_attempt(CommunicationOperation::Detect, attempt)?;
-        self.phase = LifecyclePhase::Enabled(EnabledActivity::Idle);
+        if let LifecyclePhase::Draining(drain) = &mut self.phase {
+            // The waiting disable keeps the state, and re-checks.
+            drain.detection = None;
+            self.idle.notify_waiters();
+        } else {
+            self.phase = LifecyclePhase::Enabled(EnabledActivity::Idle);
+        }
         if result.is_err() {
             self.variant_detection = VariantDetectionMode::Never;
         }

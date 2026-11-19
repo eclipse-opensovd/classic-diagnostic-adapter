@@ -453,6 +453,8 @@ struct CommunicationPolicy {
     variant_detection: VariantDetectionMode,
     /// The retry hint of requests deferred while communication starts.
     retry_after: Duration,
+    /// How long an exclusive disable waits for in-flight requests.
+    disable_drain_timeout: Duration,
 }
 
 impl From<&Configuration> for CommunicationPolicy {
@@ -461,6 +463,9 @@ impl From<&Configuration> for CommunicationPolicy {
             init_mode: config.communication.init_mode,
             variant_detection: config.communication.variant_detection,
             retry_after: config.deferred_retry_after(),
+            disable_drain_timeout: Duration::from_millis(
+                config.communication.disable_drain_timeout_ms,
+            ),
         }
     }
 }
@@ -496,6 +501,7 @@ where
         transport_control,
         policy.init_mode,
         policy.variant_detection,
+        policy.disable_drain_timeout,
     )
     .await
     .map_err(|error| AppError::InitializationFailed(error.to_string()))?;
@@ -928,6 +934,7 @@ mod tests {
                 Arc::new(NoopTransport),
                 mode,
                 VariantDetectionMode::Always,
+                Duration::ZERO,
             )
             .await
             .unwrap();
