@@ -258,6 +258,7 @@ mod tests {
                 .collect(),
             schemas_json: schemas.map(|s| serde_json::to_vec(&s).unwrap().into_boxed_slice()),
             paths_filter: None,
+            listings: Vec::new(),
         }
     }
 
