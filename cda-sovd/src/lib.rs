@@ -28,7 +28,7 @@ use cda_interfaces::{
 };
 use cda_plugin_security::SecurityPluginLoader;
 use dynamic_router::DynamicRouter;
-pub use dynamic_router::{ApiRoutes, OpenApiPathsFilter, RouteGroupNotFound, RouteHandle};
+pub use dynamic_router::{ApiRoutes, OpenApiPathsFilter, RouteGroupNotFound, RouteHandle, Routes};
 pub use http::Method;
 use opensovd_axum_extra::ExtractHost;
 use sovd::apps::sovd2uds::bulk_data::runtimefiles::RuntimeUpdateRouteState;
@@ -212,26 +212,9 @@ where
     T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone + Send + Sync + 'static,
     S: SecurityPluginLoader,
 {
-    #[cfg(feature = "doip-direct-connect")]
-    sovd::apps::sovd2uds::operations::doip_connect_ecu::register_operation(
-        dynamic_router,
-        resources.doip_connect.as_ref(),
-    )
-    .await;
     let vehicle_router = build_vehicle_routes::<T, S>(config, resources)
         .await
         .map_err(|e| DoipGatewaySetupError::ServerError(e.to_string()))?;
-
-    dynamic_router
-        .register_bulk_data_category(sovd::apps::sovd2uds::bulk_data::FLASHFILES_PATH)
-        .await;
-
-    dynamic_router
-        .register_data_resource(
-            cda_interfaces::topology::NETWORK_STRUCTURE_ROUTE,
-            sovd::apps::sovd2uds::data::NETWORKSTRUCTURE_CATEGORY,
-        )
-        .await;
     let handle = dynamic_router.add_routes(vehicle_router).await;
 
     tracing::info!("Vehicle routes added to webserver");
@@ -243,7 +226,7 @@ where
 #[error("Building the vehicle routes was cancelled")]
 pub struct VehicleRoutesCancelled;
 
-/// Builds the SOVD routes of the vehicle and its ECUs.
+/// Builds the SOVD routes of the vehicle and its ECUs together with their listings.
 ///
 /// # Errors
 /// Returns [`VehicleRoutesCancelled`] if the runtime shuts down while the routes are built.
@@ -318,18 +301,8 @@ where
     );
     let operations_router =
         sovd::apps::sovd2uds::operations::runtimefilesupdate::routes::<S, P, L>(route_state);
-    let router = bulk_data_router.merge(operations_router);
     let handle = dynamic_router
-        .add_routes(aide::axum::ApiRouter::from(router))
-        .await;
-    for path in sovd::apps::sovd2uds::bulk_data::runtimefiles::CATEGORY_PATHS {
-        dynamic_router.register_bulk_data_category(path).await;
-    }
-    dynamic_router
-        .register_operation(
-            sovd::apps::sovd2uds::operations::runtimefilesupdate::PATH,
-            true,
-        )
+        .add_routes(bulk_data_router.merge(operations_router))
         .await;
     tracing::info!("Runtime update routes added to webserver");
     handle
@@ -353,9 +326,6 @@ pub async fn add_vehicle_topology_routes<S: SecurityPluginLoader>(
     };
     let router = sovd::apps::sovd2uds::operations::networkreset::routes::<S>(state);
     let handle = dynamic_router.add_routes(router).await;
-    dynamic_router
-        .register_operation(sovd::apps::sovd2uds::operations::networkreset::PATH, true)
-        .await;
     tracing::info!("Vehicle topology routes added to webserver");
     handle
 }
