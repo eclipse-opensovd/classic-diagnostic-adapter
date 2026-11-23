@@ -8,6 +8,7 @@
 # https://www.apache.org/licenses/LICENSE-2.0
 #
 # SPDX-License-Identifier: Apache-2.0
+from grouped_snapshots import create_grouped_snapshot_records
 from helper import (
     derived_id,
     find_dop_by_shortname,
@@ -342,6 +343,11 @@ def create_dtc_snapshot_types(dlr: DiagLayerRaw) -> tuple[DataObjectProperty, En
     )
     dlr.diag_data_dictionary_spec.data_object_props.append(dtc_snapshot_record_number_dop)
 
+    if dlr.short_name == "FSNR2000":
+        return dtc_snapshot_record_dop, create_grouped_snapshot_records(
+            dlr, dtc_snapshot_record_number_dop
+        )
+
     # uint8 DOP for the number-of-identifiers field in the snapshot record
     dtc_snapshot_number_of_identifiers_dop = find_dop_by_shortname(dlr, "IDENTICAL_UINT_8")
 
@@ -512,10 +518,19 @@ def add_dtc_read_snapshots_by_dtc_number_service(
                     else []
                 ),
                 ValueParameter(
-                    short_name="DTCAndStatusRecord",
+                    short_name="DTCRecord"
+                    if dlr.short_name == "FSNR2000"
+                    else "DTCAndStatusRecord",
                     semantic="DATA",
                     byte_position=3 if user_memory else 2,
-                    dop_ref=dtc_and_status_record_dop,
+                    dop_ref=ref(find_dtc_dop(dlr, "RecordDataType"))
+                    if dlr.short_name == "FSNR2000"
+                    else dtc_and_status_record_dop,
+                ),
+                *(
+                    dtc_status_parameters(dlr, 6 if user_memory else 5)
+                    if dlr.short_name == "FSNR2000"
+                    else []
                 ),
                 ValueParameter(
                     short_name="DTCSnapshotRecords",

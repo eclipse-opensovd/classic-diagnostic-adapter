@@ -18,7 +18,7 @@ use cda_interfaces::{
     UdsDtc, UdsTransport,
     datatypes::{
         self, DTC_CODE_BIT_LEN, DtcCode, DtcExtendedInfo, DtcMask, DtcReadInformationFunction,
-        DtcRecordAndStatus, DtcSnapshot, ExtendedDataRecords, ExtendedSnapshots,
+        DtcRecordAndStatus, ExtendedDataRecords, ExtendedSnapshots,
     },
     diagservices::{DiagServiceResponse, DiagServiceResponseType, UdsPayloadData},
     service_ids, util,
@@ -26,6 +26,8 @@ use cda_interfaces::{
 use strum::IntoEnumIterator;
 
 use crate::{UdsManager, transport::CommunicationReadiness};
+
+mod snapshots;
 
 /// Record number requesting all records/all memory (ISO 14229-1).
 const DTC_RECORD_NUMBER_ALL: u8 = 0xFF;
@@ -387,23 +389,6 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
         scope: DtcReadInformationFunction,
         binary_encoding: BinaryEncoding,
     ) -> Result<(Option<ExtendedSnapshots>, Option<serde_json::Value>), DiagServiceError> {
-        fn extract_schema_properties(schema_desc: &SchemaDescription) -> Option<serde_json::Value> {
-            // Todo when solving #54: We are missing the mux case name in the schema.
-            let param_properties = schema_desc.get_param_properties()?;
-            let mut schema = serde_json::Map::new();
-
-            for (key, value) in param_properties {
-                if value.is_array() || value.get("type").is_some_and(|t| t == "integer") {
-                    schema.insert(key.clone(), value.clone());
-                }
-            }
-
-            if schema.is_empty() {
-                None
-            } else {
-                Some(serde_json::Value::Object(schema))
-            }
-        }
         let snapshot_service_type = if scope.is_user_scope() {
             DtcReadInformationFunction::UserMemoryDtcSnapshotRecordByDtcNumber
         } else {
@@ -422,9 +407,9 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
 
         let schema_desc = schema_desc.map(|s| s.with_binary_encoding(binary_encoding));
         let schema = if include_schema {
-            extract_schema_properties(&schema_desc.ok_or(DiagServiceError::InvalidRequest(
+            snapshots::schema(&schema_desc.ok_or(DiagServiceError::InvalidRequest(
                 "Schema requested but not found".to_owned(),
-            ))?)
+            ))?)?
         } else {
             None
         };
@@ -433,52 +418,13 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
             return Ok((None, schema));
         }
 
-        let snapshot_json = snapshot_data_response.into_json(binary_encoding)?;
-        let snapshot_data: Option<HashMap<_, _>> = snapshot_json
-            .data
-            .as_object()
-            .and_then(|obj| obj.values().find_map(|value| value.as_array()))
-            .map(|params| {
-                params
-                    .iter()
-                    .filter_map(|param| param.as_object())
-                    .filter_map(|obj| {
-                        let records = obj.values().find_map(|v| v.as_array());
-                        let number_of_identifiers = obj.values().find_map(|v| v.as_number());
-                        let record_number_of_snapshot = obj.values().find(|v| v.is_string());
-                        if let (
-                            Some(records),
-                            Some(number_of_identifiers),
-                            Some(record_number_of_snapshot),
-                        ) = (records, number_of_identifiers, record_number_of_snapshot)
-                        {
-                            Some((
-                                record_number_of_snapshot.to_string().replace('"', ""),
-                                (DtcSnapshot {
-                                    number_of_identifiers: number_of_identifiers
-                                        .as_u64()
-                                        .unwrap_or_default(),
-                                    record: records.clone(),
-                                }),
-                            ))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            });
-        Ok((
-            Some(ExtendedSnapshots {
-                data: snapshot_data,
-                errors: if snapshot_json.errors.is_empty() {
-                    None
-                } else {
-                    Some(snapshot_json.errors)
-                },
-            }),
-            schema,
-        ))
+        let snapshots = snapshots::map(
+            snapshot_data_response.into_json(binary_encoding)?,
+            binary_encoding,
+        );
+        Ok((Some(snapshots), schema))
     }
+
     async fn ecu_dtc_by_mask_for_code(
         &self,
         ecu_name: &str,

@@ -3031,3 +3031,66 @@ pub(crate) fn create_ecu_manager_with_write_did_services_and_plugin<S: SecurityP
         &[0xF191],
     )
 }
+
+/// Builds repeated snapshot records with grouped ENV-DATA, shared bit fields and padding.
+pub(crate) fn create_ecu_manager_with_grouped_snapshots(
+    second_group_size: Option<u32>,
+) -> (
+    EcuManager<DefaultSecurityPluginData>,
+    cda_interfaces::DiagComm,
+    u8,
+) {
+    let mut builder = EcuDataBuilder::new();
+    let protocol_name = Protocol::default().to_string();
+    let protocol = builder.create_protocol(&protocol_name, None, None, None);
+    let compu = builder.create_compu_method(CompuCategory::Identical, None, None);
+    let byte_type = builder.create_diag_coded_type_standard_length(8, DataType::UInt32);
+    let byte = builder.create_regular_normal_dop("byte", byte_type, compu);
+    let word_type = builder.create_diag_coded_type_standard_length(16, DataType::UInt32);
+    let word = builder.create_regular_normal_dop("word", word_type, compu);
+    let nibble_type = builder.create_diag_coded_type_standard_length(4, DataType::UInt32);
+    let nibble = builder.create_regular_normal_dop("nibble", nibble_type, compu);
+    let low = builder.create_value_param("low", nibble, 0, 0);
+    let high = builder.create_value_param("high", nibble, 0, 4);
+    let bits = builder.create_structure(Some(vec![low, high]), Some(2), true);
+    let bits = builder.create_structure_dop("bits", bits);
+    let marker = builder.create_phys_const_param("First", Some("4660"), word, 0, 0);
+    let value = builder.create_value_param("value", byte, 2, 0);
+    let nested = builder.create_value_param("nested", bits, 3, 0);
+    let first = builder.create_structure(Some(vec![marker, value, nested]), Some(5), true);
+    let first = builder.create_structure_dop("first", first);
+    let first = builder.create_value_param("First", first, 0, 0);
+    let marker = builder.create_phys_const_param("Second", Some("9029"), word, 0, 0);
+    let value = builder.create_value_param("value", byte, 2, 0);
+    let second = builder.create_structure(Some(vec![marker, value]), second_group_size, true);
+    let second = builder.create_structure_dop("second", second);
+    let second = builder.create_value_param_no_byte_pos("Second", second);
+    let env = builder.create_env_data_dop(&[], &[first, second]);
+    let desc = builder.create_env_data_desc_dop("snapshot", "dtc", &[env]);
+    let number = builder.create_value_param("Record_Numbers", byte, 0, 0);
+    let count = builder.create_value_param("DTCSnapshotRecordNumberOfIdentifiers", byte, 1, 0);
+    let env = builder.create_value_param("DTCSnapshotRecordData", desc, 2, 0);
+    let record = builder.create_structure(Some(vec![number, count, env]), None, true);
+    let records = builder.create_end_of_pdu_field_dop(0, None, Some(record));
+    let code_type = builder.create_diag_coded_type_standard_length(32, DataType::UInt32);
+    let code = builder.create_dtc(0x1234, None, Some("Synthetic fault"), 0);
+    let dtc = builder.create_dtc_dop(code_type, Some(vec![code]), Some(compu));
+    let sid = service_ids::READ_DTC_INFORMATION;
+    let diag_comm = new_diag_comm!(builder, "GroupedSnapshots", protocol);
+    let request = create_sid_only_request!(builder, sid);
+    let sid_param = create_sid_param!(builder, "sid", sid);
+    let dtc = builder.create_value_param("dtc", dtc, 1, 0);
+    let records = builder.create_value_param("snapshots", records, 5, 0);
+    let response = builder.create_response(
+        ResponseType::Positive,
+        Some(vec![sid_param, dtc, records]),
+        None,
+    );
+    let service = new_diag_service!(builder, diag_comm, request, vec![response], vec![]);
+    let db = finish_db!(builder, protocol, vec![service]);
+    (
+        new_ecu_manager(db),
+        cda_interfaces::DiagComm::new("GroupedSnapshots", DiagCommType::Faults),
+        sid,
+    )
+}

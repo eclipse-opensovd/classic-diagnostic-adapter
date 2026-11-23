@@ -192,6 +192,7 @@ fn params_to_schema(
     request: Option<&datatypes::Request>,
 ) -> Option<schemars::Schema> {
     let mut schema: Option<schemars::Schema> = None;
+    let mut flattened_constraints = Vec::new();
 
     for param in params {
         let Some(name) = param.short_name().map(ToOwned::to_owned) else {
@@ -245,7 +246,7 @@ fn params_to_schema(
         let schema = if let Some(ref mut s) = schema {
             s
         } else {
-            schema = Some(schemars::json_schema!(true));
+            schema = Some(schemars::json_schema!({}));
             if let Some(ref mut s) = schema {
                 s
             } else {
@@ -261,20 +262,27 @@ fn params_to_schema(
             }
         };
 
-        if let Err(e) =
-            dop_variant_to_schema(ctx, ecu_db, request, name, default_value, schema, variant)
-        {
-            tracing::trace!(
+        match dop_variant_to_schema(ctx, ecu_db, request, name, default_value, schema, variant) {
+            Ok(Some(constraint)) => flattened_constraints.push(constraint),
+            Ok(None) => {}
+            Err(e) => tracing::trace!(
                 "Mapping {ctx}: Failed to map DOP variant to schema: {}. skipping",
                 e
-            );
+            ),
         }
     }
     schema.map(|schema| {
-        schemars::json_schema!({
+        let mut object = schemars::json_schema!({
             "type": "object",
             "properties": schema
-        })
+        });
+        if !flattened_constraints.is_empty() {
+            object.insert(
+                "allOf".to_owned(),
+                serde_json::Value::Array(flattened_constraints),
+            );
+        }
+        object
     })
 }
 
@@ -442,7 +450,7 @@ fn dop_variant_to_schema(
     default_value: &str,
     schema: &mut schemars::Schema,
     variant: datatypes::DataOperationVariant,
-) -> Result<(), DiagServiceError> {
+) -> Result<Option<serde_json::Value>, DiagServiceError> {
     match variant {
         datatypes::DataOperationVariant::Normal(normal_dop) => {
             normal_dop_to_schema(ctx, &normal_dop, name, default_value, schema)?;
@@ -483,7 +491,7 @@ fn dop_variant_to_schema(
         datatypes::DataOperationVariant::EnvDataDesc(env_data_desc_dop) => {
             let variants = env_data_desc_to_variants(&env_data_desc_dop, ctx, ecu_db, request);
             if !variants.is_empty() {
-                schema.insert(name, schemars::json_schema!({ "anyOf": variants }).into());
+                return Ok(Some(serde_json::json!({ "anyOf": variants })));
             }
         }
         datatypes::DataOperationVariant::EnvData(_env_data_dop) => {
@@ -511,7 +519,7 @@ fn dop_variant_to_schema(
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn map_struct_to_schema(
@@ -708,13 +716,21 @@ mod tests {
     async fn test_env_data_desc_schema_uses_any_of() {
         let (ecu_manager, service, _, _) = create_ecu_manager_with_env_data_desc();
         let schema = response_schema(&ecu_manager, &service).await;
+        assert!(
+            schema.pointer("/properties/env_snapshot").is_none(),
+            "{schema}"
+        );
         let env = schema
-            .pointer("/properties/env_snapshot")
+            .pointer("/allOf/0")
             .unwrap_or_else(|| panic!("no env data in {schema}"));
         assert!(
             env.get("anyOf").is_some_and(serde_json::Value::is_array),
             "{env}"
         );
         assert!(env.get("any-of").is_none(), "{env}");
+        assert_eq!(
+            env.pointer("/anyOf/0/properties/temperature/type"),
+            Some(&json!("integer"))
+        );
     }
 }

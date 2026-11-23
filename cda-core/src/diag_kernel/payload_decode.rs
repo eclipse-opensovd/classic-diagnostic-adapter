@@ -1557,33 +1557,56 @@ impl<S: SecurityPlugin> EcuManager<S> {
         structure_dop: &datatypes::StructureDop,
         structure_param_ctx: ParamContext<'_>,
     ) -> Result<(), DiagServiceError> {
-        let structure_start = structure_param_ctx.abs_byte_pos();
-
-        if let Some(byte_size) = structure_dop.byte_size() {
-            let end = structure_start
-                .checked_add(byte_size as usize)
-                .ok_or_else(|| {
-                    DiagServiceError::BadPayload("Overflow in end calculation".to_owned())
-                })?;
-            if uds_payload.len() < end {
+        let structure_start = structure_param_ctx.read_byte_pos(uds_payload);
+        let structure_end = match structure_dop.byte_size() {
+            Some(size) => Some(structure_start.checked_add(size as usize).ok_or_else(|| {
+                DiagServiceError::BadPayload("Overflow in end calculation".to_owned())
+            })?),
+            None => None,
+        };
+        match structure_end {
+            Some(end) if uds_payload.len() < end => {
                 return Err(DiagServiceError::NotEnoughData {
                     expected: end,
                     actual: uds_payload.len(),
                 });
             }
+            _ => {}
         }
 
+        let previous_end = uds_payload.last_read_byte_pos();
+        let mut fields = MappedDiagServiceResponsePayload::default();
+        let mut fields_end = structure_start;
+        uds_payload.set_last_read_byte_pos(structure_start);
         if let Some(params) = structure_dop.params() {
             for param in params.iter().map(datatypes::Parameter) {
+                let name = param.short_name().ok_or_else(|| {
+                    DiagServiceError::InvalidDatabase(
+                        "Structure param missing short_name".to_owned(),
+                    )
+                })?;
                 self.map_param_from_uds(
                     mapped_service,
-                    short_name,
+                    name,
                     uds_payload,
-                    data,
-                    ParamContext::new(&param, structure_start),
+                    &mut fields,
+                    ParamContext::new(&param, structure_start)
+                        .with_outer_context(structure_param_ctx.outer_context),
                 )?;
+                fields_end = fields_end.max(uds_payload.last_read_byte_pos());
+                uds_payload.set_last_read_byte_pos(fields_end);
             }
         }
+        match structure_end {
+            Some(end) if fields_end > end => {
+                return Err(DiagServiceError::BadPayload(
+                    "Structure fields exceed declared byte size".to_owned(),
+                ));
+            }
+            _ => {}
+        }
+        uds_payload.set_last_read_byte_pos(previous_end.max(structure_end.unwrap_or(fields_end)));
+        data.insert(short_name.to_owned(), DiagDataTypeContainer::Struct(fields));
         Ok(())
     }
 
@@ -2153,6 +2176,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grouped_snapshots_preserve_names_offsets_padding_and_repeated_records() {
+        let (manager, service, sid) = crate::diag_kernel::test_utils::ecu_manager_builder::create_ecu_manager_with_grouped_snapshots(Some(4));
+        let mut data = vec![sid, 0, 0, 0x12, 0x34];
+        for number in [1, 2] {
+            data.extend([number, 2, 0x12, 0x34, number, 0xAB, 0, 0x23, 0x45, 0x67, 0]);
+        }
+        let record = |number| {
+            json!({
+                "Record_Numbers": number, "DTCSnapshotRecordNumberOfIdentifiers": 2,
+                "First": {"First": 0x1234, "value": number, "nested": {"low": 11, "high": 10}},
+                "Second": {"Second": 0x2345, "value": 0x67}
+            })
+        };
+        assert_uds_converts_to_json(
+            &manager,
+            &service,
+            data,
+            json!({
+                "sid": sid, "dtc": {"code": 0x1234, "fault_name": "Synthetic fault", "severity": 0},
+                "snapshots": [record(1), record(2)]
+            }),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn grouped_snapshots_reject_fields_outside_declared_size() {
+        let (manager, service, sid) = crate::diag_kernel::test_utils::ecu_manager_builder::create_ecu_manager_with_grouped_snapshots(Some(2));
+        let error = assert_uds_conversion_fails(
+            &manager,
+            &service,
+            vec![
+                sid, 0, 0, 0x12, 0x34, 1, 2, 0x12, 0x34, 1, 0xAB, 0, 0x23, 0x45, 0x67,
+            ],
+        )
+        .await;
+        assert!(
+            matches!(error, DiagServiceError::BadPayload(_)),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn test_mux_from_uds_invalid_case_no_default() {
         let (ecu_manager, service, sid) = create_ecu_manager_with_mux_service(None, None, None);
         assert_uds_conversion_fails(&ecu_manager, &service, vec![sid, 0xFF, 0xFF, 0xFF]).await;
@@ -2511,9 +2577,12 @@ mod tests {
         let mapped = response.mapped_data.unwrap();
         assert_eq!(mapped.errors.len(), 0);
         assert!(mapped.data.contains_key(SID_PARM_NAME));
-        assert!(mapped.data.contains_key("param1"));
-        assert!(mapped.data.contains_key("param2"));
-        assert!(mapped.data.contains_key("param3"));
+        let Some(DiagDataTypeContainer::Struct(fields)) = mapped.data.get("main_param") else {
+            panic!("Expected nested main_param");
+        };
+        assert!(fields.contains_key("param1"));
+        assert!(fields.contains_key("param2"));
+        assert!(fields.contains_key("param3"));
     }
 
     #[tokio::test]
@@ -2577,8 +2646,11 @@ mod tests {
 
         let mapped_data = mapped.mapped_data.unwrap();
         assert!(mapped_data.data.contains_key("DID"));
-        assert!(mapped_data.data.contains_key("sub_param1"));
-        assert!(mapped_data.data.contains_key("sub_param2"));
+        let Some(DiagDataTypeContainer::Struct(fields)) = mapped_data.data.get("DREC") else {
+            panic!("Expected nested DREC");
+        };
+        assert!(fields.contains_key("sub_param1"));
+        assert!(fields.contains_key("sub_param2"));
     }
 
     #[tokio::test]
@@ -2690,8 +2762,11 @@ mod tests {
         assert_eq!(mapped.errors.len(), 0);
         assert!(mapped.data.contains_key(SID_PARM_NAME));
 
+        let Some(DiagDataTypeContainer::Struct(fields)) = mapped.data.get("main_param") else {
+            panic!("Expected nested main_param");
+        };
         let param1_bytes = request_payload.get(3..5).expect("param1 bytes missing");
-        let param1_val = match mapped.data.get("param1") {
+        let param1_val = match fields.get("param1") {
             Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::RawContainer(raw)) => {
                 raw.data.clone()
             }
@@ -2700,7 +2775,7 @@ mod tests {
         assert_eq!(param1_bytes, &param1_val[..]);
 
         let param2_bytes = request_payload.get(5..9).expect("param2 bytes missing");
-        let param2_val = match mapped.data.get("param2") {
+        let param2_val = match fields.get("param2") {
             Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::RawContainer(raw)) => {
                 raw.data.clone()
             }
