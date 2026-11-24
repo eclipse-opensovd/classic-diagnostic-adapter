@@ -47,10 +47,23 @@ pub struct DiagDataContainerDtc {
 
 #[derive(Clone, Debug)]
 pub enum DiagDataTypeContainer {
+    /// Decoded PHYS-CONST retained for internal references, omitted from JSON.
+    PhysicalConstant(Box<DiagDataTypeContainer>),
     RawContainer(DiagDataTypeContainerRaw),
     Struct(HashMap<String, DiagDataTypeContainer>),
     RepeatingStruct(Vec<HashMap<String, DiagDataTypeContainer>>),
     DtcStruct(DiagDataContainerDtc),
+}
+
+impl DiagDataTypeContainer {
+    /// Access the decoded value, including values hidden from JSON output.
+    #[must_use]
+    pub fn decoded_value(&self) -> &Self {
+        match self {
+            Self::PhysicalConstant(value) => value.decoded_value(),
+            value => value,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -187,6 +200,7 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
                     Some(results.into_iter().flatten().flatten().collect())
                 }
                 DiagDataTypeContainer::RawContainer(_) => None,
+                DiagDataTypeContainer::PhysicalConstant(value) => get(value),
             }
         }
 
@@ -244,6 +258,9 @@ impl DiagServiceResponseStruct {
         let mapped_data = data
             .iter()
             .filter_map(|(k, v)| -> Option<Result<(_, _), DiagServiceError>> {
+                if matches!(v, DiagDataTypeContainer::PhysicalConstant(_)) {
+                    return None;
+                }
                 let mapped = match Self::map_data(v, &mut errors, &format!("/{k}")) {
                     Ok(m) => m,
                     Err(e) => {
@@ -298,6 +315,7 @@ impl DiagServiceResponseStruct {
         ) -> Result<(), DiagServiceError> {
             for (k, v) in hash_map {
                 let val = match v {
+                    DiagDataTypeContainer::PhysicalConstant(_) => continue,
                     DiagDataTypeContainer::RawContainer(raw) => operations::uds_data_to_physical(
                         raw.data_type,
                         raw.physical_type,
@@ -377,6 +395,7 @@ impl DiagServiceResponseStruct {
         }
 
         match data {
+            DiagDataTypeContainer::PhysicalConstant(value) => Self::map_data(value, errors, path),
             DiagDataTypeContainer::RawContainer(raw) => Ok(operations::uds_data_to_physical(
                 raw.data_type,
                 raw.physical_type,

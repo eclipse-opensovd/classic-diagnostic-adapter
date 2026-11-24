@@ -1579,15 +1579,15 @@ async fn test_grouped_snapshots_for_each_configured_dtc() {
         "01": {
             "DTCSnapshotRecordNumberOfIdentifiers": 2,
             "DTCSnapshotRecord": [{
-                "First": {"First": 0xF101, "value": 10, "nested": {"left": 20, "right": 30}},
-                "Second": {"Second": 0xF102, "second_value": 40}
+                "First": {"value": 10, "nested": {"left": 20, "right": 30}},
+                "Second": {"second_value": 40}
             }]
         },
         "02": {
             "DTCSnapshotRecordNumberOfIdentifiers": 2,
             "DTCSnapshotRecord": [{
-                "First": {"First": 0xF101, "value": 11, "nested": {"left": 21, "right": 31}},
-                "Second": {"Second": 0xF102, "second_value": 41}
+                "First": {"value": 11, "nested": {"left": 21, "right": 31}},
+                "Second": {"second_value": 41}
             }]
         }
     });
@@ -1640,6 +1640,8 @@ async fn test_grouped_snapshots_for_each_configured_dtc() {
                     .is_none(),
                 "{item_schema:#}"
             );
+            assert!(groups.pointer("/First/properties/First").is_none());
+            assert!(groups.pointer("/Second/properties/Second").is_none());
             assert_eq!(
                 groups.pointer("/First/properties/nested/properties/left/type"),
                 Some(&serde_json::json!("integer"))

@@ -516,6 +516,14 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     data,
                     param_ctx,
                 )?;
+                // Decode first so implicit positions and internal references keep working.
+                // Only JSON serialization omits the constant, as schema generation does.
+                if let Some(value) = data.remove(param_name) {
+                    data.insert(
+                        param_name.to_owned(),
+                        DiagDataTypeContainer::PhysicalConstant(Box::new(value)),
+                    );
+                }
             }
             datatypes::ParamType::System => {
                 tracing::error!("System ParamType not implemented.");
@@ -680,23 +688,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     None,
                 )?;
 
-                let value = match value {
-                    DiagDataTypeContainer::RawContainer(raw) => raw,
-                    DiagDataTypeContainer::Struct(_) => {
-                        return Err(DiagServiceError::ParameterConversionError(
-                            "Struct not supported for Normal DOP PhysConst".to_owned(),
-                        ));
-                    }
-                    DiagDataTypeContainer::RepeatingStruct(_) => {
-                        return Err(DiagServiceError::ParameterConversionError(
-                            "RepeatingStruct not supported for Normal DOP PhysConst".to_owned(),
-                        ));
-                    }
-                    DiagDataTypeContainer::DtcStruct(_) => {
-                        return Err(DiagServiceError::ParameterConversionError(
-                            "DtcStruct not supported for Normal DOP PhysConst".to_owned(),
-                        ));
-                    }
+                let DiagDataTypeContainer::RawContainer(value) = value else {
+                    return Err(DiagServiceError::ParameterConversionError(
+                        "Expected scalar value for Normal DOP PhysConst".to_owned(),
+                    ));
                 };
 
                 data.insert(
@@ -816,7 +811,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         })?;
 
         // Extract the physical key string from the decoded TABLE-KEY value
-        let key_str = match key_container {
+        let key_str = match key_container.decoded_value() {
             DiagDataTypeContainer::RawContainer(raw) => {
                 let value = operations::uds_data_to_serializable(
                     raw.data_type,
@@ -1100,7 +1095,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
         length_key_name: &str,
         param_ctx: ParamContext<'_>,
     ) -> Result<(), DiagServiceError> {
-        let byte_count = match data.get(length_key_name) {
+        let byte_count = match data
+            .get(length_key_name)
+            .map(DiagDataTypeContainer::decoded_value)
+        {
             Some(DiagDataTypeContainer::RawContainer(raw)) => {
                 let phys_val = operations::uds_data_to_serializable(
                     raw.data_type,
@@ -1451,7 +1449,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
         outer_data: &MappedDiagServiceResponsePayload,
         param_short_name: &str,
     ) -> Result<u32, DiagServiceError> {
-        match outer_data.get(param_short_name) {
+        match outer_data
+            .get(param_short_name)
+            .map(DiagDataTypeContainer::decoded_value)
+        {
             Some(DiagDataTypeContainer::DtcStruct(dtc)) => Ok(dtc.code),
             Some(DiagDataTypeContainer::RawContainer(raw)) => {
                 let val = operations::uds_data_to_serializable(
@@ -1914,25 +1915,10 @@ fn map_param_coded_const_from_uds(
         None,
     )?;
 
-    let value = match value {
-        DiagDataTypeContainer::RawContainer(diag_data_type_container_raw) => {
-            diag_data_type_container_raw
-        }
-        DiagDataTypeContainer::Struct(_hash_map) => {
-            return Err(DiagServiceError::ParameterConversionError(
-                "Struct not supported for UDS payload".to_owned(),
-            ));
-        }
-        DiagDataTypeContainer::RepeatingStruct(_vec) => {
-            return Err(DiagServiceError::ParameterConversionError(
-                "RepeatingStruct not supported for UDS payload".to_owned(),
-            ));
-        }
-        DiagDataTypeContainer::DtcStruct(_dtc) => {
-            return Err(DiagServiceError::ParameterConversionError(
-                "DtcStruct not supported for UDS payload".to_owned(),
-            ));
-        }
+    let DiagDataTypeContainer::RawContainer(value) = value else {
+        return Err(DiagServiceError::ParameterConversionError(
+            "Expected scalar value for CodedConst".to_owned(),
+        ));
     };
     let const_value = c.coded_value().ok_or(DiagServiceError::InvalidDatabase(
         "CodedConst has no coded value".to_owned(),
@@ -2185,8 +2171,8 @@ mod tests {
         let record = |number| {
             json!({
                 "Record_Numbers": number, "DTCSnapshotRecordNumberOfIdentifiers": 2,
-                "First": {"First": 0x1234, "value": number, "nested": {"low": 11, "high": 10}},
-                "Second": {"Second": 0x2345, "value": 0x67}
+                "First": {"value": number, "nested": {"low": 11, "high": 10}},
+                "Second": {"value": 0x67}
             })
         };
         assert_uds_converts_to_json(
@@ -2623,8 +2609,26 @@ mod tests {
         assert_eq!(mapped.data, response_data);
         assert!(mapped.mapped_data.is_some());
 
+        for encoding in cda_interfaces::BinaryEncoding::ALL {
+            let json = mapped.clone().serialize_to_json(encoding).unwrap();
+            assert!(json.data.get("DID").is_none());
+            assert_eq!(json.data.get("data_param"), Some(&json!(0x42)));
+        }
         let mapped_data = mapped.mapped_data.unwrap();
-        assert!(mapped_data.data.contains_key("DID"));
+        let did = mapped_data.data.get("DID").unwrap();
+        assert!(matches!(did, DiagDataTypeContainer::PhysicalConstant(_)));
+        assert!(matches!(
+            did.decoded_value(),
+            DiagDataTypeContainer::RawContainer(_)
+        ));
+        assert_eq!(
+            EcuManager::<DefaultSecurityPluginData>::discriminator_value_from_outer_data(
+                &mapped_data.data,
+                "DID"
+            )
+            .unwrap(),
+            61840
+        );
         assert!(mapped_data.data.contains_key("data_param"));
     }
 
@@ -2644,9 +2648,19 @@ mod tests {
         assert_eq!(mapped.data, response_data);
         assert!(mapped.mapped_data.is_some());
 
+        let json = mapped
+            .clone()
+            .serialize_to_json(cda_interfaces::BinaryEncoding::Hex)
+            .unwrap();
+        assert!(json.data.get("DID").is_none());
+        assert!(json.data.get("DREC").is_none());
         let mapped_data = mapped.mapped_data.unwrap();
         assert!(mapped_data.data.contains_key("DID"));
-        let Some(DiagDataTypeContainer::Struct(fields)) = mapped_data.data.get("DREC") else {
+        let Some(DiagDataTypeContainer::Struct(fields)) = mapped_data
+            .data
+            .get("DREC")
+            .map(DiagDataTypeContainer::decoded_value)
+        else {
             panic!("Expected nested DREC");
         };
         assert!(fields.contains_key("sub_param1"));

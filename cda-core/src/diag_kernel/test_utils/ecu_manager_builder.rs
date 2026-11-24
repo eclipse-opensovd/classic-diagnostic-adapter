@@ -3055,13 +3055,13 @@ pub(crate) fn create_ecu_manager_with_grouped_snapshots(
     let bits = builder.create_structure(Some(vec![low, high]), Some(2), true);
     let bits = builder.create_structure_dop("bits", bits);
     let marker = builder.create_phys_const_param("First", Some("4660"), word, 0, 0);
-    let value = builder.create_value_param("value", byte, 2, 0);
+    let value = builder.create_value_param_no_byte_pos("value", byte);
     let nested = builder.create_value_param("nested", bits, 3, 0);
     let first = builder.create_structure(Some(vec![marker, value, nested]), Some(5), true);
     let first = builder.create_structure_dop("first", first);
     let first = builder.create_value_param("First", first, 0, 0);
     let marker = builder.create_phys_const_param("Second", Some("9029"), word, 0, 0);
-    let value = builder.create_value_param("value", byte, 2, 0);
+    let value = builder.create_value_param_no_byte_pos("value", byte);
     let second = builder.create_structure(Some(vec![marker, value]), second_group_size, true);
     let second = builder.create_structure_dop("second", second);
     let second = builder.create_value_param_no_byte_pos("Second", second);
