@@ -27,6 +27,7 @@ use strum::IntoEnumIterator;
 
 use crate::{UdsManager, transport::CommunicationReadiness};
 
+mod extended_data;
 mod snapshots;
 
 /// Record number requesting all records/all memory (ISO 14229-1).
@@ -292,17 +293,6 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
         scope: DtcReadInformationFunction,
         binary_encoding: BinaryEncoding,
     ) -> Result<(Option<ExtendedDataRecords>, Option<serde_json::Value>), DiagServiceError> {
-        fn extract_schema_properties(schema_desc: &SchemaDescription) -> Option<serde_json::Value> {
-            // todo after solving #54: we are missing the 'Selector' and the case name here
-            let schema = schema_desc
-                .get_param_properties()?
-                .values()
-                .filter_map(|p| p.as_object())
-                .find(|obj| obj.contains_key("anyOf"));
-
-            schema.map(|schema| serde_json::Value::Object(schema.clone()))
-        }
-
         let ext_data_service_type = if scope.is_user_scope() {
             DtcReadInformationFunction::UserMemoryDtcExtDataRecordByDtcNumber
         } else {
@@ -321,7 +311,7 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
 
         let schema_desc = schema_desc.map(|s| s.with_binary_encoding(binary_encoding));
         let schema = if include_schema {
-            extract_schema_properties(&schema_desc.ok_or(DiagServiceError::InvalidRequest(
+            extended_data::schema(&schema_desc.ok_or(DiagServiceError::InvalidRequest(
                 "Schema requested but not found".to_owned(),
             ))?)
         } else {

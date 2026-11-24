@@ -644,29 +644,38 @@ fn map_mux_to_schema(
     ecu_db: &DiagnosticDatabase,
     request: Option<&datatypes::Request>,
 ) -> schemars::Schema {
-    let mut schemas: Vec<serde_json::Value> = Vec::new();
-    if let Some(cases) = mux.cases() {
-        // probably an anyOf here instead of a list?
-        for case in cases {
-            let Some(case_struct) = case
-                .structure()
-                .and_then(|s| s.specific_data_as_structure())
-                .map(datatypes::StructureDop)
-            else {
-                tracing::trace!(
-                    "Mapping {ctx}: Mux case structure not found or not a StructureDop. skipping"
-                );
-                continue;
-            };
-
-            if let Some(case_schema) = map_struct_to_schema(&case_struct, ctx, ecu_db, request) {
-                schemas.push(case_schema.into());
-            }
-        }
+    let mut selector = schemars::json_schema!({});
+    if let Some(dop) = mux.switch_key().and_then(|key| key.dop())
+        && let Ok(datatypes::DataOperationVariant::Normal(normal)) =
+            datatypes::DataOperation(dop).variant()
+        && let Err(error) =
+            normal_dop_to_schema(ctx, &normal, "Selector".to_owned(), "", &mut selector)
+    {
+        tracing::trace!("Mapping {ctx}: Failed to map mux selector: {error}");
     }
-    schemars::json_schema!({
-        "anyOf": schemas
-    })
+    let cases = mux
+        .cases()
+        .into_iter()
+        .flat_map(|cases| cases.iter())
+        .map(|case| (case.short_name(), case.structure()));
+    let default = mux
+        .default_case()
+        .map(|case| (case.short_name(), case.structure()));
+    let schemas: Vec<serde_json::Value> = cases
+        .chain(default)
+        .filter_map(|(name, structure)| {
+            let mut properties = selector.as_object()?.clone();
+            if let Some(structure) = structure {
+                let structure = structure
+                    .specific_data_as_structure()
+                    .map(datatypes::StructureDop)?;
+                let schema = map_struct_to_schema(&structure, ctx, ecu_db, request)?;
+                properties.insert(name?.to_owned(), schema.into());
+            }
+            Some(serde_json::json!({"type": "object", "properties": properties}))
+        })
+        .collect();
+    schemars::json_schema!({"anyOf": schemas})
 }
 
 fn ecu_datatype_to_jsontype(type_: datatypes::DataType) -> String {
@@ -696,6 +705,28 @@ mod tests {
     ) -> serde_json::Value {
         let schema = ecu_manager.schema_for_responses(service).await.unwrap();
         serde_json::to_value(schema.into_schema().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn mux_schema_includes_selector_case_names_and_default_case() {
+        let (manager, service, _) = super::super::test_utils::ecu_manager_builder::create_ecu_manager_with_mux_service_and_default_case();
+        let schema = response_schema(&manager, &service).await;
+        let variants = schema
+            .pointer("/properties/mux_1_param/anyOf")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert!(variants.len() >= 2);
+        for variant in variants {
+            assert_eq!(
+                variant.pointer("/properties/Selector/type"),
+                Some(&json!("integer"))
+            );
+        }
+        assert!(variants.iter().any(|variant| {
+            variant.pointer("/properties/default_case/properties/default_structure_param_1/type")
+                == Some(&json!("integer"))
+        }));
     }
 
     #[tokio::test]

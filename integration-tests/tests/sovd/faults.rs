@@ -792,6 +792,39 @@ async fn test_get_fault_with_extended_dtc() {
     assert_eq!(fault.item.code, "01E240");
 
     assert_fault_data(&ext_dtc, fault);
+
+    for encoding in ["hex", "base64"] {
+        let path = format!(
+            "{ecu_endpoint}/faults/01E240?include-schema=true&include-snapshot-data=false&\
+             x-sovd2uds-binary-encoding={encoding}"
+        );
+        let response = send_authenticated_cda_request(
+            &test_env,
+            &path,
+            StatusCode::OK,
+            Method::GET,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let json = response_to_json(&response).unwrap();
+        let record_schema = json
+            .pointer("/schema/environment_data/extended_data_records/data/additionalProperties")
+            .expect("Extended-data schema must describe records keyed by record number");
+        let variants = record_schema.get("anyOf").unwrap().as_array().unwrap();
+        assert!(variants.iter().any(|variant| {
+            variant.pointer(
+                "/properties/DefaultTestExtDataStruct/properties/DTCExtDataRecordData/type",
+            ) == Some(&serde_json::json!("integer"))
+        }));
+        assert!(
+            variants
+                .iter()
+                .all(|variant| variant.pointer("/properties/Selector/type")
+                    == Some(&serde_json::json!("integer")))
+        );
+    }
 }
 
 /// Asserts that a previously created extended DTC in ECU-Sim is received as expected from CDA
