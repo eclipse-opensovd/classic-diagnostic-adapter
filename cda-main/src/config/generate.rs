@@ -133,13 +133,16 @@ value = 2015
         ..Default::default()
     });
 
-    // Set the global `com_params.can.*.value` to `Some(...)` so the
+    // Set the global `com_params.can|kline.*.value` to `Some(...)` so the
     // generated reference config emits those leaves (otherwise the
     // `reference_config_covers_all_schema_fields` test would flag
     // `com_params.can.functional_id.value` etc. as missing).
     config.com_params.can.functional_id.value = Some(0x7DF);
     config.com_params.can.physical_request_id.value = Some(0x7E0);
     config.com_params.can.physical_response_id.value = Some(0x7E8);
+    config.com_params.kline.physical_target_address.value = Some(0x10);
+    config.com_params.kline.functional_target_address.value = Some(0x33);
+    config.com_params.kline.tester_source_address.value = Some(0xF1);
 
     config.ecu.insert(
         "FLXC1000".to_owned(),
