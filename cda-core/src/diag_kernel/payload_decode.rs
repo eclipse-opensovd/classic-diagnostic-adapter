@@ -244,30 +244,32 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
                 },
                 |offset| offset as usize,
             );
-            let raw_uds_payload = uds_payload
-                .data()?
-                .get(base_offset..)
-                .ok_or(DiagServiceError::BadPayload(
+            let full_payload = uds_payload.data()?;
+            if base_offset > full_payload.len() {
+                return Err(DiagServiceError::BadPayload(
                     "Payload offset out of bounds".to_owned(),
-                ))?
-                .to_vec();
+                ));
+            }
+            let full_payload = full_payload.to_vec();
 
             if raw_only {
                 // Variable and unresolved fields cannot be fully validated without decoding.
                 let min_data_size =
                     super::param_metadata::raw_response_layout(&params, data_semantic)?
                         .map(|layout| layout.min_data_size);
+                let raw_len = full_payload.len().saturating_sub(base_offset);
                 if let Some(expected) = min_data_size
-                    && raw_uds_payload.len() < expected
+                    && raw_len < expected
                 {
                     return Err(DiagServiceError::NotEnoughData {
                         expected,
-                        actual: raw_uds_payload.len(),
+                        actual: raw_len,
                     });
                 }
                 return Ok(DiagServiceResponseStruct {
                     service: diag_service.clone(),
-                    data: raw_uds_payload,
+                    payload: full_payload,
+                    raw_offset: base_offset,
                     mapped_data: None,
                     response_type: DiagServiceResponseType::Positive,
                     has_application_data,
@@ -279,7 +281,8 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
                 data,
                 response_type,
                 has_application_data,
-                raw_uds_payload,
+                full_payload,
+                base_offset,
                 mapping_errors,
             );
             let span = tracing::Span::current();
@@ -299,7 +302,8 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             };
             Ok(DiagServiceResponseStruct {
                 service: diag_service.clone(),
-                data: payload.data.clone(),
+                payload: payload.data.clone(),
+                raw_offset: 0,
                 mapped_data: None,
                 response_type,
                 // The SID is protocol overhead; retain longer unknown responses conservatively.
@@ -379,7 +383,8 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
         if !map_to_json {
             return Ok(DiagServiceResponseStruct {
                 service: diag_service.clone(),
-                data: raw_uds_payload,
+                payload: raw_uds_payload,
+                raw_offset: 0,
                 mapped_data: None,
                 response_type: DiagServiceResponseType::Positive,
                 has_application_data: true,
@@ -392,6 +397,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             datatypes::ResponseType::Positive,
             true,
             raw_uds_payload,
+            0,
             mapping_errors,
         );
 
@@ -417,7 +423,8 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             response_type == DiagServiceResponseType::Positive && response.data.len() > 1;
         Ok(DiagServiceResponseStruct {
             service: diag_comm,
-            data: response.data,
+            payload: response.data,
+            raw_offset: 0,
             mapped_data: None,
             response_type,
             has_application_data,
@@ -633,6 +640,22 @@ impl<S: SecurityPlugin> EcuManager<S> {
             walk.data.remove(&name);
         }
         Ok(walk)
+    }
+
+    /// Byte position of each response parameter in `bytes`, by index, as the
+    /// response decode determines them. `None` if it cannot be determined.
+    ///
+    /// # Errors
+    /// Returns an error if the database description is invalid.
+    pub(in crate::diag_kernel) fn response_param_positions(
+        &self,
+        service: &datatypes::DiagService<'_>,
+        params: &[datatypes::Parameter<'_>],
+        bytes: &[u8],
+    ) -> Result<Vec<Option<usize>>, DiagServiceError> {
+        Ok(self
+            .walk_response_params(service, params, bytes, None, |_| false, |_| false)?
+            .positions)
     }
 
     #[allow(
@@ -2436,14 +2459,16 @@ fn create_diag_service_response(
     data: HashMap<String, DiagDataTypeContainer>,
     response_type: datatypes::ResponseType,
     has_application_data: bool,
-    raw_uds_payload: Vec<u8>,
+    payload: Vec<u8>,
+    raw_offset: usize,
     mapping_errors: Vec<FieldParseError>,
 ) -> DiagServiceResponseStruct {
     match response_type {
         datatypes::ResponseType::Negative | datatypes::ResponseType::GlobalNegative => {
             DiagServiceResponseStruct {
                 service: diag_service.clone(),
-                data: raw_uds_payload,
+                payload,
+                raw_offset,
                 mapped_data: Some(MappedResponseData {
                     data,
                     errors: mapping_errors,
@@ -2454,7 +2479,8 @@ fn create_diag_service_response(
         }
         datatypes::ResponseType::Positive => DiagServiceResponseStruct {
             service: diag_service.clone(),
-            data: raw_uds_payload,
+            payload,
+            raw_offset,
             mapped_data: Some(MappedResponseData {
                 data,
                 errors: mapping_errors,
@@ -3747,7 +3773,7 @@ mod tests {
             .expect("SID-only positive response should use the fallback");
         assert_eq!(sid_only.response_type, DiagServiceResponseType::Positive);
         assert!(!sid_only.has_application_data);
-        assert_eq!(sid_only.data, vec![response_sid]);
+        assert_eq!(sid_only.get_raw(), vec![response_sid]);
 
         let longer_response = ecu_manager
             .convert_from_uds(
@@ -3763,7 +3789,7 @@ mod tests {
             DiagServiceResponseType::Positive
         );
         assert!(longer_response.has_application_data);
-        assert_eq!(longer_response.data, vec![response_sid, 0xA5]);
+        assert_eq!(longer_response.get_raw(), vec![response_sid, 0xA5]);
     }
 
     #[tokio::test]
@@ -3797,7 +3823,7 @@ mod tests {
             )
             .await
             .expect("fixed data and an empty variable field should be accepted");
-        assert_eq!(response.data, vec![0x42, 0x00]);
+        assert_eq!(response.get_raw(), vec![0x42, 0x00]);
     }
 
     #[tokio::test]
