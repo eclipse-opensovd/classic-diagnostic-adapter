@@ -59,6 +59,12 @@ cda_crate_universe.annotation(
     patches = ["//:patches/libc/001-qnx800-target-cfg.patch"],
     version = "=0.2.191",
 )
+cda_crate_universe.annotation(
+    crate = "memmap2",
+    patch_args = ["-p1"],
+    patches = ["//:patches/memmap2/001-qnx-posix-advice.patch"],
+    version = "=0.9.12",
+)
 cda_crate_universe.from_cargo(
     name = "cda_crates",
     cargo_lockfile = "//:Cargo.lock",
