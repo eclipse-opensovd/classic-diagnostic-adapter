@@ -53,6 +53,12 @@ cda_crate_universe = use_extension(
 cda_crate_universe.render_config(
     platforms_template = "@classic-diagnostic-adapter//bazel:{triple}",
 )
+cda_crate_universe.annotation(
+    crate = "libc",
+    patch_args = ["-p1"],
+    patches = ["//:patches/libc/001-qnx800-target-cfg.patch"],
+    version = "=0.2.191",
+)
 cda_crate_universe.from_cargo(
     name = "cda_crates",
     cargo_lockfile = "//:Cargo.lock",
@@ -79,6 +85,12 @@ use_repo(
 can_crate_universe = use_extension(
     "//bazel:can_crate_extension.bzl",
     "crate",
+)
+can_crate_universe.annotation(
+    crate = "libc",
+    patch_args = ["-p1"],
+    patches = ["//:patches/libc/001-qnx800-target-cfg.patch"],
+    version = "=0.2.191",
 )
 can_crate_universe.spec(
     git = "https://github.com/MarkSchmitt/tokio-socketcan-isotp.git",

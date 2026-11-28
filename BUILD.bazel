@@ -12,6 +12,7 @@
 exports_files([
     "Cargo.lock",
     "Cargo.toml",
+    "patches/libc/001-qnx800-target-cfg.patch",
 ])
 
 package_group(
