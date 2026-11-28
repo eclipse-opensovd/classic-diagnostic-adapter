@@ -65,6 +65,12 @@ cda_crate_universe.annotation(
     patches = ["//:patches/memmap2/001-qnx-posix-advice.patch"],
     version = "=0.9.12",
 )
+cda_crate_universe.annotation(
+    crate = "linkme-impl",
+    patch_args = ["-p1"],
+    patches = ["//:patches/linkme-impl/001-qnx-elf.patch"],
+    version = "=0.3.38",
+)
 cda_crate_universe.from_cargo(
     name = "cda_crates",
     cargo_lockfile = "//:Cargo.lock",
