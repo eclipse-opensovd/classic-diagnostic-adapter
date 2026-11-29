@@ -129,18 +129,6 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
         bound
     }
 
-    /// The CAN gateway's network address for the ECU, behind the `can://`
-    /// scheme (see `get_ecu_network_address`).
-    async fn can_ecu_network_address(&self, ecu_name: &str) -> Option<String> {
-        match self.can_gateway {
-            Some(ref can) => can
-                .get_ecu_network_address(ecu_name)
-                .await
-                .map(|addr| format!("can://{addr}")),
-            None => None,
-        }
-    }
-
     /// Returns the network address for an ECU given its bound transport type.
     async fn network_address_for_transport(
         &self,
@@ -148,21 +136,24 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
         transport: TransportType,
     ) -> Option<String> {
         match transport {
-            TransportType::DoIP => match self.doip_gateway {
-                Some(ref doip) => doip.get_ecu_network_address(ecu_name).await,
-                None => None,
-            },
-            TransportType::Can => self.can_ecu_network_address(ecu_name).await,
+            TransportType::DoIP => {
+                ecu_network_address_via(self.doip_gateway.as_ref(), ecu_name, transport).await
+            }
+            TransportType::Can => {
+                ecu_network_address_via(self.can_gateway.as_ref(), ecu_name, transport).await
+            }
         }
     }
 
-    /// Tries to detect and bind an ECU on a single transport.
+    /// Tries to detect and bind an ECU on a single transport; without a
+    /// gateway the transport detects nothing.
     async fn try_bind_transport(
         &self,
         ecu_name: &str,
-        gateway: &(impl EcuGateway + TransportProbe),
+        gateway: Option<&(impl EcuGateway + TransportProbe)>,
         transport: TransportType,
     ) -> Option<TransportType> {
+        let gateway = gateway?;
         match gateway.route_status(ecu_name).await {
             RouteStatus::Ready => Some(self.bind(ecu_name, transport).await),
             RouteStatus::ProbeRequired => {
@@ -198,23 +189,24 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
         }
 
         // 3. First-detection: check transports in priority order (DoIP first)
-        if let Some(ref doip) = self.doip_gateway
-            && let Some(transport) = self
-                .try_bind_transport(&ecu_name_lower, doip, TransportType::DoIP)
-                .await
+        if let Some(transport) = self
+            .try_bind_transport(
+                &ecu_name_lower,
+                self.doip_gateway.as_ref(),
+                TransportType::DoIP,
+            )
+            .await
         {
             return Ok(transport);
         }
 
-        if let Some(ref can) = self.can_gateway
-            && let Some(transport) = self
-                .try_bind_transport(&ecu_name_lower, can, TransportType::Can)
-                .await
-        {
-            return Ok(transport);
-        }
-
-        Err(DiagServiceError::EcuOffline(ecu_name.to_owned()))
+        self.try_bind_transport(
+            &ecu_name_lower,
+            self.can_gateway.as_ref(),
+            TransportType::Can,
+        )
+        .await
+        .ok_or_else(|| DiagServiceError::EcuOffline(ecu_name.to_owned()))
     }
 
     /// Router-level send gate, rejecting datapath traffic while communication is
@@ -227,6 +219,113 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
                 "Diagnostic communication disabled".to_owned(),
             ))
         }
+    }
+}
+
+/// Forwards a send to the gateway of the ECU's transport, if there is one.
+async fn send_via(
+    gateway: Option<&impl PhysicalTransport>,
+    transmission_params: TransmissionParameters,
+    message: ServicePayload,
+    response_sender: mpsc::Sender<Result<Option<TransportResponse>, DiagServiceError>>,
+    expect_uds_reply: bool,
+) -> Result<tokio::task::JoinHandle<()>, DiagServiceError> {
+    let gateway = gateway
+        .ok_or_else(|| DiagServiceError::EcuOffline(transmission_params.ecu_name.clone()))?;
+    gateway
+        .send(
+            transmission_params,
+            message,
+            response_sender,
+            expect_uds_reply,
+        )
+        .await
+}
+
+/// Asks the gateway of the ECU's transport whether the ECU is online; without
+/// a gateway it is offline.
+async fn ecu_online_via<E: EcuAddresses>(
+    gateway: Option<&impl PhysicalTransport>,
+    ecu_name: &str,
+    ecu_db: &RwLock<E>,
+) -> Result<(), DiagServiceError> {
+    match gateway {
+        Some(gateway) => gateway.ecu_online(ecu_name, ecu_db).await,
+        None => Err(DiagServiceError::EcuOffline(ecu_name.to_owned())),
+    }
+}
+
+/// The address of a `transport` gateway as the router reports it: `DoIP`
+/// addresses verbatim, the others behind the scheme of their transport.
+fn with_scheme(transport: TransportType, address: String) -> String {
+    match transport {
+        TransportType::DoIP => address,
+        TransportType::Can => format!("can://{address}"),
+    }
+}
+
+/// The network address the gateway of `transport` knows for the ECU.
+async fn ecu_network_address_via(
+    gateway: Option<&impl NetworkTopology>,
+    ecu_name: &str,
+    transport: TransportType,
+) -> Option<String> {
+    let address = gateway?.get_ecu_network_address(ecu_name).await?;
+    Some(with_scheme(transport, address))
+}
+
+/// The network address the gateway of `transport` knows for a logical address.
+async fn gateway_network_address_via(
+    gateway: Option<&impl NetworkTopology>,
+    logical_address: u16,
+    transport: TransportType,
+) -> Option<String> {
+    let address = gateway?
+        .get_gateway_network_address(logical_address)
+        .await?;
+    Some(with_scheme(transport, address))
+}
+
+/// Runs a lifecycle operation on the gateway, if there is one, and records
+/// its error. Returns whether it ran and succeeded.
+async fn apply_lifecycle_op<F>(
+    gateway: Option<&impl TransportControl>,
+    gateway_op: &F,
+    errors: &mut Vec<String>,
+) -> bool
+where
+    F: for<'a> Fn(
+        &'a dyn TransportControl,
+    ) -> Pin<Box<dyn Future<Output = Result<(), CommControlError>> + Send + 'a>>,
+{
+    let Some(gateway) = gateway else {
+        return false;
+    };
+    match gateway_op(gateway as &dyn TransportControl).await {
+        Ok(()) => true,
+        Err(e) => {
+            errors.push(e.to_string());
+            false
+        }
+    }
+}
+
+/// Disables a gateway that an incomplete enable left enabled, and shuts it
+/// down when that fails, so no background work outlives the failed enable.
+async fn roll_back<G: TransportControl + Shutdown>(
+    gateway: Option<&G>,
+    enabled: bool,
+    transport: TransportType,
+) {
+    if enabled
+        && let Some(gateway) = gateway
+        && let Err(error) = gateway.disable().await
+    {
+        tracing::error!(
+            error = %error,
+            "Failed to roll back partially enabled {transport} gateway"
+        );
+        gateway.shutdown().await;
     }
 }
 
@@ -250,10 +349,8 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> PhysicalTra
 
         match transport {
             TransportType::DoIP => {
-                let doip = self.doip_gateway.as_ref().ok_or_else(|| {
-                    DiagServiceError::EcuOffline(transmission_params.ecu_name.clone())
-                })?;
-                doip.send(
+                send_via(
+                    self.doip_gateway.as_ref(),
                     transmission_params,
                     message,
                     response_sender,
@@ -262,10 +359,8 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> PhysicalTra
                 .await
             }
             TransportType::Can => {
-                let can = self.can_gateway.as_ref().ok_or_else(|| {
-                    DiagServiceError::EcuOffline(transmission_params.ecu_name.clone())
-                })?;
-                can.send(
+                send_via(
+                    self.can_gateway.as_ref(),
                     transmission_params,
                     message,
                     response_sender,
@@ -287,14 +382,10 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> PhysicalTra
 
         // Online check on the resolved transport only (no failover)
         match transport {
-            TransportType::DoIP => match self.doip_gateway {
-                Some(ref doip) => doip.ecu_online(ecu_name, ecu_db).await,
-                None => Err(DiagServiceError::EcuOffline(ecu_name.to_owned())),
-            },
-            TransportType::Can => match self.can_gateway {
-                Some(ref can) => can.ecu_online(ecu_name, ecu_db).await,
-                None => Err(DiagServiceError::EcuOffline(ecu_name.to_owned())),
-            },
+            TransportType::DoIP => {
+                ecu_online_via(self.doip_gateway.as_ref(), ecu_name, ecu_db).await
+            }
+            TransportType::Can => ecu_online_via(self.can_gateway.as_ref(), ecu_name, ecu_db).await,
         }
     }
 }
@@ -341,19 +432,22 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> NetworkTopo
     async fn get_gateway_network_address(&self, logical_address: u16) -> Option<String> {
         // DoIP addresses are returned verbatim (bare IP) to keep the SOVD
         // network-structure API compatible with pre-multi-transport releases.
-        if let Some(ref doip) = self.doip_gateway
-            && let Some(addr) = doip.get_gateway_network_address(logical_address).await
+        if let Some(addr) = gateway_network_address_via(
+            self.doip_gateway.as_ref(),
+            logical_address,
+            TransportType::DoIP,
+        )
+        .await
         {
             return Some(addr);
         }
 
-        if let Some(ref can) = self.can_gateway
-            && let Some(addr) = can.get_gateway_network_address(logical_address).await
-        {
-            return Some(format!("can://{addr}"));
-        }
-
-        None
+        gateway_network_address_via(
+            self.can_gateway.as_ref(),
+            logical_address,
+            TransportType::Can,
+        )
+        .await
     }
 
     async fn get_ecu_network_address(&self, ecu_name: &str) -> Option<String> {
@@ -375,12 +469,14 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> NetworkTopo
         }
 
         // No binding yet - try DoIP first, then CAN
-        if let Some(ref doip) = self.doip_gateway
-            && let Some(addr) = doip.get_ecu_network_address(&ecu_name).await
+        if let Some(addr) = self
+            .network_address_for_transport(&ecu_name, TransportType::DoIP)
+            .await
         {
             return Some(addr);
         }
-        self.can_ecu_network_address(&ecu_name).await
+        self.network_address_for_transport(&ecu_name, TransportType::Can)
+            .await
     }
 }
 
@@ -445,24 +541,10 @@ impl<
         self.transport_state.transition(in_progress).await;
 
         let mut errors = Vec::new();
-        let mut doip_succeeded = false;
-        let mut can_succeeded = false;
-        if let Some(doip) = &self.doip_gateway {
-            let gateway = doip as &dyn TransportControl;
-            if let Err(e) = gateway_op(gateway).await {
-                errors.push(e.to_string());
-            } else {
-                doip_succeeded = true;
-            }
-        }
-        if let Some(can) = &self.can_gateway {
-            let gateway = can as &dyn TransportControl;
-            if let Err(e) = gateway_op(gateway).await {
-                errors.push(e.to_string());
-            } else {
-                can_succeeded = true;
-            }
-        }
+        let doip_succeeded =
+            apply_lifecycle_op(self.doip_gateway.as_ref(), &gateway_op, &mut errors).await;
+        let can_succeeded =
+            apply_lifecycle_op(self.can_gateway.as_ref(), &gateway_op, &mut errors).await;
 
         if errors.is_empty() {
             self.transport_state.transition(target_state).await;
@@ -471,20 +553,13 @@ impl<
             if target_state == TransportState::Enabled {
                 // An incomplete enable must not leave a gateway's background work
                 // running while the router rejects all diagnostic traffic.
-                if doip_succeeded
-                    && let Some(doip) = &self.doip_gateway
-                    && let Err(error) = doip.disable().await
-                {
-                    tracing::error!(error = %error, "Failed to roll back partially enabled DoIP gateway");
-                    doip.shutdown().await;
-                }
-                if can_succeeded
-                    && let Some(can) = &self.can_gateway
-                    && let Err(error) = can.disable().await
-                {
-                    tracing::error!(error = %error, "Failed to roll back partially enabled CAN gateway");
-                    can.shutdown().await;
-                }
+                roll_back(
+                    self.doip_gateway.as_ref(),
+                    doip_succeeded,
+                    TransportType::DoIP,
+                )
+                .await;
+                roll_back(self.can_gateway.as_ref(), can_succeeded, TransportType::Can).await;
             }
             self.transport_state
                 .transition(TransportState::Failed)
@@ -541,9 +616,11 @@ impl<
         ecu_name: &str,
         endpoint: DoipEndpoint,
     ) -> Result<(), DiagServiceError> {
-        if self.transport_overrides.get(&ecu_name.to_lowercase()) == Some(&TransportType::Can) {
+        if let Some(&pinned) = self.transport_overrides.get(&ecu_name.to_lowercase())
+            && pinned != TransportType::DoIP
+        {
             return Err(DiagServiceError::RequestNotSupported(format!(
-                "ECU {ecu_name} is configured for CAN, direct DoIP connection is not possible"
+                "ECU {ecu_name} is configured for {pinned}, direct DoIP connection is not possible"
             )));
         }
         let Some(ref doip) = self.doip_gateway else {
@@ -736,6 +813,20 @@ mod tests {
             router.connect_ecu_direct("ecu_a", test_endpoint()).await,
             Err(DiagServiceError::RequestNotSupported(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn direct_connect_is_delegated_for_doip_pinned_ecus() {
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(
+            HashMap::from_iter([("ecu_a".to_owned(), TransportType::DoIP)]),
+        )
+        .with_doip(FakeGateway::new(false))
+        .with_can(FakeGateway::new(false));
+
+        assert_eq!(
+            router.connect_ecu_direct("ECU_A", test_endpoint()).await,
+            Ok(())
+        );
     }
 
     #[tokio::test]
