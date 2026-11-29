@@ -14,13 +14,16 @@
 //! Transport type selection for multi-transport routing.
 
 use serde::{Deserialize, Serialize};
+use strum_macros::Display;
 
 /// Identifies which physical transport is used to reach an ECU.
 ///
 /// Used in per-ECU transport overrides (see `cda-comm-can`'s `TransportOverride`)
 /// and in [`DiagnosticTransportRouter`](cda_transport_router::DiagnosticTransportRouter)
 /// for the ECU-binding map.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Display, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum TransportType {
     /// Diagnostics over IP (Ethernet)
@@ -28,5 +31,6 @@ pub enum TransportType {
     DoIP,
     /// CAN bus with ISO-TP
     #[serde(alias = "CAN", alias = "Can")]
+    #[strum(to_string = "CAN")]
     Can,
 }
