@@ -11,19 +11,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//! Diagnostic transport router that can route UDS messages over `DoIP` or CAN.
+//! Diagnostic transport router that can route UDS messages over `DoIP`, CAN or
+//! K-Line.
 //!
 //! This module provides `DiagnosticTransportRouter` which implements the `EcuGateway`
-//! trait and can route messages to ECUs over multiple transports (`DoIP` and/or CAN).
+//! trait and can route messages to ECUs over multiple transports (`DoIP`, CAN
+//! and/or K-Line).
 //!
 //! # Routing Strategy
 //!
 //! 1. An explicit per-ECU **transport override** from the config is a hard
 //!    pin: the ECU always uses that transport.
 //! 2. Without a pin, the ECU is bound to the transport it is **first
-//!    detected** on. `DoIP` is preferred when both transports know the ECU at
-//!    that moment; a CAN-mapped ECU that never appeared over `DoIP` is probed
-//!    on demand.
+//!    detected** on. When several transports know the ECU at that moment,
+//!    `DoIP` is preferred, then CAN, then K-Line; a CAN-mapped ECU that never
+//!    appeared over `DoIP` is probed on demand.
 //! 3. The binding is **sticky**: `ecu_online` and all subsequent sends use
 //!    the bound transport. There is no automatic failover - if the bound
 //!    transport loses the ECU it is reported offline until that same
@@ -44,9 +46,9 @@ use std::{pin::Pin, sync::Arc};
 use async_trait::async_trait;
 pub use cda_interfaces::TransportType;
 use cda_interfaces::{
-    DiagServiceError, EcuAddresses, EcuGateway, FunctionalTransport, HashMap, NetworkTopology,
-    PhysicalTransport, RouteStatus, ServicePayload, Shutdown, TransmissionParameters,
-    TransportProbe, TransportResponse,
+    DiagServiceError, DummyGateway, EcuAddresses, EcuGateway, FunctionalTransport, HashMap,
+    NetworkTopology, PhysicalTransport, RouteStatus, ServicePayload, Shutdown,
+    TransmissionParameters, TransportProbe, TransportResponse,
     communication_control::{
         DoipEndpoint, TransportControl, TransportState, TransportStateTracker,
         error::CommControlError,
@@ -56,16 +58,21 @@ use tokio::sync::{Mutex, RwLock, mpsc};
 
 /// A router that can route diagnostic messages over multiple transports.
 ///
-/// This router wraps both `DoIP` and CAN gateways. Each ECU is either pinned
+/// This router wraps `DoIP`, CAN and K-Line gateways. Each ECU is either pinned
 /// to a transport via config override or bound to the transport it was first
 /// detected on (`DoIP` preferred); see the module docs for the full strategy.
 #[doc(alias = "MultiTransportGateway")]
-pub struct DiagnosticTransportRouter<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
-{
+pub struct DiagnosticTransportRouter<
+    D: EcuGateway + TransportProbe,
+    C: EcuGateway + TransportProbe,
+    K: EcuGateway + TransportProbe = DummyGateway,
+> {
     /// Optional `DoIP` gateway
     doip_gateway: Option<D>,
     /// Optional CAN gateway
     can_gateway: Option<C>,
+    /// Optional K-Line gateway
+    kline_gateway: Option<K>,
     /// Per-ECU transport overrides (ECU name lowercase -> transport).
     /// ECUs not in this map are bound at first detection.
     transport_overrides: Arc<HashMap<String, TransportType>>,
@@ -81,8 +88,8 @@ pub struct DiagnosticTransportRouter<D: EcuGateway + TransportProbe, C: EcuGatew
     operation_lock: Arc<Mutex<()>>,
 }
 
-impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
-    DiagnosticTransportRouter<D, C>
+impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe, K: EcuGateway + TransportProbe>
+    DiagnosticTransportRouter<D, C, K>
 {
     /// Creates a new diagnostic transport router with the given per-ECU transport overrides.
     #[must_use]
@@ -91,6 +98,7 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
         Self {
             doip_gateway: None,
             can_gateway: None,
+            kline_gateway: None,
             transport_overrides: Arc::new(transport_overrides),
             ecu_bindings: Arc::new(RwLock::new(HashMap::default())),
             transport_state: Arc::new(tracker),
@@ -109,6 +117,13 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
     #[must_use]
     pub fn with_can(mut self, gateway: C) -> Self {
         self.can_gateway = Some(gateway);
+        self
+    }
+
+    /// Adds a K-Line gateway to this diagnostic transport router.
+    #[must_use]
+    pub fn with_kline(mut self, gateway: K) -> Self {
+        self.kline_gateway = Some(gateway);
         self
     }
 
@@ -142,6 +157,9 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
             TransportType::Can => {
                 ecu_network_address_via(self.can_gateway.as_ref(), ecu_name, transport).await
             }
+            TransportType::KLine => {
+                ecu_network_address_via(self.kline_gateway.as_ref(), ecu_name, transport).await
+            }
         }
     }
 
@@ -171,7 +189,8 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
     ///
     /// 1. Check for explicit override
     /// 2. Check for existing binding
-    /// 3. First-detection: check transports in priority order (`DoIP` first, then CAN)
+    /// 3. First-detection: check transports in priority order (`DoIP` first, then CAN,
+    ///    then K-Line)
     ///    - Ready: bind and return
     ///    - `ProbeRequired`: probe, then bind and return if successful
     ///    - NotConfigured/Unavailable: continue to next transport
@@ -200,10 +219,21 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe>
             return Ok(transport);
         }
 
+        if let Some(transport) = self
+            .try_bind_transport(
+                &ecu_name_lower,
+                self.can_gateway.as_ref(),
+                TransportType::Can,
+            )
+            .await
+        {
+            return Ok(transport);
+        }
+
         self.try_bind_transport(
             &ecu_name_lower,
-            self.can_gateway.as_ref(),
-            TransportType::Can,
+            self.kline_gateway.as_ref(),
+            TransportType::KLine,
         )
         .await
         .ok_or_else(|| DiagServiceError::EcuOffline(ecu_name.to_owned()))
@@ -261,6 +291,7 @@ fn with_scheme(transport: TransportType, address: String) -> String {
     match transport {
         TransportType::DoIP => address,
         TransportType::Can => format!("can://{address}"),
+        TransportType::KLine => format!("kline://{address}"),
     }
 }
 
@@ -329,8 +360,8 @@ async fn roll_back<G: TransportControl + Shutdown>(
     }
 }
 
-impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> PhysicalTransport
-    for DiagnosticTransportRouter<D, C>
+impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe, K: EcuGateway + TransportProbe>
+    PhysicalTransport for DiagnosticTransportRouter<D, C, K>
 {
     #[tracing::instrument(level = "debug", skip_all, fields(
         ecu = %transmission_params.ecu_name,
@@ -368,6 +399,16 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> PhysicalTra
                 )
                 .await
             }
+            TransportType::KLine => {
+                send_via(
+                    self.kline_gateway.as_ref(),
+                    transmission_params,
+                    message,
+                    response_sender,
+                    expect_uds_reply,
+                )
+                .await
+            }
         }
     }
 
@@ -386,12 +427,15 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> PhysicalTra
                 ecu_online_via(self.doip_gateway.as_ref(), ecu_name, ecu_db).await
             }
             TransportType::Can => ecu_online_via(self.can_gateway.as_ref(), ecu_name, ecu_db).await,
+            TransportType::KLine => {
+                ecu_online_via(self.kline_gateway.as_ref(), ecu_name, ecu_db).await
+            }
         }
     }
 }
 
-impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> FunctionalTransport
-    for DiagnosticTransportRouter<D, C>
+impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe, K: EcuGateway + TransportProbe>
+    FunctionalTransport for DiagnosticTransportRouter<D, C, K>
 {
     async fn send_functional(
         &self,
@@ -414,9 +458,10 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> FunctionalT
                 .await;
         }
 
-        if self.can_gateway.is_some() {
+        if self.can_gateway.is_some() || self.kline_gateway.is_some() {
             Err(DiagServiceError::RequestNotSupported(
-                "CAN transport does not support functional communication".to_owned(),
+                "Neither the CAN nor the K-Line transport supports functional communication"
+                    .to_owned(),
             ))
         } else {
             Err(DiagServiceError::EcuOffline(
@@ -426,8 +471,8 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> FunctionalT
     }
 }
 
-impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> NetworkTopology
-    for DiagnosticTransportRouter<D, C>
+impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe, K: EcuGateway + TransportProbe>
+    NetworkTopology for DiagnosticTransportRouter<D, C, K>
 {
     async fn get_gateway_network_address(&self, logical_address: u16) -> Option<String> {
         // DoIP addresses are returned verbatim (bare IP) to keep the SOVD
@@ -442,10 +487,20 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> NetworkTopo
             return Some(addr);
         }
 
-        gateway_network_address_via(
+        if let Some(addr) = gateway_network_address_via(
             self.can_gateway.as_ref(),
             logical_address,
             TransportType::Can,
+        )
+        .await
+        {
+            return Some(addr);
+        }
+
+        gateway_network_address_via(
+            self.kline_gateway.as_ref(),
+            logical_address,
+            TransportType::KLine,
         )
         .await
     }
@@ -456,7 +511,7 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> NetworkTopo
         // can be known to both transports, e.g. a CAN mapping alongside its
         // DoIP identity). Same scheme convention as the address-based
         // lookup: DoIP addresses verbatim (the default impl yields None
-        // today), CAN addresses behind a can:// scheme.
+        // today), CAN and K-Line addresses behind a can:// or kline:// scheme.
         let ecu_name = ecu_name.to_lowercase();
 
         // Check override or existing binding first
@@ -468,21 +523,27 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> NetworkTopo
             return self.network_address_for_transport(&ecu_name, bound).await;
         }
 
-        // No binding yet - try DoIP first, then CAN
+        // No binding yet - try DoIP first, then CAN, then K-Line
         if let Some(addr) = self
             .network_address_for_transport(&ecu_name, TransportType::DoIP)
             .await
         {
             return Some(addr);
         }
-        self.network_address_for_transport(&ecu_name, TransportType::Can)
+        if let Some(addr) = self
+            .network_address_for_transport(&ecu_name, TransportType::Can)
+            .await
+        {
+            return Some(addr);
+        }
+        self.network_address_for_transport(&ecu_name, TransportType::KLine)
             .await
     }
 }
 
 #[async_trait]
-impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> Shutdown
-    for DiagnosticTransportRouter<D, C>
+impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe, K: EcuGateway + TransportProbe>
+    Shutdown for DiagnosticTransportRouter<D, C, K>
 {
     async fn shutdown(&self) {
         if let Some(ref doip) = self.doip_gateway {
@@ -491,16 +552,20 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> Shutdown
         if let Some(ref can) = self.can_gateway {
             can.shutdown().await;
         }
+        if let Some(ref kline) = self.kline_gateway {
+            kline.shutdown().await;
+        }
     }
 }
 
-impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> Clone
-    for DiagnosticTransportRouter<D, C>
+impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe, K: EcuGateway + TransportProbe>
+    Clone for DiagnosticTransportRouter<D, C, K>
 {
     fn clone(&self) -> Self {
         Self {
             doip_gateway: self.doip_gateway.clone(),
             can_gateway: self.can_gateway.clone(),
+            kline_gateway: self.kline_gateway.clone(),
             transport_overrides: Arc::clone(&self.transport_overrides),
             ecu_bindings: Arc::clone(&self.ecu_bindings),
             transport_state: Arc::clone(&self.transport_state),
@@ -512,7 +577,8 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> Clone
 impl<
     D: EcuGateway + FunctionalTransport + TransportProbe + TransportControl,
     C: EcuGateway + TransportProbe + TransportControl,
-> DiagnosticTransportRouter<D, C>
+    K: EcuGateway + TransportProbe + TransportControl,
+> DiagnosticTransportRouter<D, C, K>
 {
     /// Shared body for [`TransportControl::enable`] and [`TransportControl::disable`].
     ///
@@ -545,6 +611,8 @@ impl<
             apply_lifecycle_op(self.doip_gateway.as_ref(), &gateway_op, &mut errors).await;
         let can_succeeded =
             apply_lifecycle_op(self.can_gateway.as_ref(), &gateway_op, &mut errors).await;
+        let kline_succeeded =
+            apply_lifecycle_op(self.kline_gateway.as_ref(), &gateway_op, &mut errors).await;
 
         if errors.is_empty() {
             self.transport_state.transition(target_state).await;
@@ -560,6 +628,12 @@ impl<
                 )
                 .await;
                 roll_back(self.can_gateway.as_ref(), can_succeeded, TransportType::Can).await;
+                roll_back(
+                    self.kline_gateway.as_ref(),
+                    kline_succeeded,
+                    TransportType::KLine,
+                )
+                .await;
             }
             self.transport_state
                 .transition(TransportState::Failed)
@@ -571,7 +645,7 @@ impl<
 
 /// Delegates the communication lifecycle to every configured gateway.
 ///
-/// `enable`/`disable` fan out to the `DoIP` and CAN gateways. The router owns
+/// `enable`/`disable` fan out to the `DoIP`, CAN and K-Line gateways. The router owns
 /// its own [`TransportStateTracker`], which is the one external consumers
 /// observe. The data-path gate
 /// ([`ensure_communication_active`](DiagnosticTransportRouter::ensure_communication_active))
@@ -580,7 +654,8 @@ impl<
 impl<
     D: EcuGateway + FunctionalTransport + TransportProbe + TransportControl,
     C: EcuGateway + TransportProbe + TransportControl,
-> TransportControl for DiagnosticTransportRouter<D, C>
+    K: EcuGateway + TransportProbe + TransportControl,
+> TransportControl for DiagnosticTransportRouter<D, C, K>
 {
     async fn enable(&self) -> Result<(), CommControlError> {
         self.run_lifecycle_operation(
@@ -649,7 +724,11 @@ mod tests {
     fn test_transport_type_debug() {
         assert_eq!(format!("{:?}", TransportType::DoIP), "DoIP");
         assert_eq!(format!("{:?}", TransportType::Can), "Can");
+        assert_eq!(format!("{:?}", TransportType::KLine), "KLine");
     }
+
+    /// Lifecycle calls of several gateways in call order, e.g. `"can.enable"`.
+    type CallLog = Arc<std::sync::Mutex<Vec<String>>>;
 
     /// A gateway with configurable outcomes and observable call counts, so a
     /// test can tell "never called" from "called and failed".
@@ -657,6 +736,12 @@ mod tests {
     struct FakeGateway {
         enable_fails: bool,
         disable_fails: bool,
+        route: RouteStatus,
+        probe_succeeds: bool,
+        address: Option<String>,
+        log: Option<(&'static str, CallLog)>,
+        send_calls: Arc<AtomicUsize>,
+        online_calls: Arc<AtomicUsize>,
         enable_calls: Arc<AtomicUsize>,
         disable_calls: Arc<AtomicUsize>,
         shutdown_calls: Arc<AtomicUsize>,
@@ -668,6 +753,12 @@ mod tests {
             Self {
                 enable_fails,
                 disable_fails: false,
+                route: RouteStatus::NotConfigured,
+                probe_succeeds: false,
+                address: None,
+                log: None,
+                send_calls: Arc::new(AtomicUsize::new(0)),
+                online_calls: Arc::new(AtomicUsize::new(0)),
                 enable_calls: Arc::new(AtomicUsize::new(0)),
                 disable_calls: Arc::new(AtomicUsize::new(0)),
                 shutdown_calls: Arc::new(AtomicUsize::new(0)),
@@ -679,11 +770,38 @@ mod tests {
             self.disable_fails = true;
             self
         }
+
+        fn with_route(mut self, route: RouteStatus) -> Self {
+            self.route = route;
+            self
+        }
+
+        fn with_address(mut self, address: &str) -> Self {
+            self.address = Some(address.to_owned());
+            self
+        }
+
+        fn with_successful_probe(mut self) -> Self {
+            self.probe_succeeds = true;
+            self
+        }
+
+        fn logged_as(mut self, name: &'static str, log: &CallLog) -> Self {
+            self.log = Some((name, Arc::clone(log)));
+            self
+        }
+
+        fn record(&self, call: &str) {
+            if let Some((name, log)) = &self.log {
+                log.lock().unwrap().push(format!("{name}.{call}"));
+            }
+        }
     }
 
     #[async_trait]
     impl Shutdown for FakeGateway {
         async fn shutdown(&self) {
+            self.record("shutdown");
             self.shutdown_calls.fetch_add(1, Ordering::Relaxed);
             *self.state.write().await = TransportState::Disabled;
         }
@@ -697,6 +815,7 @@ mod tests {
             _response_sender: mpsc::Sender<Result<Option<TransportResponse>, DiagServiceError>>,
             _expect_uds_reply: bool,
         ) -> impl Future<Output = Result<tokio::task::JoinHandle<()>, DiagServiceError>> {
+            self.send_calls.fetch_add(1, Ordering::Relaxed);
             std::future::ready(Err(DiagServiceError::RequestNotSupported(
                 "fake gateway".to_owned(),
             )))
@@ -707,6 +826,7 @@ mod tests {
             ecu_name: &str,
             _ecu_db: &RwLock<T>,
         ) -> impl Future<Output = Result<(), DiagServiceError>> {
+            self.online_calls.fetch_add(1, Ordering::Relaxed);
             std::future::ready(Err(DiagServiceError::EcuOffline(ecu_name.to_owned())))
         }
     }
@@ -734,23 +854,28 @@ mod tests {
             &self,
             _logical_address: u16,
         ) -> impl Future<Output = Option<String>> {
-            std::future::ready(None)
+            std::future::ready(self.address.clone())
+        }
+
+        fn get_ecu_network_address(&self, _ecu_name: &str) -> impl Future<Output = Option<String>> {
+            std::future::ready(self.address.clone())
         }
     }
 
     impl TransportProbe for FakeGateway {
         fn route_status(&self, _ecu_name: &str) -> impl Future<Output = RouteStatus> {
-            std::future::ready(RouteStatus::NotConfigured)
+            std::future::ready(self.route)
         }
 
         fn probe_ecu(&self, _ecu_name: &str) -> impl Future<Output = bool> {
-            std::future::ready(false)
+            std::future::ready(self.probe_succeeds)
         }
     }
 
     #[async_trait]
     impl TransportControl for FakeGateway {
         async fn enable(&self) -> Result<(), CommControlError> {
+            self.record("enable");
             self.enable_calls.fetch_add(1, Ordering::Relaxed);
             if self.enable_fails {
                 return Err(CommControlError::InitFailed(
@@ -762,6 +887,7 @@ mod tests {
         }
 
         async fn disable(&self) -> Result<(), CommControlError> {
+            self.record("disable");
             self.disable_calls.fetch_add(1, Ordering::Relaxed);
             if self.disable_fails {
                 return Err(CommControlError::InitFailed(
@@ -794,7 +920,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_connect_is_delegated_to_the_doip_gateway() {
-        let router = DiagnosticTransportRouter::new(HashMap::default())
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
             .with_doip(FakeGateway::new(false))
             .with_can(FakeGateway::new(false));
 
@@ -831,10 +957,23 @@ mod tests {
 
     #[tokio::test]
     async fn direct_connect_is_unsupported_for_can_pinned_ecus() {
-        let router = DiagnosticTransportRouter::new(HashMap::from_iter([(
-            "ecu_a".to_owned(),
-            TransportType::Can,
-        )]))
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(
+            HashMap::from_iter([("ecu_a".to_owned(), TransportType::Can)]),
+        )
+        .with_doip(FakeGateway::new(false))
+        .with_can(FakeGateway::new(false));
+
+        assert!(matches!(
+            router.connect_ecu_direct("ECU_A", test_endpoint()).await,
+            Err(DiagServiceError::RequestNotSupported(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn direct_connect_is_unsupported_for_kline_pinned_ecus() {
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(
+            HashMap::from_iter([("ecu_a".to_owned(), TransportType::KLine)]),
+        )
         .with_doip(FakeGateway::new(false))
         .with_can(FakeGateway::new(false));
 
@@ -850,7 +989,7 @@ mod tests {
     /// re-detecting it.
     #[tokio::test]
     async fn disable_clears_transport_bindings_so_the_next_cycle_re_detects() {
-        let router = DiagnosticTransportRouter::new(HashMap::default())
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
             .with_doip(FakeGateway::new(false))
             .with_can(FakeGateway::new(false));
         router.enable().await.unwrap();
@@ -876,7 +1015,7 @@ mod tests {
     async fn failed_enable_rolls_back_the_gateway_that_already_succeeded() {
         let doip = FakeGateway::new(false);
         let can = FakeGateway::new(true);
-        let router = DiagnosticTransportRouter::new(HashMap::default())
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
             .with_doip(doip.clone())
             .with_can(can.clone());
 
@@ -916,7 +1055,7 @@ mod tests {
     async fn failed_rollback_falls_back_to_the_gateway_shutdown_path() {
         let doip = FakeGateway::new(false).with_failing_disable();
         let can = FakeGateway::new(true);
-        let router = DiagnosticTransportRouter::new(HashMap::default())
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
             .with_doip(doip.clone())
             .with_can(can.clone());
 
@@ -947,7 +1086,7 @@ mod tests {
     async fn successful_enable_rolls_back_nothing() {
         let doip = FakeGateway::new(false);
         let can = FakeGateway::new(false);
-        let router = DiagnosticTransportRouter::new(HashMap::default())
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
             .with_doip(doip.clone())
             .with_can(can.clone());
 
@@ -956,5 +1095,463 @@ mod tests {
         assert_eq!(doip.disable_calls.load(Ordering::Relaxed), 0);
         assert_eq!(can.disable_calls.load(Ordering::Relaxed), 0);
         assert_eq!(router.state().await, TransportState::Enabled);
+    }
+
+    fn kline_test_params(ecu_name: &str) -> TransmissionParameters {
+        TransmissionParameters {
+            gateway_address: 0x0010,
+            timeout_ack: Duration::from_millis(100),
+            ecu_name: ecu_name.to_owned(),
+            repeat_request_count_transmission: 0,
+        }
+    }
+
+    async fn send_to<K: EcuGateway + TransportProbe>(
+        router: &DiagnosticTransportRouter<FakeGateway, FakeGateway, K>,
+        ecu_name: &str,
+    ) -> Result<tokio::task::JoinHandle<()>, DiagServiceError> {
+        let (response_sender, _response_receiver) = mpsc::channel(1);
+        router
+            .send(
+                kline_test_params(ecu_name),
+                ServicePayload {
+                    data: vec![0x3E, 0x00],
+                    source_address: 0x00F1,
+                    target_address: 0x0010,
+                    new_session: None,
+                    new_security: None,
+                },
+                response_sender,
+                true,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_ecu_only_the_kline_gateway_knows_binds_to_kline() {
+        let doip = FakeGateway::new(false);
+        let can = FakeGateway::new(false);
+        let kline = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(doip.clone())
+            .with_can(can.clone())
+            .with_kline(kline.clone());
+        router.enable().await.unwrap();
+
+        assert!(send_to(&router, "ECU_K").await.is_err());
+
+        assert_eq!(kline.send_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(doip.send_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(can.send_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            router.ecu_bindings.read().await.get("ecu_k"),
+            Some(&TransportType::KLine)
+        );
+    }
+
+    #[tokio::test]
+    async fn doip_takes_precedence_over_can_and_kline_at_first_detection() {
+        let doip = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let can = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let kline = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(doip.clone())
+            .with_can(can.clone())
+            .with_kline(kline.clone());
+        router.enable().await.unwrap();
+
+        assert!(send_to(&router, "ECU_K").await.is_err());
+
+        assert_eq!(doip.send_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(can.send_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(kline.send_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            router.ecu_bindings.read().await.get("ecu_k"),
+            Some(&TransportType::DoIP)
+        );
+    }
+
+    #[tokio::test]
+    async fn can_takes_precedence_over_kline_at_first_detection() {
+        let can = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let kline = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(can.clone())
+            .with_kline(kline.clone());
+        router.enable().await.unwrap();
+
+        assert!(send_to(&router, "ECU_K").await.is_err());
+
+        assert_eq!(can.send_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(kline.send_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_successful_can_probe_binds_can_before_kline() {
+        let can = FakeGateway::new(false)
+            .with_route(RouteStatus::ProbeRequired)
+            .with_successful_probe();
+        let kline = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(can.clone())
+            .with_kline(kline.clone());
+        router.enable().await.unwrap();
+
+        assert!(send_to(&router, "ECU_K").await.is_err());
+
+        assert_eq!(can.send_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(kline.send_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            router.ecu_bindings.read().await.get("ecu_k"),
+            Some(&TransportType::Can)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_can_probe_falls_through_to_kline() {
+        let can = FakeGateway::new(false).with_route(RouteStatus::ProbeRequired);
+        let kline = FakeGateway::new(false).with_route(RouteStatus::Ready);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(can.clone())
+            .with_kline(kline.clone());
+        router.enable().await.unwrap();
+
+        assert!(send_to(&router, "ECU_K").await.is_err());
+
+        assert_eq!(can.send_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(kline.send_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            router.ecu_bindings.read().await.get("ecu_k"),
+            Some(&TransportType::KLine)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kline_pin_routes_to_the_kline_gateway_without_detection() {
+        let kline = FakeGateway::new(false);
+        let router = DiagnosticTransportRouter::new(HashMap::from_iter([(
+            "ecu_k".to_owned(),
+            TransportType::KLine,
+        )]))
+        .with_doip(FakeGateway::new(false).with_route(RouteStatus::Ready))
+        .with_can(FakeGateway::new(false))
+        .with_kline(kline.clone());
+        router.enable().await.unwrap();
+
+        assert!(send_to(&router, "ECU_K").await.is_err());
+
+        assert_eq!(kline.send_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_kline_pin_without_a_kline_gateway_is_offline() {
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(
+            HashMap::from_iter([("ecu_k".to_owned(), TransportType::KLine)]),
+        )
+        .with_doip(FakeGateway::new(false))
+        .with_can(FakeGateway::new(false));
+        router.enable().await.unwrap();
+
+        assert!(matches!(
+            send_to(&router, "ECU_K").await,
+            Err(DiagServiceError::EcuOffline(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_enable_rolls_back_an_enabled_kline_gateway() {
+        let can = FakeGateway::new(true);
+        let kline = FakeGateway::new(false);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(can)
+            .with_kline(kline.clone());
+
+        assert!(router.enable().await.is_err());
+
+        assert_eq!(kline.enable_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(kline.disable_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(kline.state().await, TransportState::Disabled);
+    }
+
+    struct FakeEcu;
+
+    impl EcuAddresses for FakeEcu {
+        fn tester_address(&self) -> u16 {
+            0x0E80
+        }
+
+        fn logical_address(&self) -> u16 {
+            0x0010
+        }
+
+        fn logical_gateway_address(&self) -> u16 {
+            0x0010
+        }
+
+        fn logical_functional_address(&self) -> u16 {
+            0xE400
+        }
+
+        fn ecu_name(&self) -> String {
+            "ecu_k".to_owned()
+        }
+
+        fn logical_address_eq<T: EcuAddresses>(&self, other: &T) -> bool {
+            self.logical_address() == other.logical_address()
+        }
+    }
+
+    fn kline_pinned() -> HashMap<String, TransportType> {
+        HashMap::from_iter([("ecu_k".to_owned(), TransportType::KLine)])
+    }
+
+    #[tokio::test]
+    async fn kline_addresses_carry_the_kline_scheme() {
+        let router = DiagnosticTransportRouter::new(kline_pinned())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(false))
+            .with_kline(FakeGateway::new(false).with_address("COM3:16"));
+
+        assert_eq!(
+            router.get_ecu_network_address("ECU_K").await,
+            Some("kline://COM3:16".to_owned())
+        );
+        assert_eq!(
+            router.get_ecu_network_address("unbound").await,
+            Some("kline://COM3:16".to_owned())
+        );
+        assert_eq!(
+            router.get_gateway_network_address(0x0010).await,
+            Some("kline://COM3:16".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kline_pin_without_a_kline_gateway_has_no_address_and_is_offline() {
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(kline_pinned())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(false));
+        router.enable().await.unwrap();
+
+        assert_eq!(router.get_ecu_network_address("ECU_K").await, None);
+        assert_eq!(router.get_gateway_network_address(0x0010).await, None);
+        assert!(matches!(
+            router.ecu_online("ECU_K", &RwLock::new(FakeEcu)).await,
+            Err(DiagServiceError::EcuOffline(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_kline_pin_on_the_dummy_gateway_is_offline() {
+        let router = DiagnosticTransportRouter::new(kline_pinned())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(false))
+            .with_kline(DummyGateway);
+        router.enable().await.unwrap();
+
+        assert!(matches!(
+            router.ecu_online("ECU_K", &RwLock::new(FakeEcu)).await,
+            Err(DiagServiceError::EcuOffline(ecu)) if ecu == "ECU_K"
+        ));
+        assert!(matches!(
+            send_to(&router, "ECU_K").await,
+            Err(DiagServiceError::EcuOffline(ecu)) if ecu == "ECU_K"
+        ));
+        assert_eq!(router.get_ecu_network_address("ECU_K").await, None);
+    }
+
+    #[tokio::test]
+    async fn ecu_online_of_a_kline_pin_asks_the_kline_gateway() {
+        let doip = FakeGateway::new(false);
+        let kline = FakeGateway::new(false);
+        let router = DiagnosticTransportRouter::new(kline_pinned())
+            .with_doip(doip.clone())
+            .with_can(FakeGateway::new(false))
+            .with_kline(kline.clone());
+        router.enable().await.unwrap();
+
+        assert!(
+            router
+                .ecu_online("ECU_K", &RwLock::new(FakeEcu))
+                .await
+                .is_err()
+        );
+
+        assert_eq!(kline.online_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(doip.online_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn functional_requests_are_unsupported_with_only_a_kline_gateway() {
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway, FakeGateway>::new(
+            HashMap::default(),
+        )
+        .with_kline(FakeGateway::new(false));
+        router.enable().await.unwrap();
+
+        assert!(matches!(
+            router
+                .send_functional(
+                    kline_test_params("ECU_K"),
+                    ServicePayload {
+                        data: vec![0x3E, 0x00],
+                        source_address: 0x00F1,
+                        target_address: 0x0010,
+                        new_session: None,
+                        new_security: None,
+                    },
+                    HashMap::default(),
+                    Duration::from_millis(100),
+                    true,
+                )
+                .await,
+            Err(DiagServiceError::RequestNotSupported(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_kline_rollback_falls_back_to_the_gateway_shutdown_path() {
+        let kline = FakeGateway::new(false).with_failing_disable();
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(true))
+            .with_kline(kline.clone());
+
+        assert!(router.enable().await.is_err());
+
+        assert_eq!(kline.disable_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(kline.shutdown_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn an_ecu_no_gateway_knows_stays_offline_with_a_kline_gateway() {
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(false))
+            .with_kline(FakeGateway::new(false));
+        router.enable().await.unwrap();
+
+        assert!(matches!(
+            send_to(&router, "ECU_X").await,
+            Err(DiagServiceError::EcuOffline(_))
+        ));
+        assert_eq!(router.get_gateway_network_address(0x0010).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_ecu_no_gateway_knows_stays_offline_without_a_kline_gateway() {
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(false));
+        router.enable().await.unwrap();
+
+        assert!(matches!(
+            send_to(&router, "ECU_X").await,
+            Err(DiagServiceError::EcuOffline(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unbound_ecu_takes_the_can_address_before_the_kline_one() {
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(false).with_address("vcan0:0x7E0"))
+            .with_kline(FakeGateway::new(false).with_address("COM3:16"));
+
+        assert_eq!(
+            router.get_ecu_network_address("unbound").await,
+            Some("can://vcan0:0x7E0".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn enable_and_disable_reach_the_gateways_in_order() {
+        let log = CallLog::default();
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false).logged_as("doip", &log))
+            .with_can(FakeGateway::new(false).logged_as("can", &log))
+            .with_kline(FakeGateway::new(false).logged_as("kline", &log));
+
+        router.enable().await.unwrap();
+        router.disable().await.unwrap();
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "doip.enable",
+                "can.enable",
+                "kline.enable",
+                "doip.disable",
+                "can.disable",
+                "kline.disable",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_kline_enable_rolls_back_the_others_in_order() {
+        let log = CallLog::default();
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false).logged_as("doip", &log))
+            .with_can(FakeGateway::new(false).logged_as("can", &log))
+            .with_kline(FakeGateway::new(true).logged_as("kline", &log));
+
+        assert!(router.enable().await.is_err());
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "doip.enable",
+                "can.enable",
+                "kline.enable",
+                "doip.disable",
+                "can.disable",
+            ]
+        );
+        assert_eq!(router.state().await, TransportState::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_failed_rollback_shuts_its_gateway_down_before_the_next_rollback() {
+        let log = CallLog::default();
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(
+                FakeGateway::new(false)
+                    .with_failing_disable()
+                    .logged_as("doip", &log),
+            )
+            .with_can(FakeGateway::new(true).logged_as("can", &log))
+            .with_kline(FakeGateway::new(false).logged_as("kline", &log));
+
+        assert!(router.enable().await.is_err());
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "doip.enable",
+                "can.enable",
+                "kline.enable",
+                "doip.disable",
+                "doip.shutdown",
+                "kline.disable",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_reaches_the_kline_gateway() {
+        let kline = FakeGateway::new(false);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(FakeGateway::new(false))
+            .with_can(FakeGateway::new(false))
+            .with_kline(kline.clone());
+
+        router.shutdown().await;
+
+        assert_eq!(kline.shutdown_calls.load(Ordering::Relaxed), 1);
     }
 }

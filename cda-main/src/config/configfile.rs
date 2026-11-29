@@ -453,6 +453,15 @@ impl Configuration {
                 // ECU may get its CAN addressing from the MDD com-params,
                 // which the config layer cannot see.
                 TransportType::Can => {}
+                TransportType::KLine => {
+                    return Err(ConfigSanityError::InvalidValue {
+                        field: "can.transport_overrides".to_owned(),
+                        reason: format!(
+                            "Pins ECU '{}' to K-Line, but K-Line transport is not supported yet",
+                            transport_override.ecu_name
+                        ),
+                    });
+                }
                 TransportType::DoIP => {
                     if !self.doip.enabled {
                         return Err(ConfigSanityError::InvalidValue {
@@ -868,6 +877,25 @@ address = "127.0.0.1"
             |config| config.locks.priority_policy_timeout_ms = 0,
             "locks.priority_policy_timeout_ms",
         );
+    }
+
+    #[test]
+    fn a_kline_pin_is_rejected_as_not_supported_yet() {
+        let config = Configuration {
+            can: Some(CanConfig {
+                transport_overrides: vec![TransportOverride {
+                    ecu_name: "ECU_K".to_owned(),
+                    transport: TransportType::KLine,
+                }],
+                ..CanConfig::default()
+            }),
+            ..Configuration::default()
+        };
+        assert!(matches!(
+            config.validate_transport_overrides(),
+            Err(ConfigSanityError::InvalidValue { field, reason })
+                if field == "can.transport_overrides" && reason.ends_with("not supported yet")
+        ));
     }
 
     #[test]
