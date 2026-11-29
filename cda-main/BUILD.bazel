@@ -96,7 +96,16 @@ workspace_rust_binary(
     rustc_flags = [
         "-C",
         "link-arg=-Wl,--no-gc-sections",
-    ],
+    ] + select({
+        # The QNX main thread defaults to a 512 KB stack, which configuration
+        # loading already exceeds in unoptimized builds. Match the 8 MiB Linux
+        # default; qcc documents only byte and K suffixes for -N.
+        "//bazel:qnx": [
+            "-C",
+            "link-arg=-N8192K",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [
         ":opensovd_cda_lib",
     ],
