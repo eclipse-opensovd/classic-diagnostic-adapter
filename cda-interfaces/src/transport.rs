@@ -30,3 +30,23 @@ pub enum TransportType {
     #[serde(alias = "CAN", alias = "Can")]
     Can,
 }
+
+impl std::fmt::Display for TransportType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::DoIP => "DoIP",
+            Self::Can => "CAN",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TransportType;
+
+    #[test]
+    fn display_names_the_transport() {
+        assert_eq!(TransportType::DoIP.to_string(), "DoIP");
+        assert_eq!(TransportType::Can.to_string(), "CAN");
+    }
+}
