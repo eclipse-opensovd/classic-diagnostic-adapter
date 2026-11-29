@@ -33,4 +33,8 @@ pub enum TransportType {
     #[serde(alias = "CAN", alias = "Can")]
     #[strum(to_string = "CAN")]
     Can,
+    /// K-Line serial bus (KWP2000 over ISO 14230 / ISO 9141-2)
+    #[serde(alias = "KLine", alias = "KLINE", alias = "K-Line", alias = "k-line")]
+    #[strum(to_string = "K-Line")]
+    KLine,
 }
