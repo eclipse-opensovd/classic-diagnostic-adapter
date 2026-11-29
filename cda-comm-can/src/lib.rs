@@ -33,126 +33,13 @@ pub mod config;
 // enabled.
 #[cfg(feature = "can")]
 mod gateway;
-#[cfg(not(feature = "can"))]
-use async_trait::async_trait;
-#[cfg(not(feature = "can"))]
-use cda_interfaces::{
-    DiagServiceError, EcuAddresses, FunctionalTransport, HashMap, NetworkTopology,
-    PhysicalTransport, RouteStatus, ServicePayload, Shutdown, TransmissionParameters,
-    TransportProbe, TransportResponse,
-    communication_control::{TransportControl, TransportState, error::CommControlError},
-};
 #[cfg(feature = "can")]
 pub use gateway::{CanDiagGateway, CanEcuAddressing, CanTopology, derive_can_topology, error};
 
-/// Stub `CanDiagGateway` when the `can` feature is disabled.
-///
-/// This type exists only to satisfy the `Option<CanDiagGateway>` field in
-/// [`DiagnosticTransportRouter`]. It has no constructor, so a value of this type
-/// can never exist in a non-`can` build: the `EcuGateway` impl below is only
-/// needed for type-checking and is statically unreachable.
+/// Without the `can` feature there is no CAN transport: the router's CAN slot
+/// takes the transport-neutral [`DummyGateway`](cda_interfaces::DummyGateway).
 #[cfg(not(feature = "can"))]
-#[derive(Clone)]
-pub enum CanDiagGateway {}
-
-#[cfg(not(feature = "can"))]
-impl PhysicalTransport for CanDiagGateway {
-    fn send(
-        &self,
-        _transmission_params: TransmissionParameters,
-        _message: ServicePayload,
-        _response_sender: tokio::sync::mpsc::Sender<
-            Result<Option<TransportResponse>, DiagServiceError>,
-        >,
-        _expect_uds_reply: bool,
-    ) -> impl Future<Output = Result<tokio::task::JoinHandle<()>, DiagServiceError>> + Send {
-        std::future::ready(Err(DiagServiceError::EcuOffline(
-            "CAN support is not enabled. Compile with the `can` feature.".to_owned(),
-        )))
-    }
-
-    fn ecu_online<E: EcuAddresses>(
-        &self,
-        _ecu_name: &str,
-        _ecu_db: &tokio::sync::RwLock<E>,
-    ) -> impl Future<Output = Result<(), DiagServiceError>> + Send {
-        std::future::ready(Err(DiagServiceError::EcuOffline(
-            "CAN support is not enabled. Compile with the `can` feature.".to_owned(),
-        )))
-    }
-}
-
-#[cfg(not(feature = "can"))]
-impl NetworkTopology for CanDiagGateway {
-    fn get_gateway_network_address(
-        &self,
-        _logical_address: u16,
-    ) -> impl Future<Output = Option<String>> + Send {
-        std::future::ready(None)
-    }
-
-    fn get_ecu_network_address(
-        &self,
-        _ecu_name: &str,
-    ) -> impl Future<Output = Option<String>> + Send {
-        std::future::ready(None)
-    }
-}
-
-#[cfg(not(feature = "can"))]
-impl FunctionalTransport for CanDiagGateway {
-    fn send_functional(
-        &self,
-        _transmission_params: TransmissionParameters,
-        _message: ServicePayload,
-        _expected_ecu_logical_addrs: HashMap<u16, String>,
-        _timeout: std::time::Duration,
-        _expect_positive_response: bool,
-    ) -> impl Future<
-        Output = Result<
-            HashMap<String, Result<ServicePayload, DiagServiceError>>,
-            DiagServiceError,
-        >,
-    > + Send {
-        std::future::ready(Err(DiagServiceError::RequestNotSupported(
-            "CAN functional addressing is not available because CAN support is disabled."
-                .to_owned(),
-        )))
-    }
-}
-
-#[cfg(not(feature = "can"))]
-#[async_trait]
-impl TransportControl for CanDiagGateway {
-    async fn enable(&self) -> Result<(), CommControlError> {
-        match *self {}
-    }
-
-    async fn disable(&self) -> Result<(), CommControlError> {
-        match *self {}
-    }
-
-    async fn state(&self) -> TransportState {
-        match *self {}
-    }
-}
-
-#[cfg(not(feature = "can"))]
-impl TransportProbe for CanDiagGateway {
-    fn route_status(&self, _ecu_name: &str) -> impl Future<Output = RouteStatus> + Send {
-        std::future::ready(RouteStatus::NotConfigured)
-    }
-
-    fn probe_ecu(&self, _ecu_name: &str) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
-}
-
-#[cfg(not(feature = "can"))]
-#[async_trait]
-impl Shutdown for CanDiagGateway {
-    async fn shutdown(&self) {}
-}
+pub type CanDiagGateway = cda_interfaces::DummyGateway;
 
 /// CAN routing tests for `DiagnosticTransportRouter` (lives here because the
 /// test helpers - `CanDiagGateway::test_instance`, `clear_discovered`,
