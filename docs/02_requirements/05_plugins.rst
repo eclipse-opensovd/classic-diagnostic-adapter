@@ -315,12 +315,13 @@ Vehicle Topology Plugin
     - ``clear_persisted=true``, ``trigger_detection=true`` (default): the persisted topology is cleared,
       a full detection run is performed, and its results are persisted -- equivalent to the previously
       defined ``networkreset`` behavior.
-    - ``clear_persisted=true``, ``trigger_detection=false``: the persisted topology is cleared without
-      performing any live detection or vehicle communication. Subsequent behavior is governed by
-      :need:`req~dt-deferred-initialization` (``init_mode``) as if no persisted topology had ever existed:
-      communication is taken down for the clear and only brought up again by the ``init_mode``, i.e.
-      right after the clear in **Always** and **WhenNotPersisted** mode, and not before the respective
-      trigger in **OnDemand** and **Disabled** mode.
+    - ``clear_persisted=true``, ``trigger_detection=false``: the persisted topology is cleared. The
+      execution itself performs no live detection and no vehicle communication; communication is taken
+      down for the clear. Afterwards, communication continues per :need:`req~dt-deferred-initialization`
+      (``init_mode``) as if no persisted topology had ever existed: in **Always** and
+      **WhenNotPersisted** mode it returns to its state before the reset, so communication that was up
+      is brought up again right after the clear with a new discovery; in **OnDemand** and **Disabled**
+      mode it stays down until the respective trigger.
     - ``clear_persisted=false``, ``trigger_detection=true``: a live detection run is performed and its
       results are merged (persisted) into the existing persisted topology, without first removing entries
       for gateways/ECUs not seen during this run.
@@ -334,8 +335,10 @@ Vehicle Topology Plugin
     **Rationale**
 
     Decoupling the clearing of persisted data from triggering live detection allows clients to, for
-    example, force the CDA back into a quiet state without any vehicle communication (clear only), or
-    refresh persisted data incrementally without discarding previously known entries (detect only).
+    example, discard stale persisted data without starting a detection themselves (clear only; with
+    ``init_mode`` **OnDemand** or **Disabled** this leaves the CDA in a quiet state without vehicle
+    communication), or refresh persisted data incrementally without discarding previously known entries
+    (detect only).
 
 
 .. req:: Vehicle Topology Plugin - Connect ECU

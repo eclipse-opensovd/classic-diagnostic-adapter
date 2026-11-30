@@ -187,9 +187,9 @@ Vehicle Topology Plugin
       first, then a full detection run is performed and its results are persisted -- functionally
       equivalent to the previously specified ``networkreset`` behavior.
     - ``clear_persisted=true``, ``trigger_detection=false``: the persisted "ecu-topology" bucket is cleared
-      and no detection is performed; no vehicle communication occurs. Subsequent CDA behavior (until the
-      next ``networkreset`` or restart) follows :need:`arch~dt-deferred-initialization` as if no persisted
-      topology had ever existed.
+      and no detection is performed; the execution itself causes no vehicle communication. How
+      communication continues afterwards depends on ``init_mode`` (see **Clearing** below) and follows
+      :need:`arch~dt-deferred-initialization` as if no persisted topology had ever existed.
     - ``clear_persisted=false``, ``trigger_detection=true``: a detection run is performed and its results
       are written per-gateway into the existing persisted topology; entries for gateways/ECUs not observed
       during this run are left unchanged in the persisted bucket.
