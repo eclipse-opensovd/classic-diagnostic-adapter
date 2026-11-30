@@ -130,6 +130,7 @@ pub(crate) mod doip_connect_ecu {
             false,
             create_schema!(ExecutionParameters),
             create_schema!(ExecutionResponseParameters),
+            None,
         )
     }
 
@@ -904,9 +905,10 @@ pub(crate) mod networkreset {
     use opensovd_axum_extra::ExtractHost;
     use sovd_interfaces::{
         apps::sovd2uds::operations::networkreset::{
-            ExecutionParameters, ExecutionRequest, ExecutionResponseParameters, OperationResponse,
+            ExecutionParameters, ExecutionRequest, ExecutionResponseParameters,
+            ExecutionStartedResponse, ExecutionStatus, OperationResponse,
         },
-        common::operations::{ExecutionCreatedResponse, ExecutionListResponse},
+        common::operations::ExecutionListResponse,
         error::{ApiErrorResponse, ErrorCode},
     };
 
@@ -1019,6 +1021,7 @@ pub(crate) mod networkreset {
             true,
             crate::create_schema!(ExecutionParameters),
             crate::create_schema!(ExecutionResponseParameters),
+            Some(crate::create_schema!(ExecutionStartedResponse)),
         )
     }
 
@@ -1137,7 +1140,18 @@ pub(crate) mod networkreset {
                     }
                     .into_response();
                 }
-                super::execution_created_response(&host, EXECUTIONS_ROUTE, id)
+                let location_id = id.clone();
+                // The plugin returns the id of an admitted, running execution. Whether it
+                // succeeds is reported by GET on the execution (ISO 17978-3 Section 7.14.6).
+                super::execution_accepted_response(
+                    &host,
+                    EXECUTIONS_ROUTE,
+                    &location_id,
+                    ExecutionStartedResponse {
+                        id,
+                        status: ExecutionStatus::Running,
+                    },
+                )
             }
             Err(error) => error_response(&error, state.retry_after),
         }
@@ -1204,8 +1218,8 @@ pub(crate) mod networkreset {
              trigger_detection=true. Lock loss during admission cancels the reset after started \
              steps finish; topology may already be cleared.",
         )
-        .response_with::<202, Json<ExecutionCreatedResponse>, _>(
-            |mut res: TransformResponse<'_, ExecutionCreatedResponse>| {
+        .response_with::<202, Json<ExecutionStartedResponse>, _>(
+            |mut res: TransformResponse<'_, ExecutionStartedResponse>| {
                 res.inner().headers.insert(
                         "Location".to_owned(),
                         openapi::location_header(
@@ -1782,7 +1796,10 @@ pub(crate) mod networkreset {
                     .and_then(|value| value.to_str().ok()),
                 Some(format!("http://localhost{EXECUTIONS_ROUTE}/exec-1").as_str())
             );
-            assert_eq!(json(response).await, serde_json::json!({ "id": "exec-1" }));
+            let body: ExecutionStartedResponse =
+                serde_json::from_value(json(response).await).expect("Table 184 body");
+            assert_eq!(body.id, "exec-1");
+            assert_eq!(body.status, ExecutionStatus::Running);
             assert_eq!(started, vec![BOTH]);
         }
 
@@ -2022,6 +2039,21 @@ pub(crate) mod networkreset {
                     .is_some()
             );
             assert!(execution.get("delete").is_some());
+            // Only GET and DELETE are mounted on an execution (ISO 17978-3 Section 7.14.5).
+            assert!(execution.get("put").is_none());
+
+            // ISO 17978-3 Table 184: `id` mandatory, `status` optional, nothing else.
+            let accepted = executions
+                .pointer("/post/responses/202/content/application~1json/schema")
+                .expect("202 schema missing");
+            let properties = accepted
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .expect("202 schema properties");
+            let mut names: Vec<_> = properties.keys().map(String::as_str).collect();
+            names.sort_unstable();
+            assert_eq!(names, ["id", "status"]);
+            assert_eq!(accepted.get("required"), Some(&serde_json::json!(["id"])));
         }
 
         /// `GET .../executions` lists the ids of the executions.
@@ -2189,6 +2221,32 @@ pub(crate) mod networkreset {
                 path.pointer("/post/responses/409/headers/Retry-After")
                     .is_some()
             );
+            // ISO 17978-3 Table 184 through aide: only `id` and `status`, `status` optional.
+            let accepted = path
+                .pointer("/post/responses/202/content/application~1json/schema")
+                .expect("202 schema");
+            let accepted = match accepted.get("$ref").and_then(serde_json::Value::as_str) {
+                Some(reference) => {
+                    assert_eq!(
+                        reference,
+                        "#/components/schemas/NetworkResetExecutionStartedResponse"
+                    );
+                    document
+                        .pointer(reference.trim_start_matches('#'))
+                        .expect("202 schema reference resolves")
+                }
+                None => accepted,
+            };
+            let mut names: Vec<_> = accepted
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .expect("202 schema properties")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, ["id", "status"]);
+            assert_eq!(accepted.get("required"), Some(&serde_json::json!(["id"])));
             let id_path = paths.get(EXECUTIONS_ID_ROUTE).expect("execution path");
             for method in ["get", "delete"] {
                 assert!(
@@ -2318,13 +2376,29 @@ fn execution_created_response(
     executions_route: &str,
     id: String,
 ) -> axum::response::Response {
+    let location_id = id.clone();
+    execution_accepted_response(
+        host,
+        executions_route,
+        &location_id,
+        sovd_interfaces::common::operations::ExecutionCreatedResponse { id },
+    )
+}
+
+/// 202 with `body` and the URI of the execution `id` in `Location`.
+fn execution_accepted_response(
+    host: &str,
+    executions_route: &str,
+    id: &str,
+    body: impl serde::Serialize,
+) -> axum::response::Response {
     use axum::response::IntoResponse as _;
 
     let location = format!("http://{host}{executions_route}/{id}");
     (
         axum::http::StatusCode::ACCEPTED,
         [(axum::http::header::LOCATION, location)],
-        axum::Json(sovd_interfaces::common::operations::ExecutionCreatedResponse { id }),
+        axum::Json(body),
     )
         .into_response()
 }
@@ -2374,12 +2448,16 @@ fn operation_docs(
     is_async: bool,
     request_params_schema: schemars::Schema,
     response_params_schema: schemars::Schema,
+    async_post_response_schema: Option<schemars::Schema>,
 ) -> axum::Json<aide::openapi::OpenApi> {
     let meta = crate::sovd::docs::operations::OperationDocsMeta {
         name: id.to_owned(),
         is_async,
         request_params_schema: Some(request_params_schema),
         response_params_schema: Some(response_params_schema),
+        // No app operation mounts PUT on its executions.
+        capability_put: false,
+        async_post_response_schema,
     };
     let path_items = crate::sovd::docs::operations::build_path_items(base_path, &meta);
     axum::Json(crate::sovd::docs::build_openapi_doc(

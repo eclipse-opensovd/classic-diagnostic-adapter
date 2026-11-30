@@ -248,6 +248,31 @@ pub mod sovd2uds {
                 }
             }
 
+            /// Response body of an accepted `POST /executions` (ISO 17978-3 Table 184).
+            #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+            #[schemars(
+                rename = "NetworkResetExecutionStartedResponse",
+                transform = status_is_optional
+            )]
+            pub struct ExecutionStartedResponse {
+                /// Unique execution identifier assigned by the server.
+                pub id: String,
+                /// Status of the execution right after it was accepted. Always `running`:
+                /// a 202 does not mean the reset succeeded, poll the execution for that.
+                pub status: ExecutionStatus,
+            }
+
+            /// Table 184 makes `status` optional. The CDA always sends it, but the
+            /// documented contract is the standard one, so clients must not rely on it.
+            fn status_is_optional(schema: &mut schemars::Schema) {
+                if let Some(required) = schema
+                    .get_mut("required")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    required.retain(|name| name != "status");
+                }
+            }
+
             /// Operation-specific values reported for an execution.
             #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
             pub struct ExecutionResponseParameters {

@@ -413,9 +413,11 @@ async fn start_reset(cda: &impl CdaClient, body: &str, expected: StatusCode) -> 
     .await
     .expect("networkreset request failed");
     (expected == StatusCode::ACCEPTED).then(|| {
-        response_to_t::<sovd_interfaces::common::operations::ExecutionCreatedResponse>(&response)
-            .expect("Invalid networkreset response")
-            .id
+        response_to_t::<
+            sovd_interfaces::apps::sovd2uds::operations::networkreset::ExecutionStartedResponse,
+        >(&response)
+        .expect("Invalid networkreset response")
+        .id
     })
 }
 
