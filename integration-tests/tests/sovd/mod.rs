@@ -44,6 +44,7 @@ mod ecu;
 mod faults;
 mod flash_download;
 mod genericservice;
+mod kline;
 mod locks;
 mod operations;
 mod read_only_partition;
