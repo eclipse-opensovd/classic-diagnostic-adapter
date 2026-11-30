@@ -24,7 +24,7 @@ workspace = true
 
 [dependencies]
 # internal dependencies
-cda-interfaces = { workspace = true }
+cda-interfaces = { workspace = true, features = ["test-utils"] }
 cda-sovd = { workspace = true }
 sovd-interfaces = { workspace = true }
 cda-tracing = { workspace = true }
