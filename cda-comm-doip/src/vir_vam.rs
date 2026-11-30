@@ -61,7 +61,7 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     // send VIR
-    tracing::info!(target = %discovery_target, "Sending DoIP vehicle identification request");
+    tracing::info!(target = %discovery_target, "Broadcasting VIR");
     socket
         .send(
             DoipPayload::VehicleIdentificationRequest(VehicleIdentificationRequest {}),

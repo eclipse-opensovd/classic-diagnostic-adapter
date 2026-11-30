@@ -571,6 +571,22 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         }
     }
 
+    fn validated_transport_config(&self) -> Result<DoipTransportConfig, DoipGatewaySetupError> {
+        // Checked here and not at startup, so that communication can be enabled
+        // later (e.g. on demand) while the network interface is not up yet.
+        self.config
+            .check_tester_address_available()
+            .map_err(|error| DoipGatewaySetupError::InvalidConfiguration(error.to_string()))?;
+
+        let mut transport_config = self.transport_config();
+        transport_config.ipv6_interface_index =
+            address::resolve_interface(self.config.tester_address.parse().map_err(|error| {
+                DoipGatewaySetupError::InvalidAddress(format!("Invalid tester address: {error}"))
+            })?)
+            .map_err(|error| DoipGatewaySetupError::InvalidConfiguration(error.to_string()))?;
+        Ok(transport_config)
+    }
+
     /// Shares `topology` with this gateway: its plan selects the discovery on the
     /// next start, and connected gateways and the end of the initial discovery are
     /// reported to it.
@@ -597,18 +613,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         }
 
         let config = &self.config;
-        // Checked here and not at startup, so that communication can be enabled
-        // later (e.g. on demand) while the network interface is not up yet.
-        config
-            .check_tester_address_available()
-            .map_err(|error| DoipGatewaySetupError::InvalidConfiguration(error.to_string()))?;
-
-        let mut transport_config = self.transport_config();
-        transport_config.ipv6_interface_index =
-            address::resolve_interface(config.tester_address.parse().map_err(|error| {
-                DoipGatewaySetupError::InvalidAddress(format!("Invalid tester address: {error}"))
-            })?)
-            .map_err(|error| DoipGatewaySetupError::InvalidConfiguration(error.to_string()))?;
+        let transport_config = self.validated_transport_config()?;
         let cancel = CancellationToken::new();
         let shutdown = cancel.child_token().cancelled_owned().shared();
         let connection_tasks = Arc::new(ConnectionTasks::new());
