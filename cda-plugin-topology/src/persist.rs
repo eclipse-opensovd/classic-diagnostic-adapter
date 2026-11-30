@@ -25,8 +25,8 @@ use cda_interfaces::{
     VariantState,
     communication_control::{CommControlError, CommunicationLifecycle},
     topology::{
-        DiscoveryStrategy, EcuTopologyEntry, EcuTopologyStore, KnownGateway, PersistedEcu,
-        PersistedEcuState, PersistedGateway, PersistedTopology, PersistedVariant,
+        DiscoveryOutcome, DiscoveryStrategy, EcuTopologyEntry, EcuTopologyStore, KnownGateway,
+        PersistedEcu, PersistedEcuState, PersistedGateway, PersistedTopology, PersistedVariant,
         RediscoveryTicket, RediscoveryWait, TopologyClearError, TopologyState, TopologyStoreError,
     },
 };
@@ -416,18 +416,25 @@ impl TopologyWriter {
             .persist(initial && outcome.is_some_and(|outcome| outcome.full_vir_discovery))
             .await;
         if let Some(outcome) = outcome {
-            self.publish_rediscovered(outcome.generation, &result);
+            self.publish_rediscovered(outcome, &result);
         }
         result?;
         Ok(generation)
     }
 
-    /// Publishes the verdict on discovery `generation`, unless a later
+    /// Publishes the verdict on the discovery of `outcome`, unless a later
     /// generation has one already. A later write of the same generation
-    /// replaces it, so a retried write can settle a failed one.
-    fn publish_rediscovered(&self, generation: u64, result: &Result<(), TopologyStoreError>) {
+    /// replaces it, so a retried write can settle a failed one. A discovery
+    /// without a full VIR discovery is persisted, but not settled.
+    fn publish_rediscovered(
+        &self,
+        outcome: DiscoveryOutcome,
+        result: &Result<(), TopologyStoreError>,
+    ) {
+        let generation = outcome.generation;
         let verdict = match result {
-            Ok(()) => RediscoveryWait::Settled,
+            Ok(()) if outcome.full_vir_discovery => RediscoveryWait::Settled,
+            Ok(()) => RediscoveryWait::NotDiscovered,
             Err(error) => RediscoveryWait::PersistFailed(error.to_string()),
         };
         self.rediscovered.send_if_modified(|state| {
@@ -1444,6 +1451,36 @@ mod tests {
         persistence.deinitialize().await;
     }
 
+    /// A rediscovery without a full VIR discovery is still written, but not
+    /// reported as settled.
+    /// [[ test~ecu-list-persistence-rediscovery-not-discovered, A persisted rediscovery without a full VIR discovery is reported as not discovered, test ]]
+    #[tokio::test]
+    async fn rediscovery_without_a_full_vir_discovery_is_not_discovered() {
+        for (full_vir_discovery, verdict) in [
+            (false, RediscoveryWait::NotDiscovered),
+            (true, RediscoveryWait::Settled),
+        ] {
+            let (persistence, store, runtime, _dir) = fixture(vehicle());
+            let ticket = persistence.rediscovery_ticket(Duration::from_secs(5));
+            let generation = runtime.begin_discovery();
+            runtime.record_connected(known("GW", 0x1000));
+            runtime.finish_discovery(generation, full_vir_discovery);
+            persistence.on_enabled().await;
+
+            assert_eq!(ticket.wait().await, verdict);
+            assert!(
+                store
+                    .load()
+                    .await
+                    .unwrap()
+                    .gateways
+                    .iter()
+                    .any(|gateway| gateway.logical_address == 0x1000)
+            );
+            persistence.deinitialize().await;
+        }
+    }
+
     /// Without a verdict the wait ends at its timeout.
     #[tokio::test]
     async fn unsettled_rediscovery_times_out() {
@@ -1461,7 +1498,13 @@ mod tests {
         let (persistence, _store, runtime, _dir) = fixture(vehicle());
         let generation = runtime.begin_discovery();
         runtime.finish_discovery(generation, true);
-        persistence.writer.publish_rediscovered(generation, &Ok(()));
+        persistence.writer.publish_rediscovered(
+            DiscoveryOutcome {
+                generation,
+                full_vir_discovery: true,
+            },
+            &Ok(()),
+        );
 
         let ticket = persistence.rediscovery_ticket(Duration::from_secs(5));
         assert_eq!(ticket.wait().await, RediscoveryWait::TimedOut);
@@ -1474,7 +1517,13 @@ mod tests {
         let ticket = persistence.rediscovery_ticket(Duration::from_secs(5));
 
         runtime.finish_discovery(generation, true);
-        persistence.writer.publish_rediscovered(generation, &Ok(()));
+        persistence.writer.publish_rediscovered(
+            DiscoveryOutcome {
+                generation,
+                full_vir_discovery: true,
+            },
+            &Ok(()),
+        );
         assert_eq!(ticket.wait().await, RediscoveryWait::TimedOut);
     }
 
@@ -1485,7 +1534,13 @@ mod tests {
         let generation = runtime.begin_discovery();
 
         runtime.finish_discovery(generation, true);
-        persistence.writer.publish_rediscovered(generation, &Ok(()));
+        persistence.writer.publish_rediscovered(
+            DiscoveryOutcome {
+                generation,
+                full_vir_discovery: true,
+            },
+            &Ok(()),
+        );
         assert_eq!(ticket.wait().await, RediscoveryWait::Settled);
     }
 

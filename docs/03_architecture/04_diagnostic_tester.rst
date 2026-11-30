@@ -530,7 +530,9 @@ Communication Initialization Mode
       waited for first); the gateways that are not persisted are connected by their spontaneous
       announcement.
       With ``Disabled`` no persisted gateway is reconnected and no announcement is handled; gateways are
-      only connected through ``doip-connect-ecu``.
+      only connected through ``doip-connect-ecu`` or the rediscovery of a ``networkreset``. The
+      rediscovery does not reconnect: it always starts with a full discovery, which broadcasts one VIR
+      in every mode (see :need:`arch~doip-discovery-mode-rediscovery`).
     - The broadcast fallback belongs to the persisted reconnect only: the gateways it could not reach are
       searched by one VIR together. A connect started for any other reason does not search a gateway it
       could not reach.

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use aide::openapi::{OpenApi, ReferenceOr};
 use cda_interfaces::{
-    communication_control::{CommunicationInitMode, CommunicationSettings},
+    communication_control::{CommunicationInitMode, CommunicationSettings, VamHandlingMode},
     topology::{PersistedEcu, PersistedEcuState, PersistedGateway, logical_address_hex},
 };
 use http::{Method, StatusCode};
@@ -537,6 +537,71 @@ async fn networkreset_without_persistence_completes() {
         .expect("Rediscovered ECUs did not come online");
     delete_reset(&env, &id).await;
     runtimefiles::teardown_lock(&env, &lock_id).await;
+}
+
+/// Restarts the CDA with `doip.discovery = discovery` and lets a
+/// rediscovery-only `networkreset` bring its `DoIP` ECUs online.
+async fn networkreset_rediscovers_with_discovery(discovery: &str) {
+    let mut env = TestEnv::builder()
+        .await
+        .expect("Failed to set up the test environment");
+    let mut config = env.default_config().clone();
+    // The integration tests do not depend on `cda-comm-doip`, which defines the
+    // mode, so it is set the way the configuration file sets it.
+    config.doip.discovery = serde_json::from_value(serde_json::Value::String(discovery.to_owned()))
+        .expect("Invalid discovery mode");
+    // Under `VamOnly` a spontaneous announcement would connect the gateways on
+    // its own; with VAM handling off only the VIR of the reset can connect them.
+    config.communication.topology.vam_handling_mode = VamHandlingMode::Never;
+    env.replace_cda(&config).await.expect("Failed to start CDA");
+    cda_interfaces::util::tokio_ext::sleep_for(Duration::from_secs(2)).await;
+    assert!(
+        !is_ecu_in_state(
+            &env,
+            COMPONENTS_FLXC1000_BASE,
+            sovd_interfaces::components::ecu::State::Online
+        )
+        .await,
+        "without a VIR no gateway is connected before the reset"
+    );
+
+    let lock_id = runtimefiles::setup_with_lock(&env).await;
+    let id = start_reset(
+        &env,
+        r#"{"parameters":{"clear_persisted":false}}"#,
+        StatusCode::ACCEPTED,
+    )
+    .await
+    .expect("execution id");
+    wait_reset_completed(&env, &id).await;
+    wait_for_ecus_online(&env.config)
+        .await
+        .expect("Rediscovered ECUs did not come online");
+    delete_reset(&env, &id).await;
+    runtimefiles::teardown_lock(&env, &lock_id).await;
+}
+
+/// Under `doip.discovery = Disabled` the rediscovery of a `networkreset` still
+/// broadcasts one VIR and connects the gateways.
+/// [[ itest~doip-discovery-mode-rediscovery-disabled, networkreset rediscovers the gateways in the disabled discovery mode, itest ]]
+#[tokio::test]
+async fn networkreset_rediscovers_with_discovery_disabled() {
+    if skip_unless(Transport::uses_doip, "DoIP discovery only") {
+        return;
+    }
+    Box::pin(networkreset_rediscovers_with_discovery("Disabled")).await;
+}
+
+/// Under `doip.discovery = VamOnly` the rediscovery of a `networkreset` still
+/// broadcasts one VIR and connects the gateways. VAM handling is off, so only
+/// the VIR of the reset can connect them.
+/// [[ itest~doip-discovery-mode-rediscovery-vam-only, networkreset rediscovers the gateways by its VIR in the VAM only discovery mode with VAM handling off, itest ]]
+#[tokio::test]
+async fn networkreset_rediscovers_with_discovery_vam_only() {
+    if skip_unless(Transport::uses_doip, "DoIP discovery only") {
+        return;
+    }
+    Box::pin(networkreset_rediscovers_with_discovery("VamOnly")).await;
 }
 
 async fn assert_networkreset_discoverable(cda: &impl CdaClient) {

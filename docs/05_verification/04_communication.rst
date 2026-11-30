@@ -30,7 +30,7 @@ Communication
 
 .. testset:: DoIP Network Reset Rediscovery
     :id: testset~doip-discovery-mode-rediscovery
-    :links: test~doip-discovery-mode-rediscovery-disabled, test~doip-discovery-mode-rediscovery-vam-only, test~doip-discovery-mode-rediscovery-ignores-a-reconnect-plan
+    :links: test~doip-discovery-mode-rediscovery-disabled, test~doip-discovery-mode-rediscovery-vam-only, test~doip-discovery-mode-rediscovery-ignores-a-reconnect-plan, itest~doip-discovery-mode-rediscovery-disabled, itest~doip-discovery-mode-rediscovery-vam-only
     :status: draft
 
     Verifies that the rediscovery of a network reset broadcasts one VIR under

@@ -63,13 +63,19 @@ impl NetworkReset for TopologyReset {
         }
     }
 
+    /// [[ dimpl~plugin-vehicle-topology-reset-rediscovery-request, A rediscovery requests one VIR broadcast and fails without a full VIR discovery, dimpl ]]
     async fn prepare_rediscovery(&self) -> RediscoveryTicket {
         self.state.set_discovery_strategy(DiscoveryStrategy::Vir);
+        // Makes the next transport start broadcast a VIR also if
+        // `doip.discovery` does not send one on a normal start.
+        self.state.request_rediscovery();
         self.source
             .reset_ecu_states(EcuStateResetScope::AllPhysical)
             .await;
         if let Some(persistence) = &self.persistence {
-            return persistence.rediscovery_ticket(self.timeout);
+            return persistence
+                .rediscovery_ticket(self.timeout)
+                .clearing_request_of(Arc::clone(&self.state));
         }
         let generation = self.state.discovery_generation();
         let state = Arc::clone(&self.state);
@@ -77,16 +83,22 @@ impl NetworkReset for TopologyReset {
         let doip_enabled = self.doip_enabled;
         // Bounded by the ticket's timeout like the persistence's verdict.
         RediscoveryTicket::new(self.timeout, async move {
+            let mut verdict = RediscoveryWait::Settled;
             if doip_enabled {
                 // The last settled discovery may predate preparation, so wait
                 // for a newer generation to settle instead.
-                if state.settled_after(generation).await.is_none() {
-                    return RediscoveryWait::TimedOut;
+                match state.settled_after(generation).await {
+                    None => return RediscoveryWait::TimedOut,
+                    Some(outcome) if !outcome.full_vir_discovery => {
+                        verdict = RediscoveryWait::NotDiscovered;
+                    }
+                    Some(_) => {}
                 }
             }
             source.detection_activity().await.wait_until_idle().await;
-            RediscoveryWait::Settled
+            verdict
         })
+        .clearing_request_of(Arc::clone(&self.state))
     }
 }
 
@@ -313,6 +325,37 @@ mod tests {
         assert!(!wait.is_finished());
         state.finish_discovery(generation, true);
         assert_eq!(wait.await.unwrap(), RediscoveryWait::Settled);
+    }
+
+    /// [[ test~plugin-vehicle-topology-reset-rediscovery-request, A rediscovery requests one VIR broadcast until its ticket ends, test ]]
+    #[tokio::test]
+    async fn rediscovery_request_lives_as_long_as_the_ticket() {
+        let state = TopologyState::new(DiscoveryStrategy::Vir);
+        let network_reset = reset(Arc::new(DisabledTopologyStore), Arc::clone(&state));
+
+        let ticket = network_reset.prepare_rediscovery().await;
+        assert!(state.is_rediscovery_requested());
+        // A failed hand-over drops the ticket, a later normal start must not
+        // broadcast.
+        drop(ticket);
+        assert!(!state.is_rediscovery_requested());
+    }
+
+    /// [[ test~plugin-vehicle-topology-reset-rediscovery-not-discovered, A rediscovery without a full VIR discovery is not settled, test ]]
+    #[tokio::test]
+    async fn rediscovery_without_a_full_vir_discovery_is_not_discovered() {
+        let state = TopologyState::new(DiscoveryStrategy::Vir);
+        let network_reset = reset(Arc::new(DisabledTopologyStore), Arc::clone(&state));
+
+        let not_full = network_reset.prepare_rediscovery().await;
+        let generation = state.begin_discovery();
+        state.finish_discovery(generation, false);
+        assert_eq!(not_full.wait().await, RediscoveryWait::NotDiscovered);
+
+        let full = network_reset.prepare_rediscovery().await;
+        let generation = state.begin_discovery();
+        state.finish_discovery(generation, true);
+        assert_eq!(full.wait().await, RediscoveryWait::Settled);
     }
 
     #[tokio::test]

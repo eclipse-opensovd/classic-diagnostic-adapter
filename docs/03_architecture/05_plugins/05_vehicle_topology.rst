@@ -147,7 +147,7 @@ Vehicle Topology Plugin
 
 .. arch:: Vehicle Topology Plugin - Reset with Persisted List Control
     :id: arch~plugin-vehicle-topology-reset-persistence
-    :links: dimpl~plugin-vehicle-topology-reset, testset~plugin-vehicle-topology-reset-persistence
+    :links: dimpl~plugin-vehicle-topology-reset, dimpl~plugin-vehicle-topology-reset-rediscovery-request, testset~plugin-vehicle-topology-reset-persistence
     :status: draft
 
     The ``parameters`` object in the ``POST /apps/sovd2uds/operations/networkreset/executions`` request
@@ -240,10 +240,17 @@ Vehicle Topology Plugin
     completes when the discovery and variant detection have settled and, with persistence enabled, the result
     has been persisted.
 
+    The broadcast is sent in every ``doip.discovery`` mode (see :need:`arch~doip-discovery-mode-rediscovery`):
+    preparing the rediscovery also requests one VIR from the next DoIP transport start. The request lives
+    as long as the rediscovery ticket and is cleared when the ticket ends, so a later start, e.g. after a
+    failed hand-over, does not broadcast for it.
+
     Completion is tied to the new discovery generation, not to an arbitrary storage write. If the requested
     run does not settle within the rediscovery timeout, or writing its result fails, the execution reports
-    ``failed``. On CAN-only configurations, no DoIP gateway discovery is awaited: completion follows
-    the current UDS detector.
+    ``failed``. It also reports ``failed`` if the new discovery generation settled without a full VIR
+    discovery (e.g. no VIR socket could be bound), because the topology was then not rediscovered. On
+    CAN-only configurations, no DoIP gateway discovery is awaited: completion follows the current UDS
+    detector.
 
     The rediscovery timeout (``communication.network_reset_rediscovery_timeout_seconds``, default 60 seconds,
     must be greater than 0) applies twice. It first bounds the hand-over to the activation, including its

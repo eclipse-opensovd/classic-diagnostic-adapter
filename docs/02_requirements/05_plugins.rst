@@ -328,6 +328,10 @@ Vehicle Topology Plugin
     - ``clear_persisted=false``, ``trigger_detection=false``: no operation is performed; this combination
       must be rejected as an invalid request.
 
+    With DoIP, the live detection run broadcasts exactly one VIR, independent of ``[doip] discovery``
+    (see :need:`req~doip-discovery-mode`). If the rediscovery does not complete such a VIR discovery, the
+    execution must fail instead of completing.
+
     When ECU list persistence is configured as disabled (see :need:`req~dt-ecu-list-persistence`),
     ``clear_persisted`` has no observable effect (there is no persisted topology to clear), regardless of
     its value; only ``trigger_detection`` is meaningful in that configuration.
