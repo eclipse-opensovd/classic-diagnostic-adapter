@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use cda_interfaces::{HashMap, HashMapExtensions};
+use cda_interfaces::{HashMap, HashMapExtensions, util::test_utils::test_mdd_path};
 use const_format::formatcp;
 use http::{Method, StatusCode};
 use sovd_interfaces::{
@@ -31,7 +31,7 @@ use crate::{
     sovd::{COMPONENTS_FLXC1000_BASE, COMPONENTS_FSNR2000_BASE, ECU_FLXC1000},
     util::{
         TestingError,
-        config::{mdd_file_path, test_container_dir},
+        config::mdd_file_path,
         endpoints::{APPS_SOVD2UDS_BULK_DATA, APPS_SOVD2UDS_OPERATIONS},
         http::{
             CdaClient, QueryParams, bearer_token_header, poll_until, poll_while, response_to_json,
@@ -389,12 +389,7 @@ async fn runtimefiles_post_delete_forbidden_on_current_and_backup() -> Result<()
     let auth = test_env.auth_header().await?;
     let lock_id = setup_with_lock(&test_env).await;
 
-    let mdd_bytes = std::fs::read(
-        test_container_dir()
-            .expect("testcontainer dir")
-            .join("odx/FLXC1000.mdd"),
-    )
-    .expect("MDD fixture not found");
+    let mdd_bytes = std::fs::read(test_mdd_path("FLXC1000.mdd")).expect("MDD fixture not found");
     let auth_value = auth
         .get(reqwest::header::AUTHORIZATION)
         .expect("Authorization header missing")
@@ -714,12 +709,7 @@ async fn runtimefiles_upload_multiple_files() -> Result<(), TestingError> {
     let auth = test_env.auth_header().await?;
     let lock_id = setup_with_lock(&test_env).await;
 
-    let mdd_bytes = std::fs::read(
-        test_container_dir()
-            .expect("testcontainer dir")
-            .join("odx/FLXC1000.mdd"),
-    )
-    .expect("MDD fixture not found");
+    let mdd_bytes = std::fs::read(test_mdd_path("FLXC1000.mdd")).expect("MDD fixture not found");
     let auth_value = auth
         .get(reqwest::header::AUTHORIZATION)
         .expect("Authorization header missing")
@@ -1154,12 +1144,7 @@ async fn upload_mdd_as(cda: &impl CdaClient, fixture: &str, filename: &str) -> r
 
 /// The fixture `testcontainer/odx/{name}`.
 fn read_mdd_fixture(name: &str) -> Vec<u8> {
-    std::fs::read(
-        test_container_dir()
-            .expect("testcontainer dir")
-            .join(format!("odx/{name}")),
-    )
-    .unwrap_or_else(|_| panic!("MDD fixture {name} not found"))
+    std::fs::read(test_mdd_path(name)).unwrap_or_else(|_| panic!("MDD fixture {name} not found"))
 }
 
 /// An authorized `POST` to nextupdate, without a body yet.
@@ -1819,12 +1804,7 @@ async fn runtimefiles_only_lock_holder_can_mutate() -> Result<(), TestingError> 
         .expect("Authorization header missing")
         .clone();
     let client = reqwest::Client::new();
-    let mdd_bytes = std::fs::read(
-        test_container_dir()
-            .expect("testcontainer dir")
-            .join("odx/FLXC1000.mdd"),
-    )
-    .expect("MDD fixture not found");
+    let mdd_bytes = std::fs::read(test_mdd_path("FLXC1000.mdd")).expect("MDD fixture not found");
     let form = reqwest::multipart::Form::new().part(
         "files",
         reqwest::multipart::Part::bytes(mdd_bytes).file_name("FLXC1000.mdd"),
