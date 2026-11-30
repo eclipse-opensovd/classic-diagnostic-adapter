@@ -745,6 +745,10 @@ where
     )
     .await?;
 
+    activate_communication_per_init_mode(&plugin, config.communication.init_mode).await?;
+
+    // Mounted after activation: a network reset holding the disable lease would otherwise
+    // make the startup activation fail with DisableLeaseHeld and abort the CDA.
     let topology_plugin_deps = VehicleTopologyDeps {
         network_reset: topology.reset_handle(topology_source),
         communication_disable: Arc::clone(&communication_disable),
@@ -763,8 +767,6 @@ where
         update_retry_after,
     )
     .await?;
-
-    activate_communication_per_init_mode(&plugin, config.communication.init_mode).await?;
 
     let infra = CdaRuntime {
         config: Arc::new(RwLock::new(config)),
