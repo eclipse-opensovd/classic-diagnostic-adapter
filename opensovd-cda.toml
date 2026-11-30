@@ -737,7 +737,8 @@
 # initialized (independent of `communication.init_mode`):
 # - `Disabled`: no VIR, VAMs are ignored and persisted gateways are not
 #   reconnected. ECUs are only connected through an explicit direct-connect
-#   request.
+#   request or a `networkreset` rediscovery. Gateways absent during it or
+#   with a new address afterwards are not picked up later.
 # - `VamOnly`: no VIR, neither at startup nor as a fallback. VAMs are handled
 #   as `communication.vam_handling_mode` allows. Persisted gateways are
 #   reconnected by unicast; one that cannot be connected is reported
@@ -745,6 +746,8 @@
 # - `Full`: broadcast a VIR on startup and handle VAMs as
 #   `communication.vam_handling_mode` allows. A persisted gateway that cannot
 #   be reached at its persisted address is searched by VIR.
+#
+# In every mode, the rediscovery of a `networkreset` broadcasts one VIR.
 # discovery = "Full"
 # Whether the `DoIP` transport is enabled.
 # When `false`, CDA skips `DoIP` initialization entirely (useful for

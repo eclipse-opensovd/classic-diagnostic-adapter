@@ -574,10 +574,26 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         self
     }
 
+    /// Takes the rediscovery request of a `networkreset` and returns it with the
+    /// discovery strategy of this start. A rediscovery always searches by VIR: a
+    /// persist still running from the previous start may have stored a reconnect
+    /// plan after the reset planned the VIR, and under `doip.discovery = Disabled`
+    /// that plan must not reconnect persisted gateways.
+    fn take_start_strategy(&self) -> (bool, DiscoveryStrategy) {
+        if self.state.topology.take_rediscovery_request() {
+            (true, DiscoveryStrategy::Vir)
+        } else {
+            (false, self.state.topology.discovery_strategy())
+        }
+    }
+
     async fn start(
         &self,
         operation: &mut DoipGatewayOperation,
     ) -> Result<(), DoipGatewaySetupError> {
+        // Taken before any early return, so that only this start, and not a later
+        // normal one, can broadcast for the request.
+        let (rediscovery, discovery_strategy) = self.take_start_strategy();
         // `start` and `stop` are serialized by the operation lock, so the socket
         // lock is only held briefly and not while binding (which may retry).
         if operation.cancel.is_some()
@@ -621,7 +637,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         ));
         *self.state.session.write().await = Some(Arc::clone(&session));
 
-        if !config.discovery.listens_for_vams() {
+        if !config.discovery.listens_for_vams() && !rediscovery {
             tracing::info!(
                 "DoIP discovery is disabled, no VIR is sent, VAMs are ignored and persisted \
                  gateways are not reconnected. ECUs have to be connected directly."
@@ -630,15 +646,17 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
             return Ok(());
         }
 
-        let discovery_strategy = self.state.topology.discovery_strategy();
-        let listens_for_vams = self.state.topology.listens_for_vams();
+        // `Disabled` gets here only for a rediscovery, which must not start the
+        // VAM listener.
+        let listens_for_vams =
+            self.state.topology.listens_for_vams() && config.discovery.listens_for_vams();
         // The VIR socket is bound only for the startup VIR broadcast, a reconnect
         // searches from a socket of its own. A failed bind must never fail
         // enabling the communication (and with it the CDA startup): without a VIR
         // socket discovery is skipped, VAMs and direct connects still work.
-        let vir_socket = if matches!(discovery_strategy, DiscoveryStrategy::Vir)
-            && config.discovery.sends_vir()
-        {
+        // [[ dimpl~doip-discovery-mode-rediscovery, A network reset rediscovery broadcasts one VIR in every discovery mode, dimpl ]]
+        let sends_vir = config.discovery.sends_vir() || rediscovery;
+        let vir_socket = if matches!(discovery_strategy, DiscoveryStrategy::Vir) && sends_vir {
             bind_discovery_vir_socket(config).await
         } else {
             None
@@ -655,12 +673,15 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
             None
         };
         match discovery_strategy {
-            DiscoveryStrategy::Vir if !config.discovery.sends_vir() => {
+            DiscoveryStrategy::Vir if !sends_vir => {
                 drop(socket_guard);
                 tracing::info!("DoIP discovery is VAM only, not broadcasting a VIR");
                 discovery.finish(false);
             }
             DiscoveryStrategy::Vir => {
+                if !config.discovery.sends_vir() {
+                    tracing::info!("Broadcasting one VIR for a network reset");
+                }
                 let Some(socket) = socket_guard.as_mut() else {
                     // Already logged by `bind_discovery_vir_socket`; no full discovery.
                     drop(socket_guard);
@@ -747,7 +768,9 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         F: Future<Output = ()> + Send + 'static,
     {
         if !listens_for_vams {
-            tracing::info!("Spontaneous VAM listener not started (vam_handling_mode)");
+            tracing::info!(
+                "Spontaneous VAM listener not started (vam_handling_mode or doip.discovery)"
+            );
         } else if let Some(vam_socket) = vam_socket {
             let listener = vir_vam::listen_for_vams(
                 self.state.clone(),
@@ -3214,6 +3237,166 @@ mod tests {
         cda_interfaces::communication_control::TransportControl::disable(&gateway)
             .await
             .unwrap();
+    }
+
+    /// A vehicle announcement of the gateway `logical_address`.
+    fn vam(logical_address: u16) -> Vec<u8> {
+        let mut message = vec![0x02, 0xFD, 0x00, 0x04, 0x00, 0x00, 0x00, 33];
+        message.extend_from_slice(&[b'V'; 17]);
+        message.extend_from_slice(&logical_address.to_be_bytes());
+        // EID, GID, further action, VIN/GID sync status.
+        message.extend_from_slice(&[0; 14]);
+        message
+    }
+
+    /// Enables a transport with the gateway `ecu_a` and `discovery` for a network
+    /// reset rediscovery, with `strategy` stored after the reset requested it.
+    /// Broadcasts cannot be received portably on the loopback interface, so the
+    /// gateway does not answer the VIR itself: its announcement is sent to the
+    /// VIR source port during the whole VIR round, where only a VIR round
+    /// receives it.
+    async fn enable_for_rediscovery(
+        discovery: DiscoveryMode,
+        strategy: cda_interfaces::topology::DiscoveryStrategy,
+        fake: &FakeGateway,
+    ) -> DoipDiagGateway<TestEcu> {
+        // The announcer must know the port before the transport binds it, and the
+        // socket stays locked during the whole VIR round. So a free port is picked
+        // and released; ephemeral ports are handed out in sequence or at random,
+        // so another test is unlikely to take it before the transport rebinds it.
+        let vir_source_port = UdpSocket::bind("0.0.0.0:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let gateway = direct_gateway(&DoipConfig {
+            discovery,
+            gateway_port: fake.port(),
+            vir_source_port: crate::config::VirSourcePort::Port(vir_source_port),
+            ..DoipConfig::default()
+        })
+        .await;
+        gateway.state.topology.request_rediscovery();
+        gateway.state.topology.set_discovery_strategy(strategy);
+
+        let announcer = tokio::spawn(async move {
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            loop {
+                let _ = socket
+                    .send_to(&vam(DIRECT_ECU_ADDR), ("127.0.0.1", vir_source_port))
+                    .await;
+                cda_interfaces::util::tokio_ext::sleep_for(Duration::from_millis(50)).await;
+            }
+        });
+        TransportControl::enable(&gateway).await.unwrap();
+        announcer.abort();
+        gateway
+    }
+
+    async fn settled_outcome(
+        gateway: &DoipDiagGateway<TestEcu>,
+    ) -> cda_interfaces::topology::DiscoveryOutcome {
+        tokio::time::timeout(Duration::from_secs(5), gateway.state.topology.settled())
+            .await
+            .ok()
+            .flatten()
+            .expect("the discovery must be finished")
+    }
+
+    async fn has_vam_listener(gateway: &DoipDiagGateway<TestEcu>) -> bool {
+        gateway
+            .lifecycle
+            .operation
+            .lock()
+            .await
+            .vam_listener
+            .is_some()
+    }
+
+    /// Under `Disabled` a network reset rediscovery broadcasts one VIR and
+    /// connects the announced gateway, without listening for VAMs. The next
+    /// start is a normal one again.
+    /// [[ test~doip-discovery-mode-rediscovery-disabled, A rediscovery broadcasts one VIR in the disabled discovery mode, test ]]
+    #[tokio::test]
+    async fn disabled_rediscovery_broadcasts_one_vir() {
+        let fake = FakeGateway::start().await;
+        let gateway = enable_for_rediscovery(
+            DiscoveryMode::Disabled,
+            cda_interfaces::topology::DiscoveryStrategy::Vir,
+            &fake,
+        )
+        .await;
+
+        assert!(settled_outcome(&gateway).await.full_vir_discovery);
+        assert_eq!(fake.connects(), 1);
+        assert!(gateway.state.topology.is_connected(DIRECT_ECU_ADDR));
+        assert!(!has_vam_listener(&gateway).await);
+
+        TransportControl::disable(&gateway).await.unwrap();
+        TransportControl::enable(&gateway).await.unwrap();
+        assert!(!settled_outcome(&gateway).await.full_vir_discovery);
+        assert!(gateway.state.socket.lock().await.is_none());
+        assert!(!has_vam_listener(&gateway).await);
+        assert_eq!(fake.connects(), 1);
+        TransportControl::disable(&gateway).await.unwrap();
+    }
+
+    /// A persist still running from the previous start can store a reconnect
+    /// plan after the reset planned the VIR. Under `Disabled` the rediscovery
+    /// must still broadcast one VIR and must not reconnect the persisted gateway.
+    /// [[ test~doip-discovery-mode-rediscovery-ignores-a-reconnect-plan, A rediscovery broadcasts one VIR also if a reconnect plan was stored meanwhile, test ]]
+    #[tokio::test]
+    async fn disabled_rediscovery_ignores_a_reconnect_plan() {
+        let fake = FakeGateway::start().await;
+        let gateway = enable_for_rediscovery(
+            DiscoveryMode::Disabled,
+            cda_interfaces::topology::DiscoveryStrategy::Persisted {
+                known: vec![cda_interfaces::topology::KnownGateway {
+                    name: "ecu_a".to_owned(),
+                    logical_address: DIRECT_ECU_ADDR,
+                    network_address: Some("127.0.0.1".to_owned()),
+                    doip_protocol_version: Some(0x02),
+                }],
+                search: Vec::new(),
+            },
+            &fake,
+        )
+        .await;
+
+        // These two prove that no unicast reconnect happened: a reconnect would
+        // not be a full VIR discovery, and one besides the VIR would connect
+        // twice. Being connected only shows the VIR round answered.
+        assert!(settled_outcome(&gateway).await.full_vir_discovery);
+        assert_eq!(fake.connects(), 1);
+        assert!(gateway.state.topology.is_connected(DIRECT_ECU_ADDR));
+        assert!(!has_vam_listener(&gateway).await);
+        TransportControl::disable(&gateway).await.unwrap();
+    }
+
+    /// Under `VamOnly` a network reset rediscovery broadcasts one VIR and
+    /// connects the announced gateway. The next start sends no VIR again.
+    /// [[ test~doip-discovery-mode-rediscovery-vam-only, A rediscovery broadcasts one VIR in the VAM only discovery mode, test ]]
+    #[tokio::test]
+    async fn vam_only_rediscovery_broadcasts_one_vir() {
+        let fake = FakeGateway::start().await;
+        let gateway = enable_for_rediscovery(
+            DiscoveryMode::VamOnly,
+            cda_interfaces::topology::DiscoveryStrategy::Vir,
+            &fake,
+        )
+        .await;
+
+        assert!(settled_outcome(&gateway).await.full_vir_discovery);
+        assert_eq!(fake.connects(), 1);
+        assert!(gateway.state.topology.is_connected(DIRECT_ECU_ADDR));
+        assert!(has_vam_listener(&gateway).await);
+
+        TransportControl::disable(&gateway).await.unwrap();
+        TransportControl::enable(&gateway).await.unwrap();
+        assert!(!settled_outcome(&gateway).await.full_vir_discovery);
+        assert!(gateway.state.socket.lock().await.is_none());
+        assert!(has_vam_listener(&gateway).await);
+        TransportControl::disable(&gateway).await.unwrap();
     }
 
     fn transmission_params() -> TransmissionParameters {

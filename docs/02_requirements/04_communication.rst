@@ -254,7 +254,7 @@ DoIP Discovery Mode
 
 .. req:: DoIP Discovery Mode
     :id: req~doip-discovery-mode
-    :links: arch~doip-vehicle-identification, arch~dt-deferred-initialization
+    :links: arch~doip-vehicle-identification, arch~dt-deferred-initialization, arch~doip-discovery-mode-rediscovery
     :status: draft
 
     The CDA must support a configurable ``[doip] discovery`` mode, controlling which mechanisms are used
@@ -263,14 +263,22 @@ DoIP Discovery Mode
     - **Full** (default) -- a VIR is broadcast (see :need:`req~doip-vehicle-identification`), VAMs are
       handled according to :need:`req~doip-vam-handling-mode`, and a gateway that cannot be reached at a
       persisted address is searched by broadcast (see :need:`req~dt-deferred-initialization`).
-    - **VamOnly** -- no VIR is ever broadcast, neither at startup nor as a fallback. VAMs are handled
-      according to :need:`req~doip-vam-handling-mode`. Persisted gateways are still connected by unicast to
+    - **VamOnly** -- no VIR is broadcast, neither at startup nor as a fallback, except for the
+      rediscovery of a network reset (see below). VAMs are handled according to
+      :need:`req~doip-vam-handling-mode`. Persisted gateways are still connected by unicast to
       their persisted address. A persisted gateway that cannot be connected this way (unreachable or
       with an address that is not usable) is reported unreachable without a broadcast fallback. A
       persisted gateway without network address is left untouched.
-    - **Disabled** -- no VIR is broadcast, no VAM is handled, and persisted gateways are not reconnected.
-      Gateways are only connected by an explicit direct connect (see
-      :need:`req~plugin-vehicle-topology-connect-ecu`).
+    - **Disabled** -- no VIR is broadcast except for the rediscovery of a network reset (see below), no
+      VAM is handled, and persisted gateways are not reconnected. Gateways are otherwise only connected by
+      an explicit direct connect (see :need:`req~plugin-vehicle-topology-connect-ecu`).
+
+    The rediscovery of a network reset (see :need:`req~plugin-vehicle-topology-reset`) broadcasts exactly
+    one VIR in every mode, also when the reset does not clear the persisted topology, because it is an
+    explicit, authorized request to discover the vehicle. It neither enables VAM handling under
+    **Disabled** nor changes the behavior of later transport starts. With **Disabled**, gateways that
+    were absent during this VIR or change their address afterwards are not picked up later, as for a
+    direct connect.
 
     The discovery mode and ``[communication] init_mode`` (see :need:`req~dt-deferred-initialization`)
     are independent. ``init_mode`` controls when communication starts and whether a persisted topology is
