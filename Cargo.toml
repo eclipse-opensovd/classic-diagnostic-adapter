@@ -110,7 +110,7 @@ doip-definitions = "3.0.13"
 ouroboros = "0.18.5"
 toml = "0.9.8"
 cargo_toml = "0.22.3"
-libc = "0.2.177"
+libc = "0.2.191"
 crc32fast = "1.4"
 foldhash = "0.2.0"
 kameo = { version = "0.21", default-features = false, features = ["macros"] }
@@ -189,6 +189,7 @@ mod_module_files = "deny"
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(nightly)',
+  'cfg(target_os, values("qnx"))',
   # required for custom rustc flag "heap_profiling": https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html#check-cfg-in-lintsrust-table
   'cfg(heap_profiling)'
 ] }
