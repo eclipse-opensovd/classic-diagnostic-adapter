@@ -27,6 +27,13 @@ git_override(
 bazel_dep(name = "rules_rust", version = "0.71.3")
 single_version_override(
     module_name = "rules_rust",
+    patch_strip = 1,
+    patches = [
+        # Backport of bazelbuild/rules_rust#4425 so the CDA's own crate annotation
+        # patches resolve against the CDA, not against this consumer. Drop it with
+        # the first rules_rust release after 0.75.0.
+        "//:patches/rules_rust/001-crate-universe-resolve-annotation-patches.patch",
+    ],
     version = "0.71.3",
 )
 
