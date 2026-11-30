@@ -222,7 +222,10 @@ Vehicle Topology Plugin
       trigger of the respective mode (see :need:`arch~dt-deferred-initialization`) brings it up.
 
     A ``DELETE`` or an expired ``timeout`` during the clear of a clear-only execution takes effect once the
-    clear has finished: the lease ends as above and the execution reports ``stopped``.
+    clear has finished: the lease ends as above and the execution reports ``stopped``. A ``DELETE`` or an
+    expired ``timeout`` that arrives before the clear has started (e.g. while the lease is being granted) stops
+    the execution before it changes anything: nothing is cleared, communication returns to its state before
+    the reset, and the execution reports ``stopped``.
 
     **Detection**
 

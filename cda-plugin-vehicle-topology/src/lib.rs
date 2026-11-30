@@ -391,6 +391,12 @@ async fn run(
     protection: OwnedHttpProtection,
     cancel: &CancellationToken,
 ) -> NetworkResetStatus {
+    // A DELETE or timeout that arrived while the lease was being granted
+    // stops the execution before it changes anything.
+    if cancel.is_cancelled() {
+        release(lease).await;
+        return NetworkResetStatus::Stopped;
+    }
     if flags.clear_persisted
         && let Err(error) = deps.network_reset.clear_persisted().await
     {

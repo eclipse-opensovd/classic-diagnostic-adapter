@@ -773,6 +773,34 @@ async fn timeout_stops_a_running_execution_and_keeps_it() {
     );
 }
 
+/// [[ test~plugin-vehicle-topology-reset-stopped-before-start, An execution whose timeout elapsed while the lease was being granted is stopped without side effects, test ]]
+#[tokio::test(start_paused = true)]
+async fn timeout_elapsed_while_the_lease_is_granted_stops_before_the_start() {
+    for trigger_detection in [false, true] {
+        let fixture = build_fixture(false, false, Hold::Disable, None);
+        let mut start = Box::pin(
+            fixture
+                .plugin
+                .start_reset(flags(true, trigger_detection), Some(Duration::from_secs(1))),
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut start)
+                .await
+                .is_err()
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        fixture.hold.notify_one();
+
+        let id = start.await.unwrap();
+        assert_eq!(
+            wait_finished(&fixture.plugin, &id).await,
+            NetworkResetStatus::Stopped
+        );
+        assert_eq!(fixture.calls.get(), vec!["disable", "release"]);
+        assert!(!network_structure_blocked(&fixture.protections));
+    }
+}
+
 /// An execution that finishes before its timeout keeps its own result.
 #[tokio::test(start_paused = true)]
 async fn execution_finishing_before_its_timeout_completes() {
