@@ -33,6 +33,10 @@ single_version_override(
         # patches resolve against the CDA, not against this consumer. Drop it with
         # the first rules_rust release after 0.75.0.
         "//:patches/rules_rust/001-crate-universe-resolve-annotation-patches.patch",
+        # Proposed upstream as bazelbuild/rules_rust#4497: resolve the CDA's crate
+        # annotation override_targets against the CDA as well, so can_crates' tokio
+        # does not alias to "@@+crate+cda_crates". Drop it once rules_rust has it.
+        "//:patches/rules_rust/002-crate-universe-resolve-override-targets.patch",
     ],
     version = "0.71.3",
 )
