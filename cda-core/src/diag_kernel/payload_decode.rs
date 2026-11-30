@@ -192,13 +192,11 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             .to_vec();
 
             if response_type == datatypes::ResponseType::Positive && !map_to_json {
-                // Raw responses skip parameter decoding, so validate known fixed DATA extents.
-                // Variable or unresolved layouts have no fixed size here and currently bypass
-                // truncation validation.
-                let fixed_data_size =
+                // Variable and unresolved fields cannot be fully validated without decoding.
+                let min_data_size =
                     super::param_metadata::raw_response_layout(&params, data_semantic)?
-                        .and_then(|layout| layout.fixed_data_size);
-                if let Some(expected) = fixed_data_size
+                        .map(|layout| layout.min_data_size);
+                if let Some(expected) = min_data_size
                     && raw_uds_payload.len() < expected
                 {
                     return Err(DiagServiceError::NotEnoughData {
@@ -2204,7 +2202,8 @@ mod tests {
         create_ecu_manager_with_dynamic_length_field_service,
         create_ecu_manager_with_dynamic_length_field_service_and_count_compu,
         create_ecu_manager_with_end_pdu_service, create_ecu_manager_with_env_data_desc,
-        create_ecu_manager_with_env_data_desc_wildcard, create_ecu_manager_with_mux_service,
+        create_ecu_manager_with_env_data_desc_wildcard,
+        create_ecu_manager_with_fixed_and_variable_response, create_ecu_manager_with_mux_service,
         create_ecu_manager_with_mux_service_and_default_case,
         create_ecu_manager_with_param_length_info_service,
         create_ecu_manager_with_param_length_info_service_ordered,
@@ -2713,7 +2712,7 @@ mod tests {
     #[tokio::test]
     async fn raw_response_with_truncated_fixed_data_returns_not_enough_data() {
         let (ecu_manager, service, response_sid) =
-            create_ecu_manager_with_phys_const_normal_dop_service();
+            create_ecu_manager_with_fixed_and_variable_response();
         let error = ecu_manager
             .convert_from_uds(
                 &service,
@@ -2731,6 +2730,17 @@ mod tests {
                 actual: 0
             }
         ));
+
+        let response = ecu_manager
+            .convert_from_uds(
+                &service,
+                &create_payload(vec![response_sid, 0xF1, 0x90, 0x42, 0x00]),
+                false,
+                None,
+            )
+            .await
+            .expect("fixed data and an empty variable field should be accepted");
+        assert_eq!(response.data, vec![0x42, 0x00]);
     }
 
     #[tokio::test]
