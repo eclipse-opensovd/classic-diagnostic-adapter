@@ -502,6 +502,9 @@ async fn run(
             Ok(Some(RediscoveryWait::PersistFailed(error))) => {
                 NetworkResetStatus::Failed(NetworkResetFailure::Persist(error))
             }
+            Ok(Some(RediscoveryWait::NotDiscovered)) => {
+                NetworkResetStatus::Failed(NetworkResetFailure::NotDiscovered)
+            }
             // Not reached: a failed rediscovery returned above.
             Ok(None) => NetworkResetStatus::Failed(NetworkResetFailure::RediscoveryTaskFailed),
             Err(error) => {

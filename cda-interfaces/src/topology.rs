@@ -355,6 +355,9 @@ pub struct TopologyState {
     /// Generation of the last started discovery. Incremented by
     /// [`begin_discovery`](Self::begin_discovery) and used to ignore stale completions.
     generation: std::sync::atomic::AtomicU64,
+    /// One-shot request of a `networkreset` rediscovery, see
+    /// [`request_rediscovery`](Self::request_rediscovery).
+    rediscovery_requested: std::sync::atomic::AtomicBool,
 }
 
 impl TopologyState {
@@ -369,7 +372,31 @@ impl TopologyState {
             unreachable_changes: tokio::sync::watch::Sender::new(0),
             progress: tokio::sync::watch::Sender::new(DiscoveryProgress::Idle),
             generation: std::sync::atomic::AtomicU64::new(0),
+            rediscovery_requested: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Requests that the next transport start broadcasts one VIR regardless of
+    /// the configured discovery mode. Unlike the [`DiscoveryStrategy`], the
+    /// request is consumed by that start and does not apply to later starts.
+    pub fn request_rediscovery(&self) {
+        self.rediscovery_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Consumes the request set by [`request_rediscovery`](Self::request_rediscovery).
+    /// Returns `true` at most once per request.
+    pub fn take_rediscovery_request(&self) -> bool {
+        self.rediscovery_requested
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// Whether a rediscovery is requested, without consuming the request.
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn is_rediscovery_requested(&self) -> bool {
+        self.rediscovery_requested
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The discovery strategy for the next transport start.
@@ -714,6 +741,13 @@ pub enum NetworkResetFailure {
     /// The rediscovery came up but did not settle within its wait bound.
     #[error("Rediscovery did not settle in time")]
     SettleTimedOut,
+    /// The rediscovery settled without a full VIR discovery, e.g. because the VIR
+    /// socket could not be bound or the discovery was interrupted.
+    #[error(
+        "Rediscovery did not search the network: no VIR could be sent or the discovery was \
+         interrupted. Communication may not be fully available"
+    )]
+    NotDiscovered,
     /// The rediscovery settled, but persisting its topology failed.
     #[error("Persisting the rediscovered topology failed: {0}")]
     Persist(String),
@@ -787,6 +821,19 @@ pub enum RediscoveryWait {
     TimedOut,
     /// The rediscovery settled, but writing it to the persisted topology failed.
     PersistFailed(String),
+    /// The rediscovery settled without a full VIR discovery, so the network was
+    /// not searched.
+    NotDiscovered,
+}
+
+/// Clears the rediscovery request of a [`TopologyState`] when dropped, so that a
+/// request whose hand-over failed cannot make a later normal start broadcast.
+struct RediscoveryRequestGuard(std::sync::Arc<TopologyState>);
+
+impl Drop for RediscoveryRequestGuard {
+    fn drop(&mut self) {
+        self.0.take_rediscovery_request();
+    }
 }
 
 /// Single-use wait handle returned before triggering a topology rediscovery.
@@ -797,6 +844,7 @@ pub enum RediscoveryWait {
 pub struct RediscoveryTicket {
     completion: BoxFuture<'static, RediscoveryWait>,
     timeout: Duration,
+    request: Option<RediscoveryRequestGuard>,
 }
 
 impl RediscoveryTicket {
@@ -810,15 +858,30 @@ impl RediscoveryTicket {
         Self {
             completion: Box::pin(completion),
             timeout,
+            request: None,
         }
+    }
+
+    /// Ties the rediscovery request of `state` to this ticket: it is cleared when
+    /// the ticket or its [`wait`](Self::wait) is dropped or the wait finishes.
+    pub fn clearing_request_of(mut self, state: std::sync::Arc<TopologyState>) -> Self {
+        self.request = Some(RediscoveryRequestGuard(state));
+        self
     }
 
     /// Waits until rediscovery has settled and, if enabled, been persisted.
     /// Returns [`RediscoveryWait::TimedOut`] if the configured wait bound expires.
     pub async fn wait(self) -> RediscoveryWait {
-        tokio::time::timeout(self.timeout, self.completion)
+        let Self {
+            completion,
+            timeout,
+            request,
+        } = self;
+        let verdict = tokio::time::timeout(timeout, completion)
             .await
-            .unwrap_or(RediscoveryWait::TimedOut)
+            .unwrap_or(RediscoveryWait::TimedOut);
+        drop(request);
+        verdict
     }
 }
 
@@ -906,6 +969,7 @@ mod tests {
             RediscoveryWait::Settled,
             RediscoveryWait::TimedOut,
             RediscoveryWait::PersistFailed("Disk full".to_owned()),
+            RediscoveryWait::NotDiscovered,
         ] {
             let completion = std::future::ready(verdict.clone());
             let ticket = RediscoveryTicket::new(Duration::from_secs(5), completion);
@@ -917,6 +981,34 @@ mod tests {
     async fn rediscovery_ticket_bounds_a_pending_completion() {
         let ticket = RediscoveryTicket::new(Duration::from_millis(10), std::future::pending());
         assert_eq!(ticket.wait().await, RediscoveryWait::TimedOut);
+    }
+
+    #[test]
+    fn rediscovery_request_is_one_shot() {
+        let state = TopologyState::new(DiscoveryStrategy::Vir);
+        assert!(!state.take_rediscovery_request());
+        state.request_rediscovery();
+        assert!(state.take_rediscovery_request());
+        assert!(!state.take_rediscovery_request());
+    }
+
+    #[tokio::test]
+    async fn rediscovery_ticket_clears_the_request_when_dropped_or_waited() {
+        let state = TopologyState::new(DiscoveryStrategy::Vir);
+        state.request_rediscovery();
+        let ticket = RediscoveryTicket::new(Duration::from_secs(5), std::future::pending())
+            .clearing_request_of(std::sync::Arc::clone(&state));
+        drop(ticket);
+        assert!(!state.take_rediscovery_request());
+
+        state.request_rediscovery();
+        let ticket = RediscoveryTicket::new(
+            Duration::from_secs(5),
+            std::future::ready(RediscoveryWait::Settled),
+        )
+        .clearing_request_of(std::sync::Arc::clone(&state));
+        assert_eq!(ticket.wait().await, RediscoveryWait::Settled);
+        assert!(!state.take_rediscovery_request());
     }
 
     fn known(logical_address: u16) -> KnownGateway {

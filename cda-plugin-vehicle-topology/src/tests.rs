@@ -49,8 +49,8 @@ struct FakeNetworkReset {
     /// When set, clearing blocks until the test notifies it. Clearing is not
     /// cancellable, so this models a step that must finish after a DELETE.
     hold_clear: Option<Arc<tokio::sync::Notify>>,
-    /// When set, the rediscovery settles, but persisting its result failed.
-    persist_failure: Arc<std::sync::Mutex<Option<String>>>,
+    /// When set, the rediscovery ends with this verdict instead of `Settled`.
+    verdict: Arc<std::sync::Mutex<Option<RediscoveryWait>>>,
     /// The settle budget the network reset applies, like the persistence does.
     settle_budget: Duration,
     /// When set, clearing fails.
@@ -74,13 +74,14 @@ impl NetworkReset for FakeNetworkReset {
     async fn prepare_rediscovery(&self) -> RediscoveryTicket {
         self.calls.push("prepare");
         let settle = Arc::clone(&self.settle);
-        let persist_failure = Arc::clone(&self.persist_failure);
+        let verdict = Arc::clone(&self.verdict);
         RediscoveryTicket::new(self.settle_budget, async move {
             settle.notified().await;
-            match persist_failure.lock().unwrap().clone() {
-                Some(error) => RediscoveryWait::PersistFailed(error),
-                None => RediscoveryWait::Settled,
-            }
+            verdict
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(RediscoveryWait::Settled)
         })
     }
 }
@@ -154,8 +155,8 @@ struct Fixture {
     protections: HttpProtectionRegistry,
     /// Releases a held rediscovery.
     hold: Arc<tokio::sync::Notify>,
-    /// Makes persisting the rediscovered topology fail with this error.
-    persist_failure: Arc<std::sync::Mutex<Option<String>>>,
+    /// Makes the rediscovery end with this verdict instead of `Settled`.
+    verdict: Arc<std::sync::Mutex<Option<RediscoveryWait>>>,
     /// Makes clearing fail.
     fail_clear: Arc<AtomicBool>,
 }
@@ -196,7 +197,7 @@ fn build_fixture(
     let settle = Arc::new(tokio::sync::Notify::new());
     let protections = HttpProtectionRegistry::new();
     let hold = Arc::new(tokio::sync::Notify::new());
-    let persist_failure = Arc::new(std::sync::Mutex::new(None));
+    let verdict = Arc::new(std::sync::Mutex::new(None));
     let fail_clear = Arc::new(AtomicBool::new(false));
     let plugin = DefaultVehicleTopologyPlugin::new(VehicleTopologyDeps {
         network_reset: Arc::new(FakeNetworkReset {
@@ -204,7 +205,7 @@ fn build_fixture(
             settle: Arc::clone(&settle),
             panic_on_clear,
             hold_clear: (hold_at == Hold::Clear).then(|| Arc::clone(&hold)),
-            persist_failure: Arc::clone(&persist_failure),
+            verdict: Arc::clone(&verdict),
             settle_budget: Duration::from_secs(30),
             fail_clear: Arc::clone(&fail_clear),
         }),
@@ -225,7 +226,7 @@ fn build_fixture(
         settle,
         protections,
         hold,
-        persist_failure,
+        verdict,
         fail_clear,
     }
 }
@@ -452,7 +453,7 @@ async fn clear_and_detect_runs_one_rediscovery_and_blocks_network_structure() {
 #[tokio::test]
 async fn failed_persisting_of_the_rediscovered_topology_is_reported() {
     let fixture = fixture(false);
-    *fixture.persist_failure.lock().unwrap() = Some("disk full".to_owned());
+    *fixture.verdict.lock().unwrap() = Some(RediscoveryWait::PersistFailed("disk full".to_owned()));
     let id = fixture
         .plugin
         .start_reset(flags(false, true), None)
@@ -463,6 +464,24 @@ async fn failed_persisting_of_the_rediscovered_topology_is_reported() {
     assert_eq!(
         wait_finished(&fixture.plugin, &id).await,
         NetworkResetStatus::Failed(NetworkResetFailure::Persist("disk full".to_owned()))
+    );
+}
+
+/// [[ test~plugin-vehicle-topology-reset-rediscovery-without-a-vir-discovery-is-reported, A rediscovery without a full VIR discovery fails the execution, test ]]
+#[tokio::test]
+async fn rediscovery_without_a_vir_discovery_is_reported() {
+    let fixture = fixture(false);
+    *fixture.verdict.lock().unwrap() = Some(RediscoveryWait::NotDiscovered);
+    let id = fixture
+        .plugin
+        .start_reset(flags(false, true), None)
+        .await
+        .unwrap();
+    wait_for_call(&fixture.calls, "rediscover").await;
+    fixture.settle.notify_one();
+    assert_eq!(
+        wait_finished(&fixture.plugin, &id).await,
+        NetworkResetStatus::Failed(NetworkResetFailure::NotDiscovered)
     );
 }
 

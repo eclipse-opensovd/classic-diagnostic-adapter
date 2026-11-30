@@ -102,7 +102,7 @@ Diagnostic Tester
 
 .. testset:: Vehicle Topology Plugin - Reset with Persisted List Control
     :id: testset~plugin-vehicle-topology-reset-persistence
-    :links: itest~plugin-vehicle-topology-reset-clears-and-rediscovers, test~plugin-vehicle-topology-reset-request-body, test~plugin-vehicle-topology-reset-doip-reset-requires-a-new-settled-discovery, test~ecu-list-persistence-failed-write-of-a-settled-rediscovery-is-reported, test~ecu-list-persistence-rediscovery-verdict, test~plugin-vehicle-topology-reset-failed-persisting-of-the-rediscovered-topology-is-reported, test~plugin-vehicle-topology-reset-clear-and-detect-runs-one-rediscovery-and-blocks-network-structure, test~plugin-vehicle-topology-reset-clear-only-follows-init-mode, test~plugin-vehicle-topology-reset-http-misunderstood-bodies-are-rejected-without-executing
+    :links: itest~plugin-vehicle-topology-reset-clears-and-rediscovers, test~plugin-vehicle-topology-reset-request-body, test~plugin-vehicle-topology-reset-doip-reset-requires-a-new-settled-discovery, test~ecu-list-persistence-failed-write-of-a-settled-rediscovery-is-reported, test~ecu-list-persistence-rediscovery-verdict, test~plugin-vehicle-topology-reset-failed-persisting-of-the-rediscovered-topology-is-reported, test~plugin-vehicle-topology-reset-clear-and-detect-runs-one-rediscovery-and-blocks-network-structure, test~plugin-vehicle-topology-reset-clear-only-follows-init-mode, test~plugin-vehicle-topology-reset-http-misunderstood-bodies-are-rejected-without-executing, test~plugin-vehicle-topology-reset-rediscovery-without-a-vir-discovery-is-reported
     :status: draft
 
     Verifies clearing and rewriting the persisted ECU topology by a ``networkreset``
