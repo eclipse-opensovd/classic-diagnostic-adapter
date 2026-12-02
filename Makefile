@@ -106,11 +106,6 @@ actions-update-lockfile:
 	# Install with: gh extension install github/gh-actions-lock
 	gh actions-lock
 
-bazel-update-lockfile:
-	CARGO_BAZEL_REPIN=1 bazel fetch --lockfile_mode=update @cda_crates//... @can_crates//...
-	bazel mod deps --lockfile_mode=update
-	cd bazel/vendor-consumer-test && bazel mod deps --lockfile_mode=update
-
 lint:
 	cargo +$(STABLE) clippy --all-targets $(ARGS) -- --deny=warnings
 
@@ -280,7 +275,6 @@ help:
 		'bazel-build                  Build platform-supported primary and vendor targets' \
 		'bazel-check                  Validate the Bazel configuration and target graph' \
 		'actions-update-lockfile      Regenerate .github/workflows/actions.lock' \
-		'bazel-update-lockfile        Update crate and module Bazel lockfiles' \
 		'lint ARGS="..."              Run stable Clippy' \
 		'lint-all-features            Run stable Clippy with all features' \
 		'lint-nightly ARGS="..."      Run pinned-nightly Clippy' \
