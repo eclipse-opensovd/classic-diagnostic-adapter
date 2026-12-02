@@ -267,13 +267,54 @@ allow (tokio is shared with cda_crates). This needs network access and makes
 the first fetch slower.
 The root workspace and external-consumer example use `rules_rust` 0.71.3.
 
-`rules_rust` 0.71 requires a crate-universe lockfile from every non-root
-module, so CDA cannot be used as a Bazel module (`bazel_dep`). Consuming
-workspaces fetch it as a plain source repository instead (for example with
-`http_archive`, or `local_repository` for a checkout) and declare the crate
-universes, `rules_rust`, `rules_cc`, `platforms`, `bazel_skylib` and
-`mbedtls-rs` that its BUILD files refer to, under the same repository names as
-CDA's `MODULE.bazel`.
+#### Consuming CDA from another Bazel module
+
+`rules_rust` 0.71.1 and later reject a crate universe without a lockfile in a
+non-root module, so CDA and `mbedtls-rs` cannot be used with `bazel_dep`.
+Fetch both as source archives with `use_repo_rule(http_archive)` instead. Their
+`MODULE.bazel` files are then not evaluated, so the consuming module declares
+the repositories that CDA's BUILD files refer to under the same names:
+`cda_crates`, `can_crates`, `cda_ed25519_dalek`, `rules_rust`, `rules_cc`,
+`platforms` and `bazel_skylib`. Copy the crate-universe tags (annotations,
+specs, platform triples) from CDA's `MODULE.bazel` and keep them in sync when
+bumping CDA:
+
+```starlark
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "classic-diagnostic-adapter",
+    integrity = "sha256-...",
+    strip_prefix = "classic-diagnostic-adapter-<commit>",
+    urls = ["https://github.com/eclipse-opensovd/classic-diagnostic-adapter/archive/<commit>.tar.gz"],
+)
+
+# Same commit as the mbedtls-rs http_archive in CDA's MODULE.bazel.
+http_archive(
+    name = "mbedtls-rs",
+    integrity = "sha256-...",
+    strip_prefix = "mbedtls-rs-<commit>",
+    urls = ["https://github.com/eclipse-opensovd/mbedtls-rs/archive/<commit>.tar.gz"],
+)
+
+# A module extension file of the consumer that re-exports
+# @rules_rust//crate_universe:extensions.bzl%crate, one per crate universe.
+cda_crates = use_extension("//bazel:cda_crate_extension.bzl", "crate")
+cda_crates.render_config(platforms_template = "@classic-diagnostic-adapter//bazel:{triple}")
+cda_crates.from_cargo(
+    name = "cda_crates",
+    cargo_lockfile = "@classic-diagnostic-adapter//:Cargo.lock",
+    manifests = ["@classic-diagnostic-adapter//:Cargo.toml"],
+    skip_cargo_lockfile_overwrite = True,
+)
+use_repo(cda_crates, "cda_crates", cda_ed25519_dalek = "cda_crates__ed25519-dalek-3.0.0")
+```
+
+`can_crates` follows the same pattern with `from_specs`. The consuming module
+may also pass its own `lockfile` to each crate universe, since it is the root.
+See [eclipse-score/diagnostics](https://github.com/eclipse-score/diagnostics)
+for a complete consumer, and `bazel/vendor-consumer-test/MODULE.bazel` for the
+consumer that CI builds.
 
 `bazel/vendor-consumer-test` is a separate Bzlmod workspace that builds a
 custom CDA main with custom security, communication, runtime-update plugins,
