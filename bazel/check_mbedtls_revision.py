@@ -30,16 +30,24 @@ def cargo_revision() -> str:
 
 
 def bazel_revision(module_path: Path) -> str:
-    """Read the mbedtls-rs git override revision from a Bazel module."""
+    """Read the mbedtls-rs source archive revision from a Bazel module."""
     module = module_path.read_text(encoding="utf-8")
-    for override in re.findall(r"git_override\((.*?)\n\)", module, re.DOTALL):
-        if re.search(r'module_name\s*=\s*"mbedtls-rs"', override):
-            commit = re.search(r'commit\s*=\s*"([^"]+)"', override)
-            if commit:
-                return commit.group(1)
-            break
+    for archive in re.findall(r"http_archive\((.*?)\n\)", module, re.DOTALL):
+        if re.search(r'name\s*=\s*"mbedtls-rs"', archive):
+            prefix = re.search(r'strip_prefix\s*=\s*"mbedtls-rs-([^"]+)"', archive)
+            urls = re.findall(r'"(https://[^"]+)"', archive)
+            if not prefix or not urls:
+                break
+            commit = prefix.group(1)
+            # The archive URL and strip_prefix are edited by hand, so both must name the commit.
+            for url in urls:
+                if not url.endswith(f"/{commit}.tar.gz"):
+                    raise ValueError(
+                        f"{module_path} mbedtls-rs URL does not match strip_prefix {commit}: {url}"
+                    )
+            return commit
 
-    raise ValueError(f"{module_path} has no commit for the mbedtls-rs git_override")
+    raise ValueError(f"{module_path} has no strip_prefix and URL for the mbedtls-rs http_archive")
 
 
 def main() -> None:

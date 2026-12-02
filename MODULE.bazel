@@ -23,12 +23,22 @@ single_version_override(
     version = "0.71.3",
 )
 
-bazel_dep(name = "mbedtls-rs", version = "0.1.0")
-git_override(
-    module_name = "mbedtls-rs",
-    commit = "550462fca12e67d7581085d0417aa11371029c84",
-    remote = "https://github.com/eclipse-opensovd/mbedtls-rs.git",
+# mbedtls-rs is fetched as a plain source archive, not as a Bazel module, so CDA
+# does not rely on it shipping a crate-universe lockfile, which rules_rust
+# requires from non-root modules. Its MODULE.bazel is not evaluated, and its
+# mbedtls_crates hub is not needed: //bazel:rust_crate.bzl builds mbedtls-rs
+# against cda_crates. Its BUILD files need rules_cc and rules_rust. Keep the
+# commit in sync with the mbedtls-rs rev in Cargo.toml.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "mbedtls-rs",
+    integrity = "sha256-NQxu0aCvsyG5wTud2ibdFhZJarDChmJeqEVLOLOowQw=",
+    strip_prefix = "mbedtls-rs-550462fca12e67d7581085d0417aa11371029c84",
+    urls = ["https://github.com/eclipse-opensovd/mbedtls-rs/archive/550462fca12e67d7581085d0417aa11371029c84.tar.gz"],
 )
+
+bazel_dep(name = "rules_cc", version = "0.2.18")
 
 rust = use_extension(
     "@rules_rust//rust:extensions.bzl",

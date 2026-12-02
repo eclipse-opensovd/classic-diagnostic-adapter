@@ -271,8 +271,9 @@ The root workspace and external-consumer example use `rules_rust` 0.71.3.
 module, so CDA cannot be used as a Bazel module (`bazel_dep`). Consuming
 workspaces fetch it as a plain source repository instead (for example with
 `http_archive`, or `local_repository` for a checkout) and declare the crate
-universes, `rules_rust`, `platforms`, `bazel_skylib` and `mbedtls-rs` that its
-BUILD files refer to, under the same repository names as CDA's `MODULE.bazel`.
+universes, `rules_rust`, `rules_cc`, `platforms`, `bazel_skylib` and
+`mbedtls-rs` that its BUILD files refer to, under the same repository names as
+CDA's `MODULE.bazel`.
 
 `bazel/vendor-consumer-test` is a separate Bzlmod workspace that builds a
 custom CDA main with custom security, communication, runtime-update plugins,
@@ -301,10 +302,10 @@ STABLE_GIT_COMMIT_HASH abc1234
 See `bazel/workspace_status.py` for the implementation used by this repository.
 Consumers that do not enable stamping do not need to provide these values.
 
-Until `mbedtls-rs` is published in a neutral Bazel registry, consuming modules
-must provide the same `git_override` revision used in this repository. See
-`bazel/vendor-consumer-test/MODULE.bazel` for a complete example. The mbedTLS target receives its Rust dependencies from CDA's crate
-universe, so mbedTLS does not expose a second crate universe to consumers.
+Consuming workspaces fetch `mbedtls-rs` as a source archive at the commit used
+in CDA's `MODULE.bazel`. The mbedTLS target receives its Rust dependencies from
+CDA's crate universe, so mbedTLS does not expose a second crate universe to
+consumers, and its own `mbedtls_crates` hub does not have to be declared.
 
 ### Windows
 
