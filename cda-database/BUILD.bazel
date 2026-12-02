@@ -19,6 +19,7 @@ workspace_rust_library(
         "flatbuffers",
         "memmap2",
         "ouroboros",
+        "parking_lot",
         "prost",
         "schemars",
         "serde",

@@ -612,6 +612,7 @@ dependencies = [
  "flatbuffers",
  "memmap2",
  "ouroboros",
+ "parking_lot",
  "prost",
  "prost-build",
  "schemars 1.2.3",
