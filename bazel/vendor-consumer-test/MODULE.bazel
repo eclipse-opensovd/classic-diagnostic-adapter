@@ -25,12 +25,18 @@ local_repository(
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.0.0")
 
-bazel_dep(name = "mbedtls-rs", version = "0.1.0")
-git_override(
-    module_name = "mbedtls-rs",
-    commit = "550462fca12e67d7581085d0417aa11371029c84",
-    remote = "https://github.com/eclipse-opensovd/mbedtls-rs.git",
+# Same mbedtls-rs source archive as in CDA's MODULE.bazel, for the same reason.
+# Keep the commit in sync with the mbedtls-rs rev in CDA's Cargo.toml.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "mbedtls-rs",
+    integrity = "sha256-NQxu0aCvsyG5wTud2ibdFhZJarDChmJeqEVLOLOowQw=",
+    strip_prefix = "mbedtls-rs-550462fca12e67d7581085d0417aa11371029c84",
+    urls = ["https://github.com/eclipse-opensovd/mbedtls-rs/archive/550462fca12e67d7581085d0417aa11371029c84.tar.gz"],
 )
+
+bazel_dep(name = "rules_cc", version = "0.2.18")
 
 bazel_dep(name = "rules_rust", version = "0.71.3")
 single_version_override(
