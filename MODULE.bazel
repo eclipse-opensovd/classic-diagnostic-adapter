@@ -115,10 +115,6 @@ can_crate_universe.spec(
     package = "tokio-socketcan-isotp",
     tag = "v0.6.0",
 )
-can_crate_universe.spec(
-    package = "sd-notify",
-    version = "=0.5.0",
-)
 
 # CAN must share CDA's Tokio crate so sockets can register with its runtime.
 can_crate_universe.annotation(
@@ -127,3 +123,17 @@ can_crate_universe.annotation(
 )
 can_crate_universe.from_specs(name = "can_crates")
 use_repo(can_crate_universe, "can_crates")
+
+# sd-notify for cda-extra's systemd-notify feature, which the Linux build enables. cda_crates resolves
+# the workspace with default features only, so the optional dependency gets a hub of its own. It is
+# kept out of can_crates, so a consumer can build the CDA for Linux without the CAN crates.
+systemd_crate_universe = use_extension(
+    "//bazel:systemd_crate_extension.bzl",
+    "crate",
+)
+systemd_crate_universe.spec(
+    package = "sd-notify",
+    version = "=0.5.0",
+)
+systemd_crate_universe.from_specs(name = "systemd_crates")
+use_repo(systemd_crate_universe, "systemd_crates")
