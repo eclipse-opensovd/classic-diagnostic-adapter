@@ -259,12 +259,14 @@ plugin signatures and generated vendor-override code.
 and the Sphinx configuration (`docs/conf.py`), so that a consuming workspace can
 build the CDA requirements for its own documentation.
 
-CDA does not commit Bazel lockfiles. `MODULE.bazel.lock` is ignored, and both
-crate universes (cda_crates and can_crates) are resolved by `rules_rust` on
-every fresh fetch: cda_crates from `Cargo.lock`, can_crates from its specs in
-`MODULE.bazel`, so its transitive crates take the newest versions those specs
-allow (tokio is shared with cda_crates). This needs network access and makes
-the first fetch slower.
+CDA does not commit Bazel lockfiles for `cda_crates`, `can_crates`, or
+`systemd_crates`. `MODULE.bazel.lock` is ignored, and those crate universes are
+resolved by `rules_rust` on every fresh fetch: `cda_crates` from `Cargo.lock`,
+`can_crates` and `systemd_crates` from their specs in `MODULE.bazel`, so transitive
+crates take the newest versions those specs allow (Tokio is shared with
+`cda_crates`). The separate `systemd_crates` universe provides `sd-notify` for the
+Linux-only `systemd-notify` feature without requiring the CAN crates.
+This needs network access and makes the first fetch slower.
 The root workspace and external-consumer example use `rules_rust` 0.71.3.
 
 #### Consuming CDA from another Bazel module
@@ -274,7 +276,7 @@ non-root module, so CDA and `mbedtls-rs` cannot be used with `bazel_dep`.
 Fetch both as source archives with `use_repo_rule(http_archive)` instead. Their
 `MODULE.bazel` files are then not evaluated, so the consuming module declares
 the repositories that CDA's BUILD files refer to under the same names:
-`cda_crates`, `can_crates`, `cda_ed25519_dalek`, `rules_rust`, `rules_cc`,
+`cda_crates`, `can_crates`, `systemd_crates`, `cda_ed25519_dalek`, `rules_rust`, `rules_cc`,
 `platforms` and `bazel_skylib`. Copy the crate-universe tags (annotations,
 specs, platform triples) from CDA's `MODULE.bazel` and keep them in sync when
 bumping CDA:
@@ -310,8 +312,9 @@ cda_crates.from_cargo(
 use_repo(cda_crates, "cda_crates", cda_ed25519_dalek = "cda_crates__ed25519-dalek-3.0.0")
 ```
 
-`can_crates` follows the same pattern with `from_specs`. The consuming module
-may also pass its own `lockfile` to each crate universe, since it is the root.
+`can_crates` and `systemd_crates` follow the same pattern with `from_specs`.
+The consuming module may also pass its own `lockfile` to each crate universe,
+since it is the root.
 See [eclipse-score/diagnostics](https://github.com/eclipse-score/diagnostics)
 for a complete consumer, and `bazel/vendor-consumer-test/MODULE.bazel` for the
 consumer that CI builds.
