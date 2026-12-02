@@ -1,5 +1,5 @@
 {
-  "checksum": "8821b8aff7791269b0310dd4dcbfbceca5774d2b7815edac4ad8f3ba2947d218",
+  "checksum": "b4aa03dc908169c6317686df17d597ea147da88db1121820bbe424cc252f317b",
   "crates": {
     "aho-corasick 1.1.5": {
       "name": "aho-corasick",
@@ -4253,6 +4253,69 @@
             {
               "id": "tempfile 3.27.0",
               "target": "tempfile"
+            }
+          ],
+          "selects": {}
+        },
+        "edition": "2024",
+        "proc_macro_deps": {
+          "common": [
+            {
+              "id": "async-trait 0.1.92",
+              "target": "async_trait"
+            }
+          ],
+          "selects": {}
+        },
+        "version": "0.1.0"
+      },
+      "license": "Apache-2.0",
+      "license_ids": [
+        "Apache-2.0"
+      ],
+      "license_file": null
+    },
+    "cda-plugin-vehicle-topology 0.1.0": {
+      "name": "cda-plugin-vehicle-topology",
+      "version": "0.1.0",
+      "package_url": "https://github.com/eclipse-opensovd/classic-diagnostic-adapter",
+      "repository": null,
+      "targets": [
+        {
+          "Library": {
+            "crate_name": "cda_plugin_vehicle_topology",
+            "crate_root": "src/lib.rs",
+            "srcs": {
+              "allow_empty": true,
+              "include": [
+                "**/*.rs"
+              ]
+            }
+          }
+        }
+      ],
+      "library_target_name": "cda_plugin_vehicle_topology",
+      "common_attrs": {
+        "compile_data_glob": [
+          "**"
+        ],
+        "deps": {
+          "common": [
+            {
+              "id": "tokio 1.54.1",
+              "target": "tokio"
+            },
+            {
+              "id": "tokio-util 0.7.20",
+              "target": "tokio_util"
+            },
+            {
+              "id": "tracing 0.1.44",
+              "target": "tracing"
+            },
+            {
+              "id": "uuid 1.26.1",
+              "target": "uuid"
             }
           ],
           "selects": {}
@@ -32528,6 +32591,7 @@
     "cda-plugin-runtime-update 0.1.0": "cda-plugin-runtime-update",
     "cda-plugin-security 0.1.0": "cda-plugin-security",
     "cda-plugin-topology 0.1.0": "cda-plugin-topology",
+    "cda-plugin-vehicle-topology 0.1.0": "cda-plugin-vehicle-topology",
     "cda-sovd 0.1.0": "cda-sovd",
     "cda-storage 0.1.0": "cda-storage",
     "cda-tracing 0.1.0": "cda-tracing",
