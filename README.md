@@ -261,8 +261,10 @@ build the CDA requirements for its own documentation.
 
 CDA does not commit Bazel lockfiles. `MODULE.bazel.lock` is ignored, and both
 crate universes (cda_crates and can_crates) are resolved by `rules_rust` on
-every fresh fetch: cda_crates from `Cargo.lock`, can_crates from
-`can-Cargo.lock`. This needs network access and makes the first fetch slower.
+every fresh fetch: cda_crates from `Cargo.lock`, can_crates from its specs in
+`MODULE.bazel`, so its transitive crates take the newest versions those specs
+allow (tokio is shared with cda_crates). This needs network access and makes
+the first fetch slower.
 The root workspace and external-consumer example use `rules_rust` 0.71.3.
 
 `rules_rust` 0.71 requires a crate-universe lockfile from every non-root

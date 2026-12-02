@@ -115,8 +115,5 @@ can_crate_universe.annotation(
     crate = "tokio",
     override_target_lib = "@cda_crates//:tokio",
 )
-can_crate_universe.from_specs(
-    name = "can_crates",
-    cargo_lockfile = "//:can-Cargo.lock",
-)
+can_crate_universe.from_specs(name = "can_crates")
 use_repo(can_crate_universe, "can_crates")
