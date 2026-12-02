@@ -23,6 +23,8 @@ pub mod error;
 pub mod keepalive;
 mod probe;
 mod rediscovery;
+#[cfg(test)]
+pub(crate) mod test_utils;
 mod topology;
 
 use std::{sync::Arc, time::Duration};
@@ -850,47 +852,6 @@ impl CanDiagGateway {
             lifecycle: Arc::new(GatewayLifecycle::new(TransportState::Enabled)),
         };
         (gateway, owner as Arc<dyn ReloadComponent<CanTopology>>)
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_utils {
-    use std::sync::Arc;
-
-    use cda_interfaces::CanId;
-
-    use crate::{CanEcuAddressing, CanTopology, config::CanAddressingMode};
-
-    /// Longer than the 15 character interface name limit, so no backend can
-    /// resolve it and opening a socket fails immediately (no daemon connect).
-    pub(crate) const UNOPENABLE_INTERFACE: &str = "cda-test-does-not-exist0";
-
-    /// A topology with one ECU on [`UNOPENABLE_INTERFACE`]: `enable()` fails at
-    /// its socket check before any discovery or bus I/O.
-    pub(crate) fn unopenable_interface_topology() -> CanTopology {
-        shared_topology(vec![(
-            "ecu1",
-            CanEcuAddressing::new(
-                "ecu1".to_owned(),
-                UNOPENABLE_INTERFACE.to_owned(),
-                CanId::try_from(0x700).expect("valid test CAN ID"),
-                CanId::try_from(0x708).expect("valid test CAN ID"),
-                CanAddressingMode::Standard,
-            ),
-        )])
-    }
-
-    pub(crate) fn shared_topology(connections: Vec<(&str, CanEcuAddressing)>) -> CanTopology {
-        let connections = connections
-            .into_iter()
-            .map(|(name, addressing)| (name.to_lowercase(), Arc::new(addressing)))
-            .collect();
-        CanTopology::new(
-            connections,
-            cda_interfaces::HashMap::default(),
-            cda_interfaces::HashMap::default(),
-            cda_interfaces::CanId::try_from(0x7DF).expect("valid test CAN ID"),
-        )
     }
 }
 
