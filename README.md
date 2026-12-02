@@ -259,13 +259,18 @@ plugin signatures and generated vendor-override code.
 and the Sphinx configuration (`docs/conf.py`), so that a consuming workspace can
 build the CDA requirements for its own documentation.
 
-Both crate universes (cda_crates and can_crates) ship generated Bazel lockfiles so consuming workspaces
-can use CDA with `rules_rust` versions that require lockfiles for dependencies.
+CDA does not commit Bazel lockfiles. `MODULE.bazel.lock` is ignored, and both
+crate universes (cda_crates and can_crates) are resolved by `rules_rust` on
+every fresh fetch: cda_crates from `Cargo.lock`, can_crates from
+`can-Cargo.lock`. This needs network access and makes the first fetch slower.
 The root workspace and external-consumer example use `rules_rust` 0.71.3.
-After changing Cargo dependencies or crate-universe configuration, regenerate
-the Bazel lockfiles with `make bazel-update-lockfile` and commit the updated
-`cargo-bazel-lock.json`, `can-cargo-bazel-lock.json`, `can-Cargo.lock`, and
-module lockfiles.
+
+`rules_rust` 0.71 requires a crate-universe lockfile from every non-root
+module, so CDA cannot be used as a Bazel module (`bazel_dep`). Consuming
+workspaces fetch it as a plain source repository instead (for example with
+`http_archive`, or `local_repository` for a checkout) and declare the crate
+universes, `rules_rust`, `platforms`, `bazel_skylib` and `mbedtls-rs` that its
+BUILD files refer to, under the same repository names as CDA's `MODULE.bazel`.
 
 `bazel/vendor-consumer-test` is a separate Bzlmod workspace that builds a
 custom CDA main with custom security, communication, runtime-update plugins,
@@ -295,10 +300,8 @@ See `bazel/workspace_status.py` for the implementation used by this repository.
 Consumers that do not enable stamping do not need to provide these values.
 
 Until `mbedtls-rs` is published in a neutral Bazel registry, consuming modules
-must provide the same `git_override` revision used in this repository. Bzlmod
-overrides are intentionally controlled by the root module and do not propagate
-from dependencies. See `bazel/vendor-consumer-test/MODULE.bazel` for a complete
-example. The mbedTLS target receives its Rust dependencies from CDA's crate
+must provide the same `git_override` revision used in this repository. See
+`bazel/vendor-consumer-test/MODULE.bazel` for a complete example. The mbedTLS target receives its Rust dependencies from CDA's crate
 universe, so mbedTLS does not expose a second crate universe to consumers.
 
 ### Windows

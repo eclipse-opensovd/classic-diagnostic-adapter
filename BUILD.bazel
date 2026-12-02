@@ -16,8 +16,6 @@ exports_files([
     "patches/memmap2/001-qnx-posix-advice.patch",
     "patches/linkme-impl/001-qnx-elf.patch",
     "can-Cargo.lock",
-    "can-cargo-bazel-lock.json",
-    "cargo-bazel-lock.json",
 ])
 
 package_group(

@@ -76,7 +76,6 @@ cda_crate_universe.annotation(
 cda_crate_universe.from_cargo(
     name = "cda_crates",
     cargo_lockfile = "//:Cargo.lock",
-    lockfile = "//:cargo-bazel-lock.json",
     manifests = ["//:Cargo.toml"],
     skip_cargo_lockfile_overwrite = True,
     supported_platform_triples = [
@@ -119,6 +118,5 @@ can_crate_universe.annotation(
 can_crate_universe.from_specs(
     name = "can_crates",
     cargo_lockfile = "//:can-Cargo.lock",
-    lockfile = "//:can-cargo-bazel-lock.json",
 )
 use_repo(can_crate_universe, "can_crates")
