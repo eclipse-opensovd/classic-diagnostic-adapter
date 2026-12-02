@@ -11,11 +11,19 @@
 
 module(name = "fancy-cda")
 
-bazel_dep(name = "classic-diagnostic-adapter", version = "0.1.0")
-local_path_override(
-    module_name = "classic-diagnostic-adapter",
+# CDA is used as a plain source repository, not as a Bazel module: CDA does not
+# ship crate-universe lockfiles, and rules_rust refuses a crate universe without
+# one in a non-root module. Its MODULE.bazel is therefore not evaluated, and the
+# repositories its BUILD files refer to are declared below.
+local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
+
+local_repository(
+    name = "classic-diagnostic-adapter",
     path = "../..",
 )
+
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "platforms", version = "1.0.0")
 
 bazel_dep(name = "mbedtls-rs", version = "0.1.0")
 git_override(
@@ -27,17 +35,6 @@ git_override(
 bazel_dep(name = "rules_rust", version = "0.71.3")
 single_version_override(
     module_name = "rules_rust",
-    patch_strip = 1,
-    patches = [
-        # Backport of bazelbuild/rules_rust#4425 so the CDA's own crate annotation
-        # patches resolve against the CDA, not against this consumer. Drop it with
-        # the first rules_rust release after 0.75.0.
-        "//:patches/rules_rust/001-crate-universe-resolve-annotation-patches.patch",
-        # Proposed upstream as bazelbuild/rules_rust#4497: resolve the CDA's crate
-        # annotation override_targets against the CDA as well, so can_crates' tokio
-        # does not alias to "@@+crate+cda_crates". Drop it once rules_rust has it.
-        "//:patches/rules_rust/002-crate-universe-resolve-override-targets.patch",
-    ],
     version = "0.71.3",
 )
 
@@ -49,3 +46,65 @@ rust.toolchain(
 use_repo(rust, "rust_toolchains")
 
 register_toolchains("@rust_toolchains//:all")
+
+# The crate universes of CDA, as declared in its MODULE.bazel. Keep them in sync.
+cda_crate_universe = use_extension("//:cda_crate_extension.bzl", "crate")
+cda_crate_universe.render_config(
+    platforms_template = "@classic-diagnostic-adapter//bazel:{triple}",
+)
+cda_crate_universe.annotation(
+    crate = "libc",
+    patch_args = ["-p1"],
+    patches = ["@classic-diagnostic-adapter//:patches/libc/001-qnx800-target-cfg.patch"],
+)
+cda_crate_universe.annotation(
+    crate = "memmap2",
+    patch_args = ["-p1"],
+    patches = ["@classic-diagnostic-adapter//:patches/memmap2/001-qnx-posix-advice.patch"],
+    version = "=0.9.12",
+)
+cda_crate_universe.annotation(
+    crate = "linkme-impl",
+    patch_args = ["-p1"],
+    patches = ["@classic-diagnostic-adapter//:patches/linkme-impl/001-qnx-elf.patch"],
+    version = "=0.3.38",
+)
+cda_crate_universe.from_cargo(
+    name = "cda_crates",
+    cargo_lockfile = "@classic-diagnostic-adapter//:Cargo.lock",
+    manifests = ["@classic-diagnostic-adapter//:Cargo.toml"],
+    skip_cargo_lockfile_overwrite = True,
+    supported_platform_triples = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-unknown-nto-qnx710",
+        "wasm32-unknown-unknown",
+        "wasm32-wasip1",
+        "x86_64-pc-nto-qnx710",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-nixos-gnu",
+    ],
+)
+use_repo(
+    cda_crate_universe,
+    cda_crates = "cda_crates",
+    cda_ed25519_dalek = "cda_crates__ed25519-dalek-3.0.0",
+)
+
+can_crate_universe = use_extension("//:can_crate_extension.bzl", "crate")
+can_crate_universe.spec(
+    git = "https://github.com/MarkSchmitt/tokio-socketcan-isotp.git",
+    package = "tokio-socketcan-isotp",
+    tag = "v0.6.0",
+)
+can_crate_universe.spec(
+    package = "sd-notify",
+    version = "=0.5.0",
+)
+can_crate_universe.annotation(
+    crate = "tokio",
+    override_target_lib = "@cda_crates//:tokio",
+)
+can_crate_universe.from_specs(name = "can_crates")
+use_repo(can_crate_universe, "can_crates")
