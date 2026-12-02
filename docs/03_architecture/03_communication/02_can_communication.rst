@@ -210,12 +210,12 @@ Discovery And Keep-Alive
     :id: arch~can-discovery-keepalive
     :status: draft
 
-    CAN has no connection-establishment event. The gateway probes every configured ECU at
-    startup and marks it discovered when any non-empty response is received, including a
-    negative response. The default probe is physical ``TesterPresent`` (``3E 00``). Optional
+    CAN has no connection-establishment event. At startup, the gateway probes every configured
+    ECU concurrently and marks it discovered when any non-empty response is received, including
+    a negative response. The default probe is physical ``TesterPresent`` (``3E 00``). Optional
     fallback probes can be configured for ECUs that do not answer this request.
 
-    Undiscovered ECUs are re-probed sequentially every five seconds. A physical request with
+    Undiscovered ECUs are re-probed concurrently every five seconds. A physical request with
     no received frame for at least the probe timeout also removes that ECU from the discovered
     set, allowing the rediscovery task to recover it after wake-up or reboot. An on-demand
     probe is also made when a caller checks a currently undiscovered ECU.
