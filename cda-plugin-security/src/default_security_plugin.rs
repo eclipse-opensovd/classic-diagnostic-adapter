@@ -297,11 +297,11 @@ struct Keys {
 }
 
 impl Keys {
-    fn new(secret: &[u8]) -> Self {
-        Self {
-            encoding: EncodingKey::from_secret(secret),
-            decoding: DecodingKey::from_secret(secret),
-        }
+    fn new(secret: &[u8]) -> jsonwebtoken::errors::Result<Self> {
+        Ok(Self {
+            encoding: EncodingKey::from_secret(secret)?,
+            decoding: DecodingKey::from_secret(secret)?,
+        })
     }
 }
 
@@ -353,7 +353,7 @@ pub struct AuthPayload {
 
 static KEYS: LazyLock<Keys> = LazyLock::new(|| {
     // todo, set up proper secret when adding jwt provider in
-    Keys::new("secret".as_bytes())
+    Keys::new("secret".as_bytes()).expect("Failed to parse auth key from dummy secret")
 });
 
 #[cfg(test)]
