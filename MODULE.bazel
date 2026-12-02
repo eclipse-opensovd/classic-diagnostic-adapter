@@ -26,7 +26,7 @@ single_version_override(
 bazel_dep(name = "mbedtls-rs", version = "0.1.0")
 git_override(
     module_name = "mbedtls-rs",
-    commit = "3282d12f41fa4046d943ef8820c8a93c84b36f93",
+    commit = "550462fca12e67d7581085d0417aa11371029c84",
     remote = "https://github.com/eclipse-opensovd/mbedtls-rs.git",
 )
 
@@ -94,7 +94,7 @@ cda_crate_universe.from_cargo(
 use_repo(
     cda_crate_universe,
     cda_crates = "cda_crates",
-    cda_ed25519_dalek = "cda_crates__ed25519-dalek-2.2.0",
+    cda_ed25519_dalek = "cda_crates__ed25519-dalek-3.0.0",
 )
 
 can_crate_universe = use_extension(
