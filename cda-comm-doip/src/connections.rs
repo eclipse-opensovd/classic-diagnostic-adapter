@@ -16,7 +16,7 @@ use std::{sync::Arc, time::Duration};
 use cda_interfaces::{
     DataParseError, DiagServiceError, DoipComParams, EcuAddresses, EcuConnectivityHandler, HashMap,
     HashMapExtensions, VariantDetectionRequest, VariantDetectionSender, dlt_ctx,
-    is_tester_present_nrc,
+    is_tester_present_nrc, topology::logical_address_hex,
 };
 use doip_definitions::payload::{ActivationType, DoipPayload, RoutingActivationRequest};
 use thiserror::Error;
@@ -123,9 +123,8 @@ impl From<EcuError> for DiagServiceError {
 #[tracing::instrument(
     skip_all,
     fields(
-        gateway_ecu = %discovered_gateway.ecu_name,
+        gateway = %logical_address_hex(discovered_gateway.logical_address),
         gateway_ip = %discovered_gateway.ip,
-        logical_address = %format!("{:#06x}", discovered_gateway.logical_address),
         dlt_context = dlt_ctx!("DOIP")
     )
 )]
@@ -201,7 +200,7 @@ where
         connection: GatewayConnectionConfig {
             doip: GatewayDoipConfig {
                 gateway_ip: discovered_gateway.ip.clone(),
-                name: discovered_gateway.ecu_name.clone(),
+                name: logical_address_hex(discovered_gateway.logical_address),
                 tester_address: gateway_ecu.tester_address().to_be_bytes(),
                 protocol_version: discovered_gateway.doip_protocol_version,
                 transport: transport.clone(),
@@ -308,7 +307,7 @@ fn create_ecu_receiver_map(
     skip_all,
     fields(
         gateway_ip = %gateway.connection.doip.gateway_ip,
-        gateway_name = %gateway.connection.doip.name,
+        gateway = %gateway.connection.doip.name,
         ecu_count = gateway.ecus.len(),
         dlt_context = dlt_ctx!("DOIP"),
     )
@@ -548,7 +547,7 @@ pub(crate) async fn try_read(
                 DoipPayload::DiagnosticMessageNack(nack) => Ok(DiagnosticResponse::Nack(nack)),
                 DoipPayload::GenericNack(nack) => Ok(DiagnosticResponse::GenericNack(nack)),
                 DoipPayload::DiagnosticMessageAck(ack) => {
-                    tracing::debug!("Received diagnostic message ack");
+                    tracing::trace!("Received diagnostic message ack");
                     Ok(DiagnosticResponse::Ack((
                         u16::from_be_bytes(ack.source_address),
                         ack.previous_message,

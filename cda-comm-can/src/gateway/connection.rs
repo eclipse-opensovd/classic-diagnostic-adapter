@@ -130,11 +130,11 @@ impl CanEcuConnection {
     pub async fn begin_exchange(&self, request: &[u8]) -> Result<CanExchange, CanError> {
         let socket = self.open_socket()?;
 
-        tracing::debug!(
+        tracing::trace!(
             ecu = %self.addressing.ecu_name,
             request_id = %self.addressing.request_id,
             response_id = %self.addressing.response_id,
-            data = %hex::encode(request),
+            data = %cda_interfaces::util::tracing::UdsHex::new(request),
             "Sending CAN request"
         );
 
@@ -199,10 +199,9 @@ impl CanExchange {
 
         match read_result {
             Ok(Ok(response_buf)) => {
-                tracing::debug!(
+                tracing::trace!(
                     ecu = %self.ecu_name,
-                    data = %hex::encode(&response_buf),
-                    len = response_buf.len(),
+                    data = %cda_interfaces::util::tracing::UdsHex::new(&response_buf),
                     "Received CAN response"
                 );
                 Ok(response_buf)

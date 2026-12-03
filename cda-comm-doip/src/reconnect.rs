@@ -15,7 +15,10 @@
 
 use std::sync::Arc;
 
-use cda_interfaces::{DiagServiceError, EcuAddresses, HashMap, HashSet, topology::KnownGateway};
+use cda_interfaces::{
+    DiagServiceError, EcuAddresses, HashMap, HashSet,
+    topology::{KnownGateway, logical_address_hex},
+};
 use doip_definitions::header::ProtocolVersion;
 use tokio::sync::RwLock;
 
@@ -54,14 +57,14 @@ pub(crate) fn plan_reconnect(
     for gateway in known {
         let Some(db_names) = db_gateways.get(&gateway.logical_address) else {
             tracing::warn!(
-                gateway = %gateway.name,
+                gateway = %logical_address_hex(gateway.logical_address),
                 "Persisted gateway is not in the databases, ignoring it"
             );
             continue;
         };
         let Some(address) = gateway.network_address.as_deref() else {
             tracing::warn!(
-                gateway = %gateway.name,
+                gateway = %logical_address_hex(gateway.logical_address),
                 "Persisted gateway was not found by the last VIR search, skipping it"
             );
             continue;
@@ -84,7 +87,7 @@ pub(crate) fn plan_reconnect(
             });
         } else {
             tracing::info!(
-                gateway = %gateway.name,
+                gateway = %logical_address_hex(gateway.logical_address),
                 address,
                 "Persisted gateway entry is not usable, it can only be found by a VIR search or announcement"
             );
