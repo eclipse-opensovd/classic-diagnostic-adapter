@@ -13,7 +13,7 @@
 
 use cda_database::datatypes;
 use cda_interfaces::{
-    DiagComm, DiagServiceError, EcuStateManager, HashMap, HashSet, PayloadDecoder, ServicePayload,
+    DiagComm, DiagServiceError, EcuStateManager, HashMap, PayloadDecoder, ServicePayload,
     datatypes::CLEAR_FAULT_MEM_POS_RESPONSE_SID,
     diagservices::{DiagServiceResponseType, FieldParseError},
     dlt_ctx, service_ids,
@@ -87,6 +87,15 @@ impl<'a> ParamContext<'a> {
     fn abs_byte_pos(self) -> usize {
         self.base_offset
             .saturating_add(self.parameter.byte_position() as usize)
+    }
+
+    fn merged_context(
+        self,
+        local: &MappedDiagServiceResponsePayload,
+    ) -> MappedDiagServiceResponsePayload {
+        let mut context = self.outer_context.cloned().unwrap_or_default();
+        context.extend(local.clone());
+        context
     }
 }
 
@@ -462,6 +471,8 @@ struct ResponseWalk {
     positions: Vec<Option<usize>>,
     /// Decoded values of the output parameters.
     data: MappedDiagServiceResponsePayload,
+    /// Decoded values available to dependent parameters, including non-output values.
+    scope: MappedDiagServiceResponsePayload,
     mapping_errors: Vec<FieldParseError>,
     /// Why the walk stopped before it reached all required parameters.
     failure: Option<DiagServiceError>,
@@ -566,11 +577,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let mut walk = ResponseWalk {
             positions: vec![None; params.len()],
             data: HashMap::default(),
+            scope: HashMap::default(),
             mapping_errors: Vec::new(),
             failure: None,
         };
-        // Names which were only decoded because other parameters depend on them.
-        let mut hidden = Vec::new();
         // Ends of keys which were decoded ahead of their declaration.
         let mut hoisted: HashMap<usize, Option<usize>> = HashMap::default();
         let mut next_position = Some(0usize);
@@ -616,7 +626,6 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     is_output(key),
                     bytes,
                     &mut walk,
-                    &mut hidden,
                 )?;
                 if let Some(slot) = walk.positions.get_mut(key_index) {
                     *slot = Some(key_position);
@@ -631,13 +640,9 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 is_output(param),
                 bytes,
                 &mut walk,
-                &mut hidden,
             )?;
             next_position = decoded.end;
             unknown_cause = decoded.error;
-        }
-        for name in hidden {
-            walk.data.remove(&name);
         }
         Ok(walk)
     }
@@ -670,7 +675,6 @@ impl<S: SecurityPlugin> EcuManager<S> {
         is_output: bool,
         bytes: &[u8],
         walk: &mut ResponseWalk,
-        hidden: &mut Vec<String>,
     ) -> Result<DecodedParam, DiagServiceError> {
         let static_end = super::param_metadata::static_byte_length(param)
             .and_then(|length| position.checked_add(length as usize));
@@ -685,9 +689,6 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 error: None,
             });
         };
-        let known: Option<HashSet<String>> =
-            (!is_output).then(|| walk.data.keys().cloned().collect());
-
         // A failed decoder can leave a restricted view behind, which must not
         // affect other parameters.
         let mut payload = Payload::new(bytes);
@@ -696,16 +697,14 @@ impl<S: SecurityPlugin> EcuManager<S> {
             ParamContext::new(param, 0)
         } else {
             ParamContext::new(param, position).with_relative_position()
-        };
-        let result = self.map_param_from_uds(service, name, &mut payload, &mut walk.data, context);
-        if let Some(known) = known {
-            hidden.extend(
-                walk.data
-                    .keys()
-                    .filter(|key| !known.contains(*key))
-                    .cloned(),
-            );
         }
+        .with_outer_context(Some(&walk.scope));
+        let mut decoded = HashMap::default();
+        let result = self.map_param_from_uds(service, name, &mut payload, &mut decoded, context);
+        if is_output {
+            walk.data.extend(decoded.clone());
+        }
+        walk.scope.extend(decoded);
 
         let end = match static_end {
             Some(end) => Some(end),
@@ -1114,11 +1113,18 @@ impl<S: SecurityPlugin> EcuManager<S> {
         // Look up the TABLE-KEY's decoded value from data. It was already
         // decoded: it is declared before this param or, if declared after, it
         // is positioned and therefore decoded ahead of this param.
-        let key_container = data.get(key_param_name).ok_or_else(|| {
-            DiagServiceError::InvalidRequest(format!(
-                "TABLE-STRUCT references TABLE-KEY '{key_param_name}' but it was not decoded"
-            ))
-        })?;
+        let key_container = data
+            .get(key_param_name)
+            .or_else(|| {
+                param_ctx
+                    .outer_context
+                    .and_then(|scope| scope.get(key_param_name))
+            })
+            .ok_or_else(|| {
+                DiagServiceError::InvalidRequest(format!(
+                    "TABLE-STRUCT references TABLE-KEY '{key_param_name}' but it was not decoded"
+                ))
+            })?;
 
         // Extract the physical key string from the decoded TABLE-KEY value
         let key_str = match key_container {
@@ -1192,6 +1198,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 let structure_dop = datatypes::DataOperation(structure_dop_ref);
                 match structure_dop.variant()? {
                     datatypes::DataOperationVariant::Structure(struct_dop) => {
+                        let context = param_ctx.merged_context(data);
                         let struct_start = param_ctx.abs_byte_pos();
                         uds_payload.push_slice(struct_start, uds_payload.len())?;
                         uds_payload.set_last_read_byte_pos(0);
@@ -1199,7 +1206,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                             &struct_dop,
                             mapped_service,
                             uds_payload,
-                            data,
+                            &context,
                         )?;
                         let row_length = uds_payload.last_read_byte_pos();
                         uds_payload.pop_slice()?;
@@ -1345,10 +1352,11 @@ impl<S: SecurityPlugin> EcuManager<S> {
             }
             datatypes::DataOperationVariant::EnvDataDesc(env_data_desc_dop) => {
                 let start = param_ctx.abs_byte_pos();
+                let context = param_ctx.merged_context(data);
                 let item = self.map_env_data_desc_item_from_uds(
                     mapped_service,
                     uds_payload,
-                    param_ctx.outer_context.unwrap_or(&*data),
+                    &context,
                     &env_data_desc_dop,
                     start,
                 )?;
@@ -1422,7 +1430,11 @@ impl<S: SecurityPlugin> EcuManager<S> {
         length_key_name: &str,
         param_ctx: ParamContext<'_>,
     ) -> Result<(), DiagServiceError> {
-        let bit_count = match data.get(length_key_name) {
+        let bit_count = match data.get(length_key_name).or_else(|| {
+            param_ctx
+                .outer_context
+                .and_then(|scope| scope.get(length_key_name))
+        }) {
             Some(DiagDataTypeContainer::RawContainer(raw)) => {
                 let phys_val = operations::uds_data_to_serializable(
                     raw.data_type,
@@ -1462,24 +1474,6 @@ impl<S: SecurityPlugin> EcuManager<S> {
             .map(|cm| self.diag_database.compu_method(cm));
         let physical_type = physical_base_type(normal_dop);
         let data_type = diag_coded_type.base_datatype();
-
-        if bit_count == 0 {
-            tracing::debug!(
-                "PARAM-LENGTH-INFO-TYPE resolved bit_count=0; inserting empty value (possible \
-                 database anomaly)"
-            );
-            data.insert(
-                short_name,
-                DiagDataTypeContainer::RawContainer(DiagDataTypeContainerRaw {
-                    data: vec![],
-                    bit_len: 0,
-                    data_type,
-                    compu_method,
-                    physical_type,
-                }),
-            );
-            return Ok(());
-        }
 
         let byte_pos = param_ctx.read_byte_pos(uds_payload);
         let uds_bytes = uds_payload.data()?;
@@ -1578,7 +1572,13 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let num_items: u32 = num_items_diag_val.try_into()?;
         let num_items_byte_pos =
             param_abs_byte_pos.saturating_add(determine_num_items.byte_position() as usize);
-        uds_payload.set_last_read_byte_pos(num_items_byte_pos.saturating_add(num_items_data.len()));
+        let count_end = num_items_diag_type.coded_end(
+            uds_payload.data()?,
+            num_items_byte_pos,
+            determine_num_items.bit_position() as usize,
+            num_items_data.len(),
+        );
+        uds_payload.set_last_read_byte_pos(count_end);
 
         let mut repeated_data = Vec::new();
 
@@ -1597,12 +1597,13 @@ impl<S: SecurityPlugin> EcuManager<S> {
 
         let mut start = 0usize;
         let mut truncated = false;
+        let context = param_ctx.merged_context(data);
 
         for _ in 0..num_items {
             let (item_data, item_size) = match self.decode_dynamic_length_field_item(
                 mapped_service,
                 uds_payload,
-                data,
+                &context,
                 &repeated_dop,
                 start,
             ) {
@@ -1632,7 +1633,6 @@ impl<S: SecurityPlugin> EcuManager<S> {
             "DynamicLengthField decode complete"
         );
         uds_payload.pop_slice()?;
-        let count_end = num_items_byte_pos.saturating_add(num_items_data.len());
         // A truncated item extends to the end of the payload, so nothing
         // following the field may start inside it.
         let end = if truncated {
@@ -1716,9 +1716,17 @@ impl<S: SecurityPlugin> EcuManager<S> {
         mux_dop: &datatypes::MuxDop,
         param_ctx: ParamContext<'_>,
     ) -> Result<(), DiagServiceError> {
-        let start = param_ctx.abs_byte_pos();
+        let start = param_ctx.read_byte_pos(uds_payload);
+        let context = param_ctx.merged_context(data);
         uds_payload.push_slice(start, uds_payload.len())?;
-        self.map_mux_from_uds(mapped_service, uds_payload, data, short_name, mux_dop)?;
+        self.map_mux_from_uds(
+            mapped_service,
+            uds_payload,
+            data,
+            &context,
+            short_name,
+            mux_dop,
+        )?;
         let mux_length = uds_payload.last_read_byte_pos();
         uds_payload.pop_slice()?;
         uds_payload.set_last_read_byte_pos(start.saturating_add(mux_length));
@@ -1748,6 +1756,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let basic_structure =
             extract_struct_dop_from_field(static_field_dop.field().map(datatypes::DopField))?;
         let mut nested_structs = Vec::new();
+        let context = param_ctx.merged_context(data);
 
         let field_start = param_ctx.abs_byte_pos();
         for i in 0..static_field_dop.fixed_number_of_items() {
@@ -1762,7 +1771,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 mapped_service,
                 uds_payload,
                 &mut nested_structs,
-                data,
+                &context,
             )?;
 
             uds_payload.pop_slice()?;
@@ -1917,7 +1926,8 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     short_name,
                     uds_payload,
                     data,
-                    ParamContext::new(&param, structure_start),
+                    ParamContext::new(&param, structure_start)
+                        .with_outer_context(structure_param_ctx.outer_context),
                 )?;
                 end = end.max(uds_payload.last_read_byte_pos());
             }
@@ -1950,6 +1960,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let struct_ =
             extract_struct_dop_from_field(end_of_pdu_dop.field().map(datatypes::DopField))?;
         let mut nested_structs = Vec::new();
+        let context = param_ctx.merged_context(data);
         let mut offset = param_ctx.read_byte_pos(uds_payload);
         while offset < uds_payload.len() {
             uds_payload.push_slice(offset, uds_payload.len())?;
@@ -1959,7 +1970,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 mapped_service,
                 uds_payload,
                 &mut nested_structs,
-                data,
+                &context,
             );
             let consumed = uds_payload.last_read_byte_pos();
             uds_payload.pop_slice()?;
@@ -2032,6 +2043,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         mapped_service: &datatypes::DiagService,
         uds_payload: &mut Payload,
         data: &mut MappedDiagServiceResponsePayload,
+        outer_context: &MappedDiagServiceResponsePayload,
         short_name: String,
         mux_dop: &datatypes::MuxDop,
     ) -> Result<(), DiagServiceError> {
@@ -2138,7 +2150,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                         &case_structure,
                         mapped_service,
                         uds_payload,
-                        data,
+                        outer_context,
                     ) {
                         Ok(d) => (d, Some(uds_payload.last_read_byte_pos())),
                         Err(DiagServiceError::NotEnoughData { .. }) => {
@@ -2928,6 +2940,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hidden_structure_child_does_not_replace_mapped_data() {
+        for hidden_first in [true, false] {
+            let mut db = EcuDataBuilder::new();
+            let protocol_name = Protocol::default().to_string();
+            let protocol = db.create_protocol(&protocol_name, None, None, None);
+            let dop = byte_dop(&mut db);
+            let child = db.create_value_param("value", dop, 0, 0);
+            let structure = db.create_structure(Some(vec![child]), None, true);
+            let structure_dop = db.create_structure_dop("structure", structure);
+            let sid = create_sid_param!(db, "response_sid", 0x62u8);
+            let hidden_pos = if hidden_first { 1 } else { 2 };
+            let data_pos = if hidden_first { 2 } else { 1 };
+            let hidden = db.create_value_param_with_semantic(
+                "structure",
+                "PREAMBLE",
+                structure_dop,
+                hidden_pos,
+            );
+            let data = db.create_value_param_with_semantic("value", "DATA", dop, data_pos);
+            let params = if hidden_first {
+                vec![sid, hidden, data]
+            } else {
+                vec![sid, data, hidden]
+            };
+            let response = db.create_response(ResponseType::Positive, Some(params), None);
+            let request_sid = create_sid_param!(db, "request_sid", 0x22u8);
+            let request = db.create_request(Some(vec![request_sid]), None);
+            let comm = new_diag_comm!(db, "TestHiddenCollision", protocol);
+            let service = new_diag_service!(db, comm, request, vec![response], vec![]);
+            let ecu = new_ecu_manager(finish_db!(db, protocol, vec![service]));
+            let diag_comm = DiagComm::new("TestHiddenCollision".to_owned(), DiagCommType::Data);
+            let response = ecu
+                .convert_from_uds(
+                    &diag_comm,
+                    &create_payload(vec![0x62, 0x11, 0x22]),
+                    true,
+                    None,
+                )
+                .await
+                .unwrap();
+            let mapped = response
+                .serialize_to_json(cda_interfaces::BinaryEncoding::Hex)
+                .unwrap();
+            let expected = if hidden_first { "0x22" } else { "0x11" };
+            assert_eq!(mapped.data.get("value"), Some(&json!(expected)));
+        }
+    }
+
+    #[tokio::test]
+    async fn mapped_runtime_numeric_length_rejects_invalid_lengths() {
+        let mut db = EcuDataBuilder::new();
+        let protocol_name = Protocol::default().to_string();
+        let protocol = db.create_protocol(&protocol_name, None, None, None);
+        let compu = db.create_compu_method(CompuCategory::Identical, None, None);
+        let key_type = db.create_diag_coded_type_standard_length(8, DataType::UInt32);
+        let key_dop = db.create_regular_normal_dop("length", key_type, compu);
+        let value_type = db.create_diag_coded_type_param_length_info("length", DataType::UInt32);
+        let value_dop = db.create_regular_normal_dop("value", value_type, compu);
+        let sid = create_sid_param!(db, "response_sid", 0x62u8);
+        let key = db.create_length_key_param("length", key_dop, 1, 0);
+        let value = db.create_value_param_with_semantic("value", "DATA", value_dop, 2);
+        let response =
+            db.create_response(ResponseType::Positive, Some(vec![sid, key, value]), None);
+        let request_sid = create_sid_param!(db, "request_sid", 0x22u8);
+        let request = db.create_request(Some(vec![request_sid]), None);
+        let comm = new_diag_comm!(db, "TestInvalidNumericLength", protocol);
+        let service = new_diag_service!(db, comm, request, vec![response], vec![]);
+        let ecu = new_ecu_manager(finish_db!(db, protocol, vec![service]));
+        let diag_comm = DiagComm::new("TestInvalidNumericLength".to_owned(), DiagCommType::Data);
+
+        for bit_count in [0, 33] {
+            let err = ecu
+                .convert_from_uds(
+                    &diag_comm,
+                    &create_payload(vec![0x62, bit_count, 0, 0, 0, 0, 0]),
+                    true,
+                    None,
+                )
+                .await
+                .expect_err("invalid numeric length must be rejected");
+            assert!(matches!(err, DiagServiceError::BadPayload(_)), "{err:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn unpositioned_data_follows_static_field() {
         assert_trailing_data_follows(vec![0x62, 0xA0, 0xA1, 0xB0, 0xB1, 0xCC], |db| {
             let dop = byte_dop(db);
@@ -3168,6 +3265,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn data_follows_bit_offset_dynamic_field_count() {
+        assert_trailing_data_follows(vec![0x62, 0xAA, 0xAA, 0x00, 0x00, 0xCC], |db| {
+            let compu = db.create_compu_method(CompuCategory::Identical, None, None);
+            let count_type = db.create_diag_coded_type_standard_length(8, DataType::UInt32);
+            let count_dop = db.create_regular_normal_dop("count", count_type, compu);
+            let item_dop = byte_dop(db);
+            let item = db.create_value_param("item", item_dop, 0, 0);
+            let structure = db.create_structure(Some(vec![item]), Some(1), true);
+            let specific = db
+                .create_dynamic_length_specific_dop_data(0, 2, 4, count_dop, Some(structure))
+                .value_offset();
+            let dop = db.create_dop(
+                *cda_database::datatypes::database_builder::DopType::REGULAR,
+                Some("dlf"),
+                None,
+                *cda_database::datatypes::database_builder::SpecificDOPData::DynamicLengthField,
+                Some(specific),
+            );
+            vec![db.create_value_param_with_semantic("field", "PREAMBLE", dop, 1)]
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn missing_data_after_variable_field_is_rejected() {
         assert_trailing_data_is_missing(vec![0x62, 2, 0xAA, 0xBB], |db| {
             let compu = db.create_compu_method(CompuCategory::Identical, None, None);
@@ -3244,56 +3365,67 @@ mod tests {
         assert_eq!(mapped.data.get("data"), Some(&json!("0xAA")));
     }
 
-    /// The MDD converter omits a BYTE-POSITION of 0, so a complex parameter
-    /// without position inside a structure starts at the structure.
     #[tokio::test]
-    async fn mux_without_byte_position_in_structure_starts_at_the_structure() {
-        let mut db = EcuDataBuilder::new();
-        let protocol_name = Protocol::default().to_string();
-        let protocol = db.create_protocol(&protocol_name, None, None, None);
-        let compu = db.create_compu_method(CompuCategory::Identical, None, None);
-        let u8_type = db.create_diag_coded_type_standard_length(8, DataType::UInt32);
-        let u16_type = db.create_diag_coded_type_standard_length(16, DataType::UInt32);
-        let u8_dop = db.create_regular_normal_dop("u8", u8_type, compu);
-        let u16_dop = db.create_regular_normal_dop("u16", u16_type, compu);
-        let value = db.create_value_param("value", u16_dop, 0, 0);
-        let case = db.create_structure(Some(vec![value]), None, true);
-        let default_case = db.create_default_case("default", Some(case));
-        let switch_key = db.create_switch_key(0, Some(0), Some(u8_dop));
-        let mux_dop = db.create_mux_dop("mux", 1, Some(switch_key), Some(default_case), None, true);
-        let number = db.create_value_param_no_byte_pos("number", u8_dop);
-        let content = db.create_value_param_no_byte_pos("content", mux_dop);
-        let record = db.create_structure(Some(vec![number, content]), None, true);
-        let records_dop = db.create_end_of_pdu_field_dop(0, None, Some(record));
-        let sid = create_sid_param!(db, "response_sid", 0x62u8);
-        let records = db.create_value_param_with_semantic("records", "DATA", records_dop, 1);
-        let response = db.create_response(ResponseType::Positive, Some(vec![sid, records]), None);
-        let request_sid = create_sid_param!(db, "request_sid", 0x22u8);
-        let request = db.create_request(Some(vec![request_sid]), None);
-        let comm = new_diag_comm!(db, "TestRecords", protocol);
-        let service = new_diag_service!(db, comm, request, vec![response], vec![]);
-        let ecu = new_ecu_manager(finish_db!(db, protocol, vec![service]));
-        let diag_comm = DiagComm::new("TestRecords".to_owned(), DiagCommType::Data);
+    async fn mux_position_in_structure_distinguishes_omitted_from_zero() {
+        for explicit_zero in [false, true] {
+            let mut db = EcuDataBuilder::new();
+            let protocol_name = Protocol::default().to_string();
+            let protocol = db.create_protocol(&protocol_name, None, None, None);
+            let compu = db.create_compu_method(CompuCategory::Identical, None, None);
+            let u8_type = db.create_diag_coded_type_standard_length(8, DataType::UInt32);
+            let u16_type = db.create_diag_coded_type_standard_length(16, DataType::UInt32);
+            let u8_dop = db.create_regular_normal_dop("u8", u8_type, compu);
+            let u16_dop = db.create_regular_normal_dop("u16", u16_type, compu);
+            let value = db.create_value_param("value", u16_dop, 0, 0);
+            let case = db.create_structure(Some(vec![value]), None, true);
+            let default_case = db.create_default_case("default", Some(case));
+            let switch_key = db.create_switch_key(0, Some(0), Some(u8_dop));
+            let mux_dop =
+                db.create_mux_dop("mux", 1, Some(switch_key), Some(default_case), None, true);
+            let number = db.create_value_param_no_byte_pos("number", u8_dop);
+            let content = if explicit_zero {
+                db.create_value_param("content", mux_dop, 0, 0)
+            } else {
+                db.create_value_param_no_byte_pos("content", mux_dop)
+            };
+            let record = db.create_structure(Some(vec![number, content]), None, true);
+            let records_dop = db.create_end_of_pdu_field_dop(0, None, Some(record));
+            let sid = create_sid_param!(db, "response_sid", 0x62u8);
+            let records = db.create_value_param_with_semantic("records", "DATA", records_dop, 1);
+            let response =
+                db.create_response(ResponseType::Positive, Some(vec![sid, records]), None);
+            let request_sid = create_sid_param!(db, "request_sid", 0x22u8);
+            let request = db.create_request(Some(vec![request_sid]), None);
+            let comm = new_diag_comm!(db, "TestRecords", protocol);
+            let service = new_diag_service!(db, comm, request, vec![response], vec![]);
+            let ecu = new_ecu_manager(finish_db!(db, protocol, vec![service]));
+            let diag_comm = DiagComm::new("TestRecords".to_owned(), DiagCommType::Data);
 
-        let response = ecu
-            .convert_from_uds(
-                &diag_comm,
-                &create_payload(vec![0x62, 0xFF, 0x20, 0x21]),
-                true,
-                None,
-            )
-            .await
-            .unwrap();
-        let mapped = response
-            .serialize_to_json(cda_interfaces::BinaryEncoding::Hex)
-            .unwrap();
-        assert_eq!(
-            mapped.data.get("records"),
-            Some(&json!([{
-                "number": 255,
-                "content": {"Selector": 255, "default": {"value": 0x2021}},
-            }]))
-        );
+            let bytes = if explicit_zero {
+                vec![0x62, 0xFF, 0x20, 0x21]
+            } else {
+                vec![0x62, 0xFF, 0x20, 0x21, 0x22]
+            };
+            let response = ecu
+                .convert_from_uds(&diag_comm, &create_payload(bytes), true, None)
+                .await
+                .unwrap();
+            let mapped = response
+                .serialize_to_json(cda_interfaces::BinaryEncoding::Hex)
+                .unwrap();
+            let (selector, value) = if explicit_zero {
+                (255, 0x2021)
+            } else {
+                (32, 0x2122)
+            };
+            assert_eq!(
+                mapped.data.get("records"),
+                Some(&json!([{
+                    "number": 255,
+                    "content": {"Selector": selector, "default": {"value": value}},
+                }]))
+            );
+        }
     }
 
     fn create_payload(data: Vec<u8>) -> cda_interfaces::ServicePayload {
