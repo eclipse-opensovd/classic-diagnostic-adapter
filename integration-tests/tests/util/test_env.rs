@@ -63,8 +63,8 @@ use crate::util::{
     ecusim::{self, EcuSim, Recorder},
     endpoints::APPS_SOVD2UDS_DATA_NETWORKSTRUCTURE,
     http::{
-        auth_header, poll_until, response_to_t, send_authenticated_cda_request, send_cda_request,
-        server_url, vehicle_url,
+        Response, auth_header, poll_until, response_to_json_to_field, response_to_t,
+        send_authenticated_cda_request, send_cda_request, server_url, vehicle_url,
     },
     test_containers::{
         ContainerOwner, ECU_SIM_STARTUP_TIMEOUT, PORT_CONFLICT_ATTEMPTS, PUBLISH_HOST, Service,
@@ -483,16 +483,55 @@ impl TestEnv {
         component: &str,
     ) -> Result<(), TestingError> {
         self.stop_gateway(ip).await?;
+        match self.detect_variant_expecting_timeout(component).await {
+            // Variant detection needs a write lock. The unreachable ECU cannot
+            // be locked, so the vehicle lock is held for the request instead.
+            Err(TestingError::UnexpectedResponse {
+                actual: StatusCode::CONFLICT,
+                ..
+            }) => {
+                let lock = send_authenticated_cda_request(
+                    &*self,
+                    "locks",
+                    StatusCode::CREATED,
+                    Method::POST,
+                    Some(&serde_json::json!({ "lock_expiration": 60 }).to_string()),
+                    None,
+                )
+                .await?;
+                let lock_id: String = response_to_json_to_field(&lock, "id")?;
+                let result = self.detect_variant_expecting_timeout(component).await;
+                send_authenticated_cda_request(
+                    &*self,
+                    &format!("locks/{lock_id}"),
+                    StatusCode::NO_CONTENT,
+                    Method::DELETE,
+                    None,
+                    None,
+                )
+                .await?;
+                result?;
+            }
+            other => {
+                other?;
+            }
+        }
+        wait_for_ecu_offline(&self.config, ecu_name).await
+    }
+
+    async fn detect_variant_expecting_timeout(
+        &self,
+        component: &str,
+    ) -> Result<Response, TestingError> {
         send_authenticated_cda_request(
-            &*self,
+            self,
             component,
             StatusCode::GATEWAY_TIMEOUT,
             Method::PUT,
             None,
             None,
         )
-        .await?;
-        wait_for_ecu_offline(&self.config, ecu_name).await
+        .await
     }
 
     /// Makes an address stopped by [`Self::stop_gateway`] reachable again.

@@ -632,6 +632,99 @@ async fn send_key_rejects_request_seed_parameters() {
     .await;
 }
 
+/// Triggers variant detection on `ecu_endpoint` while holding the vehicle lock,
+/// expecting `status`.
+async fn variant_detection_with_vehicle_lock(
+    test_env: &TestEnv,
+    ecu_endpoint: &str,
+    status: StatusCode,
+) {
+    let vehicle_lock = create_lock(
+        Duration::from_secs(60),
+        locks::LOCKS,
+        StatusCode::CREATED,
+        test_env,
+    )
+    .await;
+    let vehicle_lock_json =
+        response_to_json(&vehicle_lock).expect("vehicle lock response is not JSON");
+    let vehicle_lock_id = extract_field_from_json::<String>(&vehicle_lock_json, "id")
+        .expect("vehicle lock response has no id");
+    send_authenticated_cda_request(test_env, ecu_endpoint, status, Method::PUT, None, None)
+        .await
+        .expect("variant detection returned an unexpected status");
+    lock_operation(
+        locks::LOCKS,
+        Some(&vehicle_lock_id),
+        test_env,
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_variant_detection_requires_token_and_lock() {
+    let test_env = TestEnv::builder().await.unwrap();
+
+    for method in [Method::PUT, Method::POST] {
+        send_cda_request(
+            &test_env.config,
+            sovd::COMPONENTS_FLXC1000_BASE,
+            StatusCode::UNAUTHORIZED,
+            method.clone(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("variant detection without a token must be rejected");
+
+        send_authenticated_cda_request(
+            &test_env,
+            sovd::COMPONENTS_FLXC1000_BASE,
+            StatusCode::CONFLICT,
+            method,
+            None,
+            None,
+        )
+        .await
+        .expect("variant detection without a lock must be rejected");
+    }
+
+    let ecu_lock = create_lock(
+        Duration::from_secs(60),
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        StatusCode::CREATED,
+        &test_env,
+    )
+    .await;
+    let lock_id =
+        extract_field_from_json::<String>(&response_to_json(&ecu_lock).unwrap(), "id").unwrap();
+
+    for method in [Method::PUT, Method::POST] {
+        send_authenticated_cda_request(
+            &test_env,
+            sovd::COMPONENTS_FLXC1000_BASE,
+            StatusCode::OK,
+            method,
+            None,
+            None,
+        )
+        .await
+        .expect("variant detection with an ECU lock must succeed");
+    }
+
+    lock_operation(
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        Some(&lock_id),
+        &test_env,
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn test_variant_detection_duplicates() {
     // DoIP-only: relies on spontaneous VAM announcements and restarts the sim's
@@ -705,16 +798,14 @@ async fn test_variant_detection_duplicates() {
 
     // Stop sim and check if ECUs are marked as disconnected after variant detection
     test_env.stop_ecu_sim().await.unwrap();
-    send_authenticated_cda_request(
+    // The ECU is unreachable, so an ECU lock cannot be acquired; the vehicle
+    // lock grants the write access variant detection needs.
+    variant_detection_with_vehicle_lock(
         &test_env,
         sovd::COMPONENTS_FLXCNG1000_BASE,
         StatusCode::GATEWAY_TIMEOUT,
-        Method::PUT,
-        None,
-        None,
     )
-    .await
-    .expect("manual variant detection should report the unreachable ECU");
+    .await;
 
     validate_ecu_state(
         &test_env,

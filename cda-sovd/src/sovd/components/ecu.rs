@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use aide::{axum::IntoApiResponse, transform::TransformOperation};
+use aide::{UseApi, axum::IntoApiResponse, transform::TransformOperation};
 use axum::{
     Json,
     body::Bytes,
@@ -24,7 +24,7 @@ use cda_interfaces::{
     diagservices::{DiagServiceJsonResponse, DiagServiceResponseType},
     file_manager::FileManager,
 };
-use cda_plugin_security::SecurityPlugin;
+use cda_plugin_security::{Secured, SecurityPlugin};
 use http::{HeaderMap, StatusCode};
 
 use crate::{
@@ -177,8 +177,15 @@ pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
 }
 
 pub(crate) async fn post<T: UdsEcu + Clone, U: FileManager>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T, U>>,
+    UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
+    State(WebserverEcuState {
+        ecu_name,
+        uds,
+        locks,
+        ..
+    }): State<WebserverEcuState<T, U>>,
 ) -> Response {
+    require_ecu_access!(write, security_plugin, &ecu_name, &locks, false);
     update(&ecu_name, uds).await
 }
 
@@ -188,9 +195,18 @@ pub(crate) async fn post<T: UdsEcu + Clone, U: FileManager>(
 // Delegates to the UDS layer which sends diagnostic requests to the ECU and
 // evaluates the responses against known variant patterns. Returns 200 with
 // the resulting variant on success or an error response if detection fails.
+// Detection sends UDS requests and changes the state other clients rely on,
+// so it needs a token and a write lock like every other ECU write.
 pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T, U>>,
+    UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
+    State(WebserverEcuState {
+        ecu_name,
+        uds,
+        locks,
+        ..
+    }): State<WebserverEcuState<T, U>>,
 ) -> Response {
+    require_ecu_access!(write, security_plugin, &ecu_name, &locks, false);
     update(&ecu_name, uds).await
 }
 
