@@ -161,16 +161,9 @@ async fn tester_present_sent_after_programming_session_switch() -> Result<(), Te
         .expect("failed to switch ECU sim to BOOT variant");
 
     // Force variant detection so the CDA picks up the boot variant
-    send_authenticated_cda_request(
-        &test_env,
-        ecu_endpoint,
-        StatusCode::OK,
-        Method::PUT,
-        None,
-        None,
-    )
-    .await
-    .expect("failed to trigger variant detection");
+    sovd::force_variant_detection(&test_env, ecu_endpoint)
+        .await
+        .expect("failed to trigger variant detection");
 
     // Switch to programming session
     switch_session("programming", &test_env, ecu_endpoint, StatusCode::OK)
