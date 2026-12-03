@@ -33,9 +33,9 @@ use crate::{UdsManager, types::EcuDataTransfer};
 
 impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
     #[tracing::instrument(
-        skip(self, request, status_sender, reader),
+        skip_all,
         fields(
-            ecu_name,
+            ecu_name = %ecu_name,
             transfer_length = length,
             request_name = %request.name,
             dlt_context = dlt_ctx!("UDS"))

@@ -114,11 +114,10 @@ pub(crate) fn is_void_plugin(security_plugin: &DynamicPlugin) -> bool {
 
 impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
     #[tracing::instrument(
-        skip(self, service, payload),
+        skip_all,
         fields(
-            ecu_name,
+            ecu_name = %ecu_name,
             service_name = %service.name,
-            has_payload = payload.is_some(),
             dlt_context = dlt_ctx!("UDS")
         )
     )]
@@ -337,9 +336,8 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
     )]
     #[tracing::instrument(
         level = "debug",
-        skip(self, payload, security_plugin),
-        fields(ecu_name,
-            expect_response,
+        skip_all,
+        fields(ecu_name = %ecu_name,
             payload_size = payload.data.len(),
             dlt_context = dlt_ctx!("UDS"))
     )]

@@ -191,9 +191,9 @@ pub fn load_chunk<'a>(chunk: &'a mut Chunk, mdd_file: &str) -> Result<&'a Bytes,
 /// no chunk or a chunk other than the one described by `meta_data`, or if
 /// decompression fails.
 #[tracing::instrument(
-    skip(meta_data),
+    skip_all,
     fields(
-        mdd_file,
+        mdd_file = mdd_file,
         chunk_index = index,
         chunk_name = %meta_data.name,
         dlt_context = dlt_ctx!("DB"),
@@ -278,8 +278,9 @@ pub fn load_ecudata(mdd_file: &str) -> Result<(String, Bytes), MddError> {
 /// * Parsing the MDD file fails.
 /// * Decompressing the data fails.
 #[tracing::instrument(
+    skip_all,
     fields(
-        mdd_file,
+        mdd_file = mdd_file_path,
         config_count = load_info.len()
     )
 )]

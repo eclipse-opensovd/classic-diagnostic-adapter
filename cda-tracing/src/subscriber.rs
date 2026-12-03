@@ -11,19 +11,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::{fmt, path::Path};
 
 use jiff::fmt::{StdFmtWrite, strtime::BrokenDownTime};
 use nu_ansi_term::{Color, Style};
-use tracing::{Event, Level, Subscriber, field::Visit};
+use tracing::{
+    Event, Level, Subscriber,
+    field::{Field, Visit},
+    span,
+};
 use tracing_subscriber::{
-    field::VisitOutput as _,
+    field::RecordFields,
     fmt::{
         FmtContext, FormattedFields,
-        format::{DefaultVisitor, FormatEvent, FormatFields, Writer},
+        format::{FormatEvent, FormatFields, Writer},
         time::FormatTime,
     },
     registry::LookupSpan,
@@ -31,17 +32,23 @@ use tracing_subscriber::{
 
 use crate::TracingSetupError;
 
+/// Terminates every field [`SpanFields`] records, so that [`CdaFormatter`] can split
+/// the recorded fields of a span again.
+const FIELD_SEPARATOR: char = '\u{1f}';
+/// Selects the DLT context of a span; only the DLT layer uses it.
+const DLT_CONTEXT_FIELD: &str = "dlt_context";
+
 macro_rules! write_colored {
-        ($writer:expr, $color_support:expr, $style:expr, $($arg:tt)*) => {
-            if $color_support {
-                write!($writer, "{}", $style.prefix())?;
-            }
-            write!($writer, "{}", format_args!($($arg)*))?;
-            if $color_support {
-                write!($writer, "{}", $style.suffix())?;
-            }
-        };
-    }
+    ($writer:expr, $color_support:expr, $style:expr, $($arg:tt)*) => {
+        if $color_support {
+            write!($writer, "{}", $style.prefix())?;
+        }
+        write!($writer, "{}", format_args!($($arg)*))?;
+        if $color_support {
+            write!($writer, "{}", $style.suffix())?;
+        }
+    };
+}
 macro_rules! write_colored_fn {
     ($writer:expr, $color_support:expr, $style:expr, $writer_fn:expr) => {
         if $color_support {
@@ -54,9 +61,14 @@ macro_rules! write_colored_fn {
     };
 }
 
+/// Formats an event as a single line:
+/// `<time> <level> <target>: <message> <event fields> <span fields>`.
+///
+/// The fields of all spans the event is in are appended, each field once; the
+/// innermost span wins if several spans record the same field, and a field of the
+/// event itself replaces a span field of the same name.
 pub struct CdaFormatter {
     timer: UtcTime,
-    nested_context_fields: bool,
     colored: bool,
     span_id: bool,
 }
@@ -81,108 +93,136 @@ impl UtcTime {
 }
 
 impl FormatTime for UtcTime {
-    fn format_time(&self, writer: &mut Writer<'_>) -> std::fmt::Result {
+    fn format_time(&self, writer: &mut Writer<'_>) -> fmt::Result {
         BrokenDownTime::from(jiff::Timestamp::now())
             .format(&self.format, StdFmtWrite(writer))
-            .map_err(|_| std::fmt::Error)
+            .map_err(|_| fmt::Error)
     }
 }
 
-impl<S, N> FormatEvent<S, N> for CdaFormatter
+/// Records span fields for [`CdaFormatter`], see [`FIELD_SEPARATOR`].
+///
+/// Each output uses its own `OUTPUT`, as the recorded fields are stored in the span per
+/// type: with a shared type, every output would append the values recorded later again.
+#[derive(Default)]
+pub struct SpanFields<const OUTPUT: u8>;
+
+/// [`SpanFields`] of the terminal output.
+pub type TermSpanFields = SpanFields<0>;
+/// [`SpanFields`] of the log file output.
+pub type FileSpanFields = SpanFields<1>;
+
+impl<'writer, const OUTPUT: u8> FormatFields<'writer> for SpanFields<OUTPUT> {
+    fn format_fields<R: RecordFields>(
+        &self,
+        mut writer: Writer<'writer>,
+        fields: R,
+    ) -> fmt::Result {
+        let mut visitor = FieldCollector::default();
+        fields.record(&mut visitor);
+        for (name, value) in visitor.fields {
+            write!(writer, "{name}={value}{FIELD_SEPARATOR}")?;
+        }
+        Ok(())
+    }
+
+    fn add_fields(
+        &self,
+        current: &'writer mut FormattedFields<Self>,
+        fields: &span::Record<'_>,
+    ) -> fmt::Result {
+        self.format_fields(current.as_writer(), fields)
+    }
+}
+
+impl<S, const OUTPUT: u8> FormatEvent<S, SpanFields<OUTPUT>> for CdaFormatter
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
-    N: for<'a> FormatFields<'a> + 'static,
 {
     fn format_event(
         &self,
-        ctx: &FmtContext<'_, S, N>,
+        ctx: &FmtContext<'_, S, SpanFields<OUTPUT>>,
         mut writer: Writer<'_>,
         event: &Event<'_>,
-    ) -> std::fmt::Result {
+    ) -> fmt::Result {
         let colored = self.colored && writer.has_ansi_escapes();
-
         let meta = event.metadata();
-
         let dimmed_style = Style::new().dimmed();
-        let lvl_style = CdaFormatter::style_for(*meta.level());
         let bold_style = Style::new().bold();
 
         write_colored_fn!(writer, colored, dimmed_style, self.write_time(&mut writer));
         writer.write_char(' ')?;
 
+        let current_span = event
+            .parent()
+            .and_then(|id| ctx.span(id))
+            .or_else(|| ctx.lookup_current());
+
         if self.span_id
-            && let Some(span) = event
-                .parent()
-                .and_then(|id| ctx.span(id))
-                .or_else(|| ctx.lookup_current())
+            && let Some(span) = &current_span
         {
             write!(writer, "[span_id={}] ", span.id().into_u64())?;
         }
 
-        write_colored!(writer, colored, lvl_style, "{}", meta.level());
+        write_colored!(
+            writer,
+            colored,
+            CdaFormatter::style_for(*meta.level()),
+            "{:<5}",
+            meta.level()
+        );
+        writer.write_char(' ')?;
 
-        write_colored!(writer, colored, dimmed_style, " in ");
-        if meta.name() != "log event"
-            && !(meta.name().starts_with("event cda-") && meta.name().contains("/src/"))
-        {
-            write_colored!(writer, colored, bold_style, "{}", meta.name());
+        // Span lifecycle events (`FmtSpan`) carry the metadata of the span.
+        if meta.is_span() {
+            write_colored!(
+                writer,
+                colored,
+                bold_style,
+                "{}::{}:",
+                meta.target(),
+                meta.name()
+            );
         } else {
-            write_colored!(writer, colored, bold_style, "{}", meta.target());
+            write_colored!(writer, colored, bold_style, "{}:", meta.target());
         }
 
-        write_colored!(writer, colored, dimmed_style, " msg: ");
+        let mut visitor = FieldCollector::default();
+        event.record(&mut visitor);
+        if let Some(message) = &visitor.message {
+            write!(writer, " {message}")?;
+        }
+        for (name, value) in &visitor.fields {
+            write!(writer, " {name}={value}")?;
+        }
 
-        let mut v = DefaultVisitor::new(writer.by_ref(), true);
-        event.record(&mut v);
-        v.finish()?;
-
-        writer.write_char('\n')?;
-
-        let scopes = event
-            .parent()
-            .and_then(|parent_id| ctx.span(parent_id))
-            .or_else(|| ctx.lookup_current())
-            .into_iter()
-            .flat_map(|span| span.scope());
-
-        for span in scopes {
-            let span_meta = span.metadata();
-            let same_span = span_meta.target() == meta.target() && span_meta.name() == meta.name();
-
-            if !same_span {
-                // only output context for different spans
-                write_colored!(writer, colored, dimmed_style, "    in ");
-                if self.span_id {
-                    write!(writer, "[span_id={}] ", span.id().into_u64())?;
-                }
-                write!(writer, "{}::", span_meta.target())?;
-                write_colored!(writer, colored, bold_style, "{}", span_meta.name(),);
-
-                if !self.nested_context_fields {
-                    writer.write_char('\n')?;
+        let mut span_fields: Vec<(String, String)> = Vec::new();
+        for span in current_span
+            .iter()
+            .flat_map(|span| span.scope().from_root())
+        {
+            let extensions = span.extensions();
+            let Some(fields) = extensions.get::<FormattedFields<SpanFields<OUTPUT>>>() else {
+                continue;
+            };
+            for field in fields.fields.split(FIELD_SEPARATOR) {
+                let Some((name, value)) = field.split_once('=') else {
+                    continue;
+                };
+                if visitor.fields.iter().any(|(n, _)| *n == name) {
                     continue;
                 }
-            }
-
-            if self.nested_context_fields || same_span {
-                let ext = span.extensions();
-                if let Some(fields) = &ext.get::<FormattedFields<N>>()
-                    && !fields.is_empty()
-                {
-                    if same_span {
-                        write!(writer, "   ")?;
-                    }
-                    write_colored!(writer, colored, dimmed_style, " with ");
-                    let fields = format!("{fields}");
-                    for field in fields.split_whitespace().collect::<HashSet<_>>() {
-                        write!(writer, "{field} ")?;
-                    }
-                    writer.write_char('\n')?;
+                match span_fields.iter_mut().find(|(n, _)| n == name) {
+                    Some(existing) => value.clone_into(&mut existing.1),
+                    None => span_fields.push((name.to_owned(), value.to_owned())),
                 }
             }
         }
+        for (name, value) in &span_fields {
+            write_colored!(writer, colored, dimmed_style, " {name}={value}");
+        }
 
-        Ok(())
+        writer.write_char('\n')
     }
 }
 
@@ -191,16 +231,9 @@ impl CdaFormatter {
     pub fn new(timer: UtcTime) -> Self {
         CdaFormatter {
             timer,
-            nested_context_fields: true,
             colored: true,
             span_id: true,
         }
-    }
-
-    #[must_use]
-    pub fn with_nested_context_fields(mut self, nexted_context_fields_enabled: bool) -> Self {
-        self.nested_context_fields = nexted_context_fields_enabled;
-        self
     }
 
     #[must_use]
@@ -225,7 +258,7 @@ impl CdaFormatter {
         }
     }
 
-    fn write_time(&self, writer: &mut Writer<'_>) -> std::fmt::Result {
+    fn write_time(&self, writer: &mut Writer<'_>) -> fmt::Result {
         if self.timer.format_time(writer).is_err() {
             writer.write_str("<time unknown>")?;
         }
@@ -233,15 +266,74 @@ impl CdaFormatter {
     }
 }
 
-pub struct FieldVisitor<'a> {
-    fields: &'a mut HashMap<String, String>,
+/// Collects the message and the fields of an event or span as text.
+///
+/// Strings are quoted only if they would otherwise be ambiguous (empty, or containing
+/// whitespace, `=` or `"`), to keep the common case of identifiers readable.
+#[derive(Default)]
+struct FieldCollector {
+    message: Option<String>,
+    fields: Vec<(&'static str, String)>,
 }
 
-impl Visit for FieldVisitor<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let e = self.fields.entry(field.name().to_owned()).or_default();
-        *e = format!("{value:?}");
+impl FieldCollector {
+    fn skip(field: &Field) -> bool {
+        field.name() == DLT_CONTEXT_FIELD || field.name().starts_with("log.")
     }
+}
+
+impl Visit for FieldCollector {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if Self::skip(field) {
+            return;
+        }
+        if field.name() == "message" {
+            self.message = Some(one_line(value));
+            return;
+        }
+        let needs_quotes = value.is_empty()
+            || value
+                .chars()
+                .any(|c| c.is_whitespace() || c == '=' || c == '"');
+        let value = if needs_quotes {
+            format!("{value:?}")
+        } else {
+            value.to_owned()
+        };
+        self.fields.push((field.name(), value));
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if Self::skip(field) {
+            return;
+        }
+        let value = one_line(&format!("{value:?}"));
+        if field.name() == "message" {
+            self.message = Some(value);
+        } else {
+            self.fields.push((field.name(), value));
+        }
+    }
+}
+
+/// Escapes line breaks and replaces other control characters, so that a value cannot
+/// break the single line of an event.
+fn one_line(value: &str) -> String {
+    if !value.chars().any(char::is_control) {
+        return value.to_owned();
+    }
+    value
+        .chars()
+        .fold(String::with_capacity(value.len()), |mut line, c| {
+            match c {
+                '\n' => line.push_str("\\n"),
+                '\r' => line.push_str("\\r"),
+                '\t' => line.push(' '),
+                _ if c.is_control() => line.push(' '),
+                _ => line.push(c),
+            }
+            line
+        })
 }
 
 /// Creates a file log writer that writes to the specified directory and file name.
@@ -270,6 +362,10 @@ pub fn file_log_writer(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use tracing_subscriber::{fmt::MakeWriter, layer::SubscriberExt as _};
+
     use super::*;
 
     fn format_time(timer: &UtcTime) -> String {
@@ -295,5 +391,113 @@ mod tests {
             UtcTime::new("%T%".to_owned()),
             Err(TracingSetupError::ResourceCreationFailed(_))
         ));
+    }
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("Poisoned buffer"))?
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Buffer {
+        type Writer = Buffer;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Buffer {
+        fn lines(&self) -> Vec<String> {
+            let bytes = self.0.lock().expect("Poisoned buffer").clone();
+            String::from_utf8(bytes)
+                .expect("Log output is not UTF-8")
+                .lines()
+                .map(|line| {
+                    // strip the timestamp
+                    line.split_once(' ')
+                        .map(|(_, rest)| rest.to_owned())
+                        .unwrap_or_default()
+                })
+                .collect()
+        }
+    }
+
+    fn capture(f: impl FnOnce()) -> Vec<String> {
+        let buffer = Buffer::default();
+        let layer = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .fmt_fields(TermSpanFields::default())
+            .event_format(
+                CdaFormatter::new(UtcTime::new("%T".to_owned()).expect("Valid format"))
+                    .with_span_id(false),
+            )
+            .with_writer(buffer.clone());
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), f);
+        buffer.lines()
+    }
+
+    #[test]
+    fn event_is_formatted_as_single_line_with_span_fields() {
+        let lines = capture(|| {
+            let outer = tracing::info_span!(
+                "request",
+                method = "GET",
+                status = tracing::field::Empty,
+                dlt_context = "SOVD"
+            );
+            let _outer = outer.enter();
+            let inner = tracing::info_span!("send", ecu = "flxc1000", method = "inner");
+            let _inner = inner.enter();
+            outer.record("status", 200);
+            tracing::warn!(
+                nrc = 0x31,
+                ecu = "other",
+                text = "two words",
+                "Negative response"
+            );
+        });
+        assert_eq!(
+            lines,
+            [concat!(
+                "WARN  cda_tracing::subscriber::tests: Negative response nrc=49 ecu=other ",
+                "text=\"two words\" method=inner status=200"
+            )]
+        );
+    }
+
+    #[test]
+    fn line_breaks_are_escaped() {
+        let error = "first\nsecond";
+        let lines = capture(|| {
+            tracing::info!(err = %error, debug = ?error, text = error, "Failed: {error}");
+        });
+        assert_eq!(
+            lines,
+            [concat!(
+                "INFO  cda_tracing::subscriber::tests: Failed: first\\nsecond ",
+                "err=first\\nsecond debug=\"first\\nsecond\" text=\"first\\nsecond\""
+            )]
+        );
+    }
+
+    #[test]
+    fn event_without_span_has_no_span_fields() {
+        let lines = capture(|| tracing::info!(empty = "", "Started"));
+        assert_eq!(
+            lines,
+            ["INFO  cda_tracing::subscriber::tests: Started empty=\"\""]
+        );
     }
 }

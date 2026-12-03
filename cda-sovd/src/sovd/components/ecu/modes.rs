@@ -290,13 +290,12 @@ pub(crate) mod session {
     use crate::{openapi, sovd::error::ErrorWrapper};
 
     #[tracing::instrument(
-        skip(locks, uds, security_plugin),
+        skip_all,
         fields(
             ecu_name = %ecu_name,
-            session_value = %request_body.value,
-            mode_expiration = ?request_body.mode_expiration
+            session = %request_body.value,
         )
-        )]
+    )]
     pub(crate) async fn put<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
@@ -865,11 +864,10 @@ pub(crate) mod authentication {
     }
 
     #[tracing::instrument(
-        skip(locks, uds, security_plugin, request_body),
+        skip_all,
         fields(
             ecu_name = %ecu_name,
             value = %request_body.value,
-            mode_expiration = ?request_body.mode_expiration
         )
     )]
     pub(crate) async fn put<T: UdsEcu + Clone>(

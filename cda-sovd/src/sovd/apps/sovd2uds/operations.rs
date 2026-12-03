@@ -142,7 +142,7 @@ pub(crate) mod doip_connect_ecu {
     // when this is called, so there is no ECU lock to hold. But changing the set of
     // connected ECUs must not happen while another client works on the vehicle.
     #[tracing::instrument(
-        skip(security_plugin, state, query),
+        skip_all,
         fields(ecu = %request_body.parameters.ecu, ip = %request_body.parameters.ip)
     )]
     pub(crate) async fn post<T: UdsEcu + Clone>(

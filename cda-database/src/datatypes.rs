@@ -867,9 +867,8 @@ impl DiagnosticDatabase {
     /// Returns [`DiagServiceError::ParameterConversionError`] if a complex parameter value cannot
     /// be deserialized into the target type `T`.
     #[tracing::instrument(
-        skip(self),
+        skip_all,
         fields(
-            protocol = ?protocol,
             param_name = %com_param.name,
             dlt_context = dlt_ctx!("DB"),
         )

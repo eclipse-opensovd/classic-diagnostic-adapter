@@ -78,9 +78,9 @@ fn validated_expiration_duration(lock_expiration: u64) -> Result<SystemTime, Api
 }
 
 #[tracing::instrument(
-    skip(locks, claims),
+    skip_all,
     fields(
-        lock_id,
+        lock_id = %lock_id,
         ?scope,
         dlt_context = dlt_ctx!("SOVD")
     )
@@ -344,10 +344,9 @@ async fn finish_acquisition_transaction(
 }
 
 #[tracing::instrument(
-    skip(uds, context, security_plugin),
+    skip_all,
     fields(
         scope = ?request.scope,
-        expires_at = ?request.expires_at,
         dlt_context = dlt_ctx!("SOVD")
     )
 )]
@@ -503,9 +502,9 @@ async fn renew_existing_lock(
 }
 
 #[tracing::instrument(
-    skip(context, claims, expiration),
+    skip_all,
     fields(
-        lock_id,
+        lock_id = %lock_id,
         scope = ?context.scope,
         lock_expiration = %expiration.lock_expiration,
         dlt_context = dlt_ctx!("SOVD")
@@ -629,7 +628,7 @@ async fn renew_lock(
 }
 
 #[tracing::instrument(
-    skip(all_locks, claims),
+    skip_all,
     fields(?scope, dlt_context = dlt_ctx!("SOVD"))
 )]
 pub(crate) async fn get_handler(
@@ -665,7 +664,7 @@ pub(crate) async fn get_handler(
 }
 
 #[tracing::instrument(
-    skip(all_locks, claims),
+    skip_all,
     fields(
         lock_id = %lock_id,
         ?scope,

@@ -99,7 +99,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
     /// elements of the response cannot be correctly mapped from the raw data.
     #[tracing::instrument(
         target = "convert_from_uds",
-        skip(self, diag_service, payload),
+        skip_all,
         fields(
             ecu_name = self.ecu_name,
             service = diag_service.name,
@@ -292,7 +292,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
 
     #[tracing::instrument(
         target = "convert_request_from_uds",
-        skip(self, diag_service, payload),
+        skip_all,
         fields(
             ecu_name = self.ecu_name,
             service = diag_service.name,

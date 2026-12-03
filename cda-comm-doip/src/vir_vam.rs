@@ -325,7 +325,7 @@ where
     }
 
     #[tracing::instrument(
-        skip(state, session, gateway_ecu_name_map, variant_detection),
+        skip_all,
         fields(
             dlt_context = dlt_ctx!("DOIP")
         )

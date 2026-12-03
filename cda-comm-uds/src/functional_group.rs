@@ -277,8 +277,12 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
         ecu_names
     }
 
-    #[tracing::instrument(skip(self, security_plugin, payload),
-        fields(dlt_context = dlt_ctx!("UDS"))
+    #[tracing::instrument(skip_all,
+        fields(
+            functional_group = %functional_group,
+            service_name = %service.name,
+            dlt_context = dlt_ctx!("UDS")
+        )
     )]
     async fn send_functional_group(
         &self,

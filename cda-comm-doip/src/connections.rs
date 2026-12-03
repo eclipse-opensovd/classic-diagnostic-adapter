@@ -121,11 +121,8 @@ impl From<EcuError> for DiagServiceError {
 /// Connects the gateway and registers its connection and route. Returns the
 /// names of the ECUs behind it; reporting them connected is up to the caller.
 #[tracing::instrument(
-    skip(transport, state, connectivity_handler, variant_detection, control),
+    skip_all,
     fields(
-        tester_ip = transport.tester_ip.clone(),
-        port = transport.port,
-        tls_port = transport.tls_port,
         gateway_ecu = %discovered_gateway.ecu_name,
         gateway_ip = %discovered_gateway.ip,
         logical_address = %format!("{:#06x}", discovered_gateway.logical_address),
@@ -273,7 +270,7 @@ where
     Ok(ecu_names_for_gateway)
 }
 
-#[tracing::instrument(skip(sender, receiver),
+#[tracing::instrument(skip_all,
     fields(
         ecu_count = ecus.len(),
         dlt_context = dlt_ctx!("DOIP")
