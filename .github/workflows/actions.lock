@@ -55,9 +55,14 @@ workflows:
         - 'eclipse-opensovd/dlt-tracing-lib@main'
     '.github/workflows/pr-comment.yml': []
     '.github/workflows/pr-label-merge-conflict.yml':
+        - 'actions/download-artifact@v7.0.0'
         - 'actions/github-script@v7.1.0'
     '.github/workflows/pr-label-review-state.yml':
+        - 'actions/download-artifact@v7.0.0'
         - 'actions/github-script@v7.1.0'
+    '.github/workflows/pr-label-trigger.yml':
+        - 'actions/github-script@v7.1.0'
+        - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/pre-commit.yaml':
         - 'actions-rust-lang/setup-rust-toolchain@v1.17.0'
         - 'actions/cache@v5.1.0'

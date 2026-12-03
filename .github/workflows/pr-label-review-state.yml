@@ -11,47 +11,128 @@
 
 name: PR Review Labels
 
+# Triggered via workflow_run so that it runs in the context of the base
+# repository with write permissions, also for PRs from forks. The PR event is
+# recorded by pr-label-trigger.yml; its artifact is untrusted input and is
+# validated against the workflow_run payload before use.
+
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, review_requested, ready_for_review, converted_to_draft, labeled]
-  pull_request_review:
-    types: [submitted, dismissed]
-  pull_request_review_comment:
-    types: [created, deleted]
   workflow_run:
-    workflows: ["Rust CI"]
+    workflows: ["PR Label Trigger", "Rust CI"]
     types: [completed]
 
 permissions:
+  actions: read
   pull-requests: write
 
 jobs:
   update-review-labels:
+    if: >-
+      contains(fromJSON('["pull_request", "pull_request_review", "pull_request_review_comment"]'), github.event.workflow_run.event) && ((github.event.workflow_run.name == 'Rust CI' && github.event.workflow_run.conclusion == 'failure')
+        || (github.event.workflow_run.name == 'PR Label Trigger' && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     name: "Update review state labels"
     steps:
+      - name: Download PR event
+        if: github.event.workflow_run.name == 'PR Label Trigger'
+        uses: actions/download-artifact@v7.0.0
+        with:
+          name: pr-label-event
+          path: ${{ runner.temp }}/pr-label-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
       - name: Update review state labels
         uses: actions/github-script@v7.1.0
+        env:
+          EVENT_FILE: ${{ runner.temp }}/pr-label-event/event.json
         with:
           script: |
-            const prNumber = context.payload.pull_request?.number
-              || context.payload.review?.pull_request?.number
-              || context.payload.workflow_run?.pull_requests?.[0]?.number;
-
-            if (!prNumber) {
-              core.info('No PR number found, skipping.');
-              return;
-            }
+            const fs = require('fs');
+            const run = context.payload.workflow_run;
+            const { owner, repo } = context.repo;
 
             const NEEDS_REVIEW = 'needs review';
             const CHANGES_REQUESTED = 'changes requested';
             const READY_TO_MERGE = 'ready to merge';
 
+            const KNOWN_ACTIONS = {
+              pull_request: ['opened', 'reopened', 'synchronize', 'review_requested',
+                'ready_for_review', 'converted_to_draft', 'labeled'],
+              pull_request_review: ['submitted', 'dismissed'],
+              pull_request_review_comment: ['created', 'deleted'],
+            };
+
+            // The PR must come from the same head repository and branch as the triggering run,
+            // so a modified trigger workflow in a fork can only affect its own PR.
+            function isPrOfRun(pr) {
+              return pr.state === 'open'
+                && pr.head.repo?.full_name === run.head_repository?.full_name
+                && pr.head.ref === run.head_branch;
+            }
+
+            let prNumber;
+            let eventName;
+            let action;
+            let eventLabel = null;
+            let reviewState = null;
+            let prLabels = [];
+
+            if (run.name === 'Rust CI') {
+              if (run.event !== 'pull_request' || run.conclusion !== 'failure') {
+                core.info(`Rust CI concluded with "${run.conclusion}", nothing to do.`);
+                return;
+              }
+              // workflow_run.pull_requests is empty for PRs from forks, so look the PR up by head.
+              const pulls = await github.paginate(github.rest.pulls.list, {
+                owner, repo, state: 'open', per_page: 100,
+                head: `${run.head_repository?.owner?.login}:${run.head_branch}`,
+              });
+              const pr = pulls.find(p => isPrOfRun(p) && p.head.sha === run.head_sha);
+              if (!pr) {
+                core.info('No open PR found for the failed Rust CI run, skipping.');
+                return;
+              }
+              prNumber = pr.number;
+            } else {
+              let event;
+              try {
+                event = JSON.parse(fs.readFileSync(process.env.EVENT_FILE, 'utf8'));
+              } catch (e) {
+                core.setFailed(`Failed to read PR event artifact: ${e.message}`);
+                return;
+              }
+
+              if (!Number.isInteger(event.pr_number) || event.pr_number <= 0
+                  || event.event !== run.event
+                  || !KNOWN_ACTIONS[run.event]?.includes(event.action)) {
+                core.setFailed(`Invalid PR event artifact: ${JSON.stringify(event)}`);
+                return;
+              }
+
+              const { data: pr } = await github.rest.pulls.get({
+                owner, repo, pull_number: event.pr_number,
+              });
+              if (!isPrOfRun(pr)) {
+                core.warning(`PR #${event.pr_number} is closed or does not belong to the triggering run, skipping.`);
+                return;
+              }
+
+              prNumber = pr.number;
+              eventName = event.event;
+              action = event.action;
+              eventLabel = typeof event.label === 'string' ? event.label : null;
+              reviewState = typeof event.review_state === 'string' ? event.review_state : null;
+              prLabels = pr.labels.map(l => l.name.toLowerCase());
+            }
+
+            core.info(`Processing PR #${prNumber} (${eventName ?? run.name}${action ? `/${action}` : ''})`);
+
             async function addLabel(label) {
               try {
                 await github.rest.issues.addLabels({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
+                  owner,
+                  repo,
                   issue_number: prNumber,
                   labels: [label],
                 });
@@ -64,8 +145,8 @@ jobs:
             async function removeLabel(label) {
               try {
                 await github.rest.issues.removeLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
+                  owner,
+                  repo,
                   issue_number: prNumber,
                   name: label,
                 });
@@ -77,19 +158,15 @@ jobs:
               }
             }
 
-            if (context.eventName === 'workflow_run') {
-              if (context.payload.workflow_run.conclusion === 'failure') {
-                core.info('Rust CI failed; removing the needs review label.');
-                await removeLabel(NEEDS_REVIEW);
-              } else {
-                core.info('Rust CI did not fail.');
-              }
+            if (run.name === 'Rust CI') {
+              core.info('Rust CI failed; removing the needs review label.');
+              await removeLabel(NEEDS_REVIEW);
               return;
             }
 
             const { data: reviews } = await github.rest.pulls.listReviews({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              owner,
+              repo,
               pull_number: prNumber,
             });
 
@@ -122,8 +199,8 @@ jobs:
                 }
               }
             `, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              owner,
+              repo,
               pr: prNumber,
             });
 
@@ -152,18 +229,17 @@ jobs:
               return;
             }
 
-            const eventName = context.eventName;
-            const action = context.payload.action;
-
-            if (eventName === 'pull_request_target' && action === 'labeled'
-                && context.payload.label?.name?.toLowerCase() === NEEDS_REVIEW) {
+            // The artifact is untrusted, so event-driven shortcuts are cross-checked with the API.
+            if (eventName === 'pull_request' && action === 'labeled'
+                && eventLabel?.toLowerCase() === NEEDS_REVIEW
+                && prLabels.includes(NEEDS_REVIEW)) {
               core.info('PR marked as needing review; removing the changes requested label.');
               await removeLabel(CHANGES_REQUESTED);
               return;
             }
 
             if (eventName === 'pull_request_review' && action === 'submitted'
-                && context.payload.review.state === 'changes_requested') {
+                && reviewState === 'changes_requested' && hasChangesRequested) {
               await addLabel(CHANGES_REQUESTED);
               await removeLabel(NEEDS_REVIEW);
               await removeLabel(READY_TO_MERGE);
@@ -179,7 +255,7 @@ jobs:
               await addLabel(READY_TO_MERGE);
               await removeLabel(NEEDS_REVIEW);
 
-            } else if (eventName === 'pull_request_target' && action === 'synchronize') {
+            } else if (eventName === 'pull_request' && action === 'synchronize') {
               await addLabel(NEEDS_REVIEW);
               await removeLabel(READY_TO_MERGE);
 

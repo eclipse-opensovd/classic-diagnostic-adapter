@@ -11,39 +11,65 @@
 
 name: PR Merge Conflict Label
 
+# PR events are received via workflow_run from pr-label-trigger.yml so that this
+# workflow has write permissions also for PRs from forks. The PR event artifact
+# is untrusted input and is validated against the workflow_run payload.
+
 on:
   push:
     branches: [main, 'release/**']
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
-    branches: [main, 'release/**']
+  workflow_run:
+    workflows: ["PR Label Trigger"]
+    types: [completed]
   schedule:
     - cron: "30 3 * * *" # Daily at 03:30 UTC
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pull-requests: write
 
 concurrency:
-  group: merge-conflict-${{ github.event.pull_request.number || github.ref }}
+  # PR events are not grouped: unrelated events (e.g. review comments) of the same PR
+  # would otherwise cancel a running check.
+  group: >-
+    merge-conflict-${{ github.event_name == 'workflow_run'
+      && format('run-{0}', github.event.workflow_run.id)
+      || github.ref }}
   cancel-in-progress: true
 
 jobs:
   update-merge-conflict-label:
+    if: >-
+      github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     name: "Update merge conflict label"
     steps:
+      - name: Download PR event
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v7.0.0
+        with:
+          name: pr-label-event
+          path: ${{ runner.temp }}/pr-label-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
       - name: Update merge conflict label
         uses: actions/github-script@v7.1.0
+        env:
+          EVENT_FILE: ${{ runner.temp }}/pr-label-event/event.json
         with:
           script: |
+            const fs = require('fs');
             const MERGE_CONFLICT = 'merge conflict';
             const MAX_ATTEMPTS = 6;
             const RETRY_DELAY_MS = 5000;
+            const PR_ACTIONS = ['opened', 'reopened', 'synchronize', 'ready_for_review'];
             const { owner, repo } = context.repo;
 
             const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+            const isTargetBranch = ref => ref === 'main' || ref.startsWith('release/');
 
             async function addLabel(prNumber, label) {
               try {
@@ -95,8 +121,42 @@ jobs:
             }
 
             let prNumbers = [];
-            if (context.eventName === 'pull_request_target') {
-              prNumbers = [context.payload.pull_request.number];
+            if (context.eventName === 'workflow_run') {
+              const run = context.payload.workflow_run;
+              let event;
+              try {
+                event = JSON.parse(fs.readFileSync(process.env.EVENT_FILE, 'utf8'));
+              } catch (e) {
+                core.setFailed(`Failed to read PR event artifact: ${e.message}`);
+                return;
+              }
+
+              if (!Number.isInteger(event.pr_number) || event.pr_number <= 0
+                  || event.event !== run.event) {
+                core.setFailed(`Invalid PR event artifact: ${JSON.stringify(event)}`);
+                return;
+              }
+              if (!PR_ACTIONS.includes(event.action)) {
+                core.info(`PR action "${event.action}" does not affect merge conflicts, skipping.`);
+                return;
+              }
+
+              // The PR must come from the same head repository and branch as the triggering run,
+              // so a modified trigger workflow in a fork can only affect its own PR.
+              const { data: pr } = await github.rest.pulls.get({
+                owner, repo, pull_number: event.pr_number,
+              });
+              if (pr.state !== 'open'
+                  || pr.head.repo?.full_name !== run.head_repository?.full_name
+                  || pr.head.ref !== run.head_branch) {
+                core.warning(`#${pr.number}: closed or does not belong to the triggering run, skipping.`);
+                return;
+              }
+              if (!isTargetBranch(pr.base.ref)) {
+                core.info(`#${pr.number}: base branch "${pr.base.ref}" is not checked, skipping.`);
+                return;
+              }
+              prNumbers = [pr.number];
             } else if (context.eventName === 'push') {
               const base = context.ref.replace(/^refs\/heads\//, '');
               prNumbers = (await listOpenPrs(base)).map(pr => pr.number);
@@ -105,7 +165,7 @@ jobs:
                 owner, repo, state: 'open', per_page: 100,
               });
               prNumbers = all
-                .filter(pr => pr.base.ref === 'main' || pr.base.ref.startsWith('release/'))
+                .filter(pr => isTargetBranch(pr.base.ref))
                 .map(pr => pr.number);
             }
 
