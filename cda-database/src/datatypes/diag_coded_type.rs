@@ -217,7 +217,19 @@ impl DiagCodedType {
     ) -> Result<(Vec<u8>, usize), DiagServiceError> {
         self.validate_bit_pos(bit_pos)?;
         if bit_len == 0 {
+            if matches!(
+                self.base_datatype,
+                DataType::Int32 | DataType::UInt32 | DataType::Float32 | DataType::Float64
+            ) {
+                self.base_datatype.validate_bit_len(0)?;
+            }
             return Ok((Vec::new(), byte_pos));
+        }
+        if matches!(self.base_datatype, DataType::Int32 | DataType::UInt32) && bit_len > 32 {
+            return Err(DiagServiceError::BadPayload(format!(
+                "Length must be at most 32 bit for {:?}, got {bit_len} bit",
+                self.base_datatype
+            )));
         }
         let checked_bit_len = BitLength::try_from(bit_len).map_err(|_| {
             DiagServiceError::BadPayload(format!("Length of {bit_len} bit is out of range"))
@@ -350,7 +362,7 @@ impl DiagCodedType {
             return Ok((Vec::new(), 0));
         }
 
-        let end_pos = start_pos.saturating_add(bit_len.div_ceil(8));
+        let end_pos = start_pos.saturating_add(bit_pos.saturating_add(bit_len).div_ceil(8));
         if uds_payload.len() < end_pos {
             return Err(DiagServiceError::NotEnoughData {
                 expected: end_pos,
@@ -1423,6 +1435,33 @@ mod tests {
             high_low.decode_with_runtime_bit_length(&[0x10; 10], 1, 0, 72),
             Err(DiagServiceError::BadPayload(_))
         ));
+        for data_type in [
+            DataType::Int32,
+            DataType::UInt32,
+            DataType::Float32,
+            DataType::Float64,
+        ] {
+            let coded = DiagCodedType::new_high_low_byte_order(
+                data_type,
+                DiagCodedTypeVariant::ParamLengthInfo("LK".to_owned()),
+            )
+            .unwrap();
+            assert!(matches!(
+                coded.decode_with_runtime_bit_length(&[0; 8], 0, 0, 0),
+                Err(DiagServiceError::BadPayload(_))
+            ));
+        }
+        for data_type in [DataType::Int32, DataType::UInt32] {
+            let coded = DiagCodedType::new_high_low_byte_order(
+                data_type,
+                DiagCodedTypeVariant::ParamLengthInfo("LK".to_owned()),
+            )
+            .unwrap();
+            assert!(matches!(
+                coded.decode_with_runtime_bit_length(&[0; 8], 0, 0, 33),
+                Err(DiagServiceError::BadPayload(_))
+            ));
+        }
     }
 
     #[test]
