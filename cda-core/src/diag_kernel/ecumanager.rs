@@ -501,11 +501,35 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 is_comparam_default: false,
             },
             Err(e) => {
-                tracing::info!(
-                    param_name = %config.name,
-                    address = %format_args!("{:#06x}", config.value),
-                    error = %e,
-                    "Logical address not found in database, using the configured value");
+                #[allow(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "Cannot remove closure: underlying flatbuf type is not exported from \
+                              the database crate"
+                )]
+                let ecu = database
+                    .ecu_data()
+                    .ok()
+                    .and_then(|data| data.ecu_name())
+                    .unwrap_or_default();
+                let address = format!("{:#06x}", config.value);
+                // Without a gateway or ECU address the ECU is likely not reachable over
+                // DoIP, while a missing functional address only affects functional requests.
+                if matches!(addr_type, datatypes::LogicalAddressType::Functional(_)) {
+                    tracing::debug!(
+                        ecu,
+                        param_name = %config.name,
+                        %address,
+                        "Functional address not in database, using the configured value"
+                    );
+                } else {
+                    tracing::warn!(
+                        ecu,
+                        param_name = %config.name,
+                        %address,
+                        error = %e,
+                        "Logical address not in database, using the configured value"
+                    );
+                }
                 DoipLogicalAddress {
                     address: config.value,
                     is_comparam_default: true,

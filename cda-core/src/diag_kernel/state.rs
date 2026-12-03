@@ -222,14 +222,15 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let current_session = service_state.get(&service_ids::SESSION_CONTROL);
         let current_security = service_state.get(&service_ids::SECURITY_ACCESS);
 
-        if current_session.is_none() {
-            tracing::warn!(
+        // ECUs without a state chart have no state of it, see `set_default_states`.
+        if current_session.is_none() && state_chart_session.is_some() {
+            tracing::debug!(
                 diag_comm_name = ?diag_comm.short_name(),
                 "ecu_service_states has no SESSION_CONTROL entry - states not initialized"
             );
         }
-        if current_security.is_none() {
-            tracing::warn!(
+        if current_security.is_none() && state_chart_security.is_some() {
+            tracing::debug!(
                 diag_comm_name = ?diag_comm.short_name(),
                 "ecu_service_states has no SECURITY_ACCESS entry - states not initialized"
             );

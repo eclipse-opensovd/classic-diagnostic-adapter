@@ -879,7 +879,7 @@ impl DiagnosticDatabase {
         com_param: &ComParamConfig<T>,
     ) -> Result<T, DiagServiceError> {
         if com_param.precedence == ComParamPrecedence::Config {
-            tracing::info!(
+            tracing::debug!(
                 param_name = %com_param.name,
                 "Using config value (precedence = Config), DB lookup skipped"
             );

@@ -92,7 +92,7 @@ pub(crate) async fn delete_handler(
     claims: &impl Claims,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Attempting to delete lock");
+    tracing::debug!("Attempting to delete lock");
     let reservation = locks.core.reserve_transition().await;
 
     match Locks::delete_defunct(lock_id, &scope, claims, &reservation).await {
@@ -358,7 +358,7 @@ pub(crate) async fn post_handler<T: UdsEcu + Clone>(
     include_schema: bool,
     security_plugin: Box<dyn SecurityPlugin>,
 ) -> Response {
-    tracing::info!("Attempting to create lock");
+    tracing::debug!("Attempting to create lock");
     let existing = context.all_locks.active_for_scope(&request.scope).await;
     let existing_is_preempted = existing.as_ref().is_some_and(|lock| {
         context
@@ -517,7 +517,7 @@ pub(crate) async fn put_handler(
     expiration: sovd_interfaces::locking::UpdateRequest,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Attempting to update lock");
+    tracing::debug!("Attempting to update lock");
     let policy = Arc::clone(&context.all_locks.priority_policy);
     let reservation = context.all_locks.core.reserve_transition().await;
 
@@ -637,7 +637,7 @@ pub(crate) async fn get_handler(
     claims: &impl Claims,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Getting locks");
+    tracing::debug!("Getting locks");
     let key = ScopeKey::from(&scope);
     let now = SystemTime::now();
     all_locks
@@ -678,7 +678,7 @@ pub(crate) async fn get_id_handler(
     claims: &impl Claims,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Getting active lock by ID");
+    tracing::debug!("Getting active lock by ID");
     let key = ScopeKey::from(&scope);
     let now = SystemTime::now();
     all_locks

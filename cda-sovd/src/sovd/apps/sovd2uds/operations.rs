@@ -1262,8 +1262,10 @@ pub(crate) mod networkreset {
             .api_route(
                 PATH,
                 get_with(details, |op| {
-                    op.description("Retrieve network reset details and supported capabilities")
-                        .response::<200, Json<OperationResponse>>()
+                    crate::openapi::response_with_description::<200, Json<OperationResponse>>(
+                        op.description("Retrieve network reset details and supported capabilities"),
+                        "Network reset details and supported capabilities.",
+                    )
                 }),
             )
             .api_route(DOCS_ROUTE, get_with(docs_endpoint, docs_endpoint_transform))
@@ -2471,11 +2473,11 @@ fn operation_docs_transform<'a>(
     op: aide::transform::TransformOperation<'a>,
     id: &str,
 ) -> aide::transform::TransformOperation<'a> {
-    op.description(&format!(
-        "Online capability description of the {id} operation (ISO 17978-3 Section 7.5). Returns a \
-         self-contained OpenAPI specification."
-    ))
-    .response_with::<200, axum::Json<aide::openapi::OpenApi>, _>(|res| {
-        res.description("Self-contained OpenAPI 3.1 specification for this operation.")
-    })
+    crate::openapi::response_with_description::<200, axum::Json<aide::openapi::OpenApi>>(
+        op.description(&format!(
+            "Online capability description of the {id} operation (ISO 17978-3 Section 7.5). \
+             Returns a self-contained OpenAPI specification."
+        )),
+        "Self-contained OpenAPI 3.1 specification for this operation.",
+    )
 }
