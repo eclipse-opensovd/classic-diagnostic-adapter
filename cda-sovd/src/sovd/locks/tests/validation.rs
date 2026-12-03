@@ -427,6 +427,62 @@ async fn functional_group_access_includes_ecu_coverage() {
 }
 
 #[tokio::test]
+async fn functional_group_write_requires_functional_group_lock() {
+    let mut uds = MockUdsEcu::new();
+    uds.expect_ecus_for_functional_group()
+        .times(3)
+        .with(eq("group-a"), eq(false))
+        .returning(|_, _| vec!["ecu-a".to_owned()]);
+    let claims = TestClaims {
+        subject: "caller".to_owned(),
+        attributes: serde_json::Map::new(),
+    };
+
+    let locks = Locks::new();
+    locks
+        .test_insert_active(test_lock("ecu-lock").owner("caller").ecu("ecu-a").build())
+        .await;
+    assert_eq!(
+        validate_fg_write(&claims, "group-a", &uds, &locks, false)
+            .await
+            .expect_err("ECU lock must not authorize functional-group writes")
+            .into_response()
+            .status(),
+        StatusCode::CONFLICT,
+        "ECU lock must not authorize functional-group writes"
+    );
+
+    let locks = Locks::new();
+    locks
+        .test_insert_active(test_lock("vehicle-lock").owner("caller").vehicle().build())
+        .await;
+    assert_eq!(
+        validate_fg_write(&claims, "group-a", &uds, &locks, false)
+            .await
+            .expect_err("Vehicle lock must not authorize functional-group writes")
+            .into_response()
+            .status(),
+        StatusCode::CONFLICT,
+        "Vehicle lock must not authorize functional-group writes"
+    );
+
+    let locks = Locks::new();
+    locks
+        .test_insert_active(
+            test_lock("fg-lock")
+                .owner("caller")
+                .functional_group("group-a", ["ecu-a".to_owned()])
+                .build(),
+        )
+        .await;
+    assert!(
+        validate_fg_write(&claims, "group-a", &uds, &locks, false)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
 async fn fg_validation_rejects_defunct_overlapping_ecu_coverage() {
     let locks = Locks::new();
     insert_test_ecu_lock(&locks, "ecu-a").await;

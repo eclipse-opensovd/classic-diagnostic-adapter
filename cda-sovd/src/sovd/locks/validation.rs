@@ -216,19 +216,30 @@ async fn validate_fg_access<T: UdsEcu>(
                 state,
                 include_schema,
             )?;
-            validate_active_locks(
-                claims.sub(),
-                state.active().filter(|lock| {
+            let active_locks = state
+                .active()
+                .filter(|lock| {
                     state.is_effective(lock, now)
                         && (lock.scope == ScopeKey::Vehicle
                             || lock.scope == target_scope
                             || lock.coverage.overlaps(&target_coverage))
-                }),
-                write,
-            )
-            .map_err(|error| ErrorWrapper {
-                error,
-                include_schema,
+                })
+                .collect::<Vec<_>>();
+            if write
+                && !active_locks.iter().any(|lock| {
+                    lock.principal.subject == claims.sub() && lock.scope == target_scope
+                })
+            {
+                return Err(ErrorWrapper {
+                    error: ApiError::LockRequired("Required lock is missing".to_owned()),
+                    include_schema,
+                });
+            }
+            validate_active_locks(claims.sub(), active_locks.into_iter(), write).map_err(|error| {
+                ErrorWrapper {
+                    error,
+                    include_schema,
+                }
             })
         })
         .await
