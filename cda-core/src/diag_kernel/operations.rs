@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use std::fmt::Display;
+use std::{fmt::Display, sync::Arc};
 
 use cda_database::datatypes::{
     self, BitLength, CompuMethod, CompuScale, DataType, DiagCodedTypeVariant, MinMaxLengthType,
@@ -700,7 +700,7 @@ pub(in crate::diag_kernel) fn extract_diag_data_container(
     param_bit_pos: usize,
     payload: &mut Payload,
     diag_type: &datatypes::DiagCodedType,
-    compu_method: Option<datatypes::CompuMethod>,
+    compu_method: Option<Arc<datatypes::CompuMethod>>,
     physical_type: Option<datatypes::DataType>,
 ) -> Result<DiagDataTypeContainer, DiagServiceError> {
     let uds_payload = payload.data()?;

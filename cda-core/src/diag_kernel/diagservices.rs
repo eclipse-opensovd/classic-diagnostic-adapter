@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use std::sync::Arc;
+
 use cda_database::datatypes::{self, DataType};
 use cda_interfaces::{
     BinaryEncoding, DiagComm, DiagServiceError, HashMap, HashMapExtensions,
@@ -64,7 +66,7 @@ pub struct DiagDataTypeContainerRaw {
     pub data_type: DataType,
     /// COMPU-METHOD used to convert the coded (internal) value into its
     /// physical value, if the DOP defines one.
-    pub compu_method: Option<datatypes::CompuMethod>,
+    pub compu_method: Option<Arc<datatypes::CompuMethod>>,
     /// Base type of the DOP's PHYSICAL-TYPE, if known. A computed physical
     /// value (e.g. LINEAR) is represented in this type, not in `data_type`.
     /// `None` if the parameter has no DOP PHYSICAL-TYPE (e.g. RESERVED or a
@@ -123,7 +125,7 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
                     let raw = u8::from_be(*nrc.data.first()?);
                     let message = match operations::uds_data_to_serializable(
                         nrc.data_type,
-                        nrc.compu_method.as_ref(),
+                        nrc.compu_method.as_deref(),
                         true,
                         &nrc.data,
                     )
@@ -301,7 +303,7 @@ impl DiagServiceResponseStruct {
                     DiagDataTypeContainer::RawContainer(raw) => operations::uds_data_to_physical(
                         raw.data_type,
                         raw.physical_type,
-                        raw.compu_method.as_ref(),
+                        raw.compu_method.as_deref(),
                         false,
                         &raw.data,
                     )?,
@@ -380,7 +382,7 @@ impl DiagServiceResponseStruct {
             DiagDataTypeContainer::RawContainer(raw) => Ok(operations::uds_data_to_physical(
                 raw.data_type,
                 raw.physical_type,
-                raw.compu_method.as_ref(),
+                raw.compu_method.as_deref(),
                 false,
                 &raw.data,
             )?),

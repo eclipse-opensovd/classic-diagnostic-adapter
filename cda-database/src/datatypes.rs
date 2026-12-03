@@ -17,10 +17,10 @@
               see is used"
 )]
 
-use std::fmt::Debug;
+use std::{fmt::Debug, sync::Arc};
 
 use cda_interfaces::{
-    DiagServiceError, HashSet,
+    DiagServiceError, HashMap, HashSet,
     datatypes::{
         ComParamConfig, ComParamPrecedence, ComParamValue, DeserializableCompParam, FlatbBufConfig,
     },
@@ -541,6 +541,9 @@ pub struct DiagnosticDatabase {
     ecu_data: Option<EcuData>,
     flatbuf_config: FlatbBufConfig,
     config: DatabaseConfig,
+    /// Owned conversions of the COMPU-METHODs of `ecu_data`, keyed by their
+    /// location in the flatbuffer. Cleared whenever `ecu_data` changes.
+    compu_methods: parking_lot::RwLock<HashMap<usize, Arc<CompuMethod>>>,
 }
 
 impl DiagnosticDatabase {
@@ -596,6 +599,7 @@ impl DiagnosticDatabase {
             ecu_data: Some(ecu_data),
             flatbuf_config,
             config,
+            compu_methods: parking_lot::RwLock::default(),
         };
 
         if db.config.ignore_protocol {
@@ -617,6 +621,32 @@ impl DiagnosticDatabase {
 
     pub fn unload(&mut self) {
         self.ecu_data = None;
+        self.compu_methods.get_mut().clear();
+    }
+
+    /// Owned representation of a COMPU-METHOD of this database, converted once
+    /// and shared afterwards. COMPU-METHODs from another buffer are converted
+    /// on every call.
+    #[must_use]
+    pub fn compu_method(&self, compu_method: dataformat::CompuMethod<'_>) -> Arc<CompuMethod> {
+        let table = &compu_method._tab;
+        let own_buffer = self
+            .ecu_data
+            .as_ref()
+            .is_some_and(|data| data.borrow_blob().as_ptr() == table.buf().as_ptr());
+        if !own_buffer {
+            return Arc::new(compu_method.into());
+        }
+        let loc = table.loc();
+        if let Some(cached) = self.compu_methods.read().get(&loc) {
+            return Arc::clone(cached);
+        }
+        Arc::clone(
+            self.compu_methods
+                .write()
+                .entry(loc)
+                .or_insert_with(|| Arc::new(compu_method.into())),
+        )
     }
 
     /// Load the ECU data from the ECU database path.

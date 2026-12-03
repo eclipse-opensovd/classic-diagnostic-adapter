@@ -545,7 +545,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 tracing::error!("System ParamType not implemented.");
             }
             datatypes::ParamType::TableKey => {
-                Self::map_table_key_from_uds(param_name, uds_payload, data, param_ctx)?;
+                self.map_table_key_from_uds(param_name, uds_payload, data, param_ctx)?;
             }
             datatypes::ParamType::TableStruct => {
                 self.map_table_struct_from_uds(
@@ -751,6 +751,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
     /// Reads the key byte(s), resolves through the key DOP's compu method
     /// to the physical representation (row key string), and stores it in `data`.
     fn map_table_key_from_uds(
+        &self,
         param_name: &str,
         uds_payload: &mut Payload,
         data: &mut MappedDiagServiceResponsePayload,
@@ -773,8 +774,9 @@ impl<S: SecurityPlugin> EcuManager<S> {
         match key_dop.variant()? {
             datatypes::DataOperationVariant::Normal(normal_dop) => {
                 let diag_type = normal_dop.diag_coded_type()?;
-                let compu_method: Option<datatypes::CompuMethod> =
-                    normal_dop.compu_method().map(Into::into);
+                let compu_method = normal_dop
+                    .compu_method()
+                    .map(|cm| self.diag_database.compu_method(cm));
                 let physical_type = physical_base_type(&normal_dop);
 
                 data.insert(
@@ -844,7 +846,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             DiagDataTypeContainer::RawContainer(raw) => {
                 let value = operations::uds_data_to_serializable(
                     raw.data_type,
-                    raw.compu_method.as_ref(),
+                    raw.compu_method.as_deref(),
                     false,
                     &raw.data,
                 )?;
@@ -1010,7 +1012,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             datatypes::DataOperationVariant::Normal(normal_dop) => {
                 let diag_coded_type = normal_dop.diag_coded_type()?;
                 if let Some(length_key_name) = diag_coded_type.length_key_name() {
-                    Self::map_param_length_info_dop_from_uds(
+                    self.map_param_length_info_dop_from_uds(
                         uds_payload,
                         data,
                         short_name,
@@ -1019,7 +1021,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                         param_ctx,
                     )?;
                 } else {
-                    Self::map_normal_dop_from_uds(
+                    self.map_normal_dop_from_uds(
                         uds_payload,
                         data,
                         short_name,
@@ -1117,6 +1119,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
     }
 
     fn map_param_length_info_dop_from_uds(
+        &self,
         uds_payload: &mut Payload,
         data: &mut MappedDiagServiceResponsePayload,
         short_name: String,
@@ -1128,7 +1131,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             Some(DiagDataTypeContainer::RawContainer(raw)) => {
                 let phys_val = operations::uds_data_to_serializable(
                     raw.data_type,
-                    raw.compu_method.as_ref(),
+                    raw.compu_method.as_deref(),
                     false,
                     &raw.data,
                 )?;
@@ -1159,8 +1162,9 @@ impl<S: SecurityPlugin> EcuManager<S> {
         };
 
         let diag_coded_type = normal_dop.diag_coded_type()?;
-        let compu_method: Option<datatypes::CompuMethod> =
-            normal_dop.compu_method().map(Into::into);
+        let compu_method = normal_dop
+            .compu_method()
+            .map(|cm| self.diag_database.compu_method(cm));
         let physical_type = physical_base_type(normal_dop);
         let data_type = diag_coded_type.base_datatype();
 
@@ -1259,11 +1263,12 @@ impl<S: SecurityPlugin> EcuManager<S> {
 
         // ISO 22901-1 7.3.6.10.4: the number of items is the *physical* value of the
         // DETERMINE-NUMBER-OF-ITEMS DOP (of type A_UINT32), so its compu method applies.
-        let num_items_compu: Option<datatypes::CompuMethod> =
-            num_items_dop.compu_method().map(Into::into);
+        let num_items_compu = num_items_dop
+            .compu_method()
+            .map(|cm| self.diag_database.compu_method(cm));
         let num_items_diag_val = operations::uds_data_to_serializable(
             datatypes::DataType::UInt32,
-            num_items_compu.as_ref(),
+            num_items_compu.as_deref(),
             false,
             &num_items_data,
         )?;
@@ -1480,7 +1485,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             Some(DiagDataTypeContainer::RawContainer(raw)) => {
                 let val = operations::uds_data_to_serializable(
                     raw.data_type,
-                    raw.compu_method.as_ref(),
+                    raw.compu_method.as_deref(),
                     false,
                     &raw.data,
                 )?;
@@ -1682,6 +1687,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
     }
 
     fn map_normal_dop_from_uds(
+        &self,
         uds_payload: &mut Payload,
         data: &mut MappedDiagServiceResponsePayload,
         short_name: String,
@@ -1689,13 +1695,12 @@ impl<S: SecurityPlugin> EcuManager<S> {
         param_ctx: ParamContext<'_>,
     ) -> Result<(), DiagServiceError> {
         let diag_coded_type = normal_dop.diag_coded_type()?;
-        let compu_method =
-            normal_dop
-                .compu_method()
-                .map(Into::into)
-                .ok_or(DiagServiceError::InvalidDatabase(format!(
-                    "param {short_name} has no compu method"
-                )))?;
+        let compu_method = normal_dop
+            .compu_method()
+            .map(|cm| self.diag_database.compu_method(cm))
+            .ok_or(DiagServiceError::InvalidDatabase(format!(
+                "param {short_name} has no compu method"
+            )))?;
 
         let byte_pos = if param_ctx.parameter.has_byte_position() {
             param_ctx.abs_byte_pos()
@@ -1758,7 +1763,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
 
                 let switch_key_value = operations::uds_data_to_serializable(
                     switch_key_diag_type.base_datatype(),
-                    normal_dop.compu_method().map(Into::into).as_ref(),
+                    normal_dop
+                        .compu_method()
+                        .map(|cm| self.diag_database.compu_method(cm))
+                        .as_deref(),
                     false,
                     &switch_key_data,
                 )?;
@@ -2736,6 +2744,37 @@ mod tests {
             _ => panic!("param2 is not RawContainer"),
         };
         assert_eq!(param2_bytes, &param2_val[..]);
+    }
+
+    #[tokio::test]
+    async fn test_convert_from_uds_shares_compu_method_between_requests() {
+        let (ecu_manager, dc, sid, _struct_byte_len) = create_ecu_manager_with_struct_service(3);
+        let payload = create_payload(vec![
+            sid, 0xF1, 0x00, 0x12, 0x34, 0x40, 0x49, 0x0F, 0xDB, 0x40, 0x49, 0x0F, 0xDB,
+        ]);
+
+        let mut compu_methods = Vec::new();
+        for _ in 0..2 {
+            let response = ecu_manager
+                .convert_request_from_uds(&dc, &payload, true)
+                .await
+                .expect("Expected successful conversion from UDS");
+            let mapped = response.mapped_data.expect("mapped data missing");
+            match mapped.data.get("param1") {
+                Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::RawContainer(
+                    raw,
+                )) => compu_methods.push(raw.compu_method.clone().expect("no compu method")),
+                _ => panic!("param1 is not RawContainer"),
+            }
+        }
+
+        let [first, second] = compu_methods.as_slice() else {
+            panic!("expected two compu methods");
+        };
+        assert!(
+            std::sync::Arc::ptr_eq(first, second),
+            "the compu method is converted once per database"
+        );
     }
 
     #[tokio::test]
