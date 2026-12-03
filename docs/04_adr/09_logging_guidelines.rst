@@ -124,13 +124,18 @@ Spans are created at module boundaries only: HTTP request, UDS exchange,
 transport send, flash transfer, variant detection and long running tasks.
 Helper functions get no span, or one at ``TRACE``. Span fields are few and
 short (``skip_all`` and explicit fields), because terminal and DLT print them
-with every event. A span of a long running task started by a request is linked
-to the request span.
+with every event. A span of a long running task started by a request is a child
+of the request span.
 
 If a client sends a W3C ``traceparent`` header, the request span continues the
 trace of the client, so the CDA spans appear in the trace of the client. As
 defined by W3C trace context, a client that does not sample its trace (flags
 ``00``) disables the export of the CDA spans of the request too.
+
+Tasks repeating the same exchange many times, like the blocks of a flash
+transfer, mark their span with ``otel.leaf = true``. OTel then gets no child
+spans of it and only its events at ``INFO`` and above; the details per
+repetition remain in the ``DEBUG`` output of terminal and DLT.
 
 Every span that starts a DLT context carries ``dlt_context = dlt_ctx!("...")``.
 Custom ``target`` values are not used, so that ``RUST_LOG`` filtering by module

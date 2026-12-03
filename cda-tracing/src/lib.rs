@@ -22,6 +22,8 @@ use tracing_subscriber::{
 
 mod otel;
 pub use otel::{OtelConfig, OtelGuard};
+mod otel_filter;
+pub use otel_filter::LEAF_SPAN_FIELD;
 pub mod subscriber;
 mod trace_context;
 pub use trace_context::set_remote_parent;
@@ -226,6 +228,7 @@ pub fn new_file_subscriber<S: tracing_core::Subscriber + for<'a> LookupSpan<'a>>
 }
 
 /// Creates the OpenTelemetry metrics and tracing layers, filtered by [`otel_filter`].
+/// Spans marked with [`LEAF_SPAN_FIELD`] are exported without child spans.
 /// `service_name` and `service_version` identify the CDA in the exported telemetry.
 /// # Errors
 /// Returns a string error if the OpenTelemetry subscriber cannot be created.
@@ -246,7 +249,7 @@ pub fn new_otel_subscriber<
     Ok((
         guard,
         filtered(metrics_layer, metrics_filter),
-        filtered(otel_layer, tracing_filter),
+        filtered(otel_layer, otel_filter::LeafSpanFilter::new(tracing_filter)),
     ))
 }
 

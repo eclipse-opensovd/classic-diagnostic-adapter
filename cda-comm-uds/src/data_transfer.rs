@@ -28,18 +28,13 @@ use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, BufReader},
     sync::{Mutex, watch},
 };
+use tracing::Instrument as _;
 
 use crate::{UdsManager, types::EcuDataTransfer};
 
 impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
-    #[tracing::instrument(
-        skip_all,
-        fields(
-            ecu_name = %ecu_name,
-            transfer_length = length,
-            request_name = %request.name,
-            dlt_context = dlt_ctx!("UDS"))
-    )]
+    /// Sends `length` bytes from `reader` in `TransferData` blocks. Runs in the
+    /// `flash_transfer` span created by [`UdsDataTransfer::ecu_flash_transfer_start`].
     async fn transfer_ecu_data(
         &self,
         ecu_name: &str,
@@ -62,6 +57,15 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
                 transfer.meta_data.next_block_sequence_counter,
             )
         };
+
+        tracing::info!(
+            bytes = length,
+            block_size,
+            first_block = %format_args!("{next_block_sequence_counter:#04X}"),
+            "Flash transfer started"
+        );
+        let start = std::time::Instant::now();
+        let mut blocks: u64 = 0;
 
         // we do not want to check the service or the pre-send authorization on every block,
         // both are checked once before transfer_ecu_data is called
@@ -169,6 +173,7 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
                 };
 
                 next_block_sequence_counter = next_block_sequence_counter.wrapping_add(1);
+                blocks = blocks.saturating_add(1);
                 transfer.meta_data.next_block_sequence_counter = next_block_sequence_counter;
                 transfer.meta_data.acknowledged_bytes = transfer
                     .meta_data
@@ -177,16 +182,24 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
 
                 remaining_bytes = remaining_bytes.saturating_sub(bytes_to_read as u64);
                 if remaining_bytes == 0 {
-                    transfer.meta_data.status = DataTransferStatus::Finished;
-                    if let Err(e) = status_sender.send(true) {
-                        tracing::error!(
-                            error = ?e,
-                            "Failed to send data transfer completion signal"
-                        );
-                    }
+                    set_transfer_finished(transfer, &status_sender);
+                    tracing::info!(
+                        bytes = length,
+                        blocks,
+                        duration = ?start.elapsed(),
+                        "Flash transfer finished"
+                    );
                 }
             }
         }
+    }
+}
+
+/// Marks `transfer` as finished and signals its end.
+fn set_transfer_finished(transfer: &mut EcuDataTransfer, sender: &watch::Sender<bool>) {
+    transfer.meta_data.status = DataTransferStatus::Finished;
+    if let Err(e) = sender.send(true) {
+        tracing::error!(error = ?e, "Failed to send data transfer completion signal");
     }
 }
 
@@ -197,7 +210,7 @@ async fn set_transfer_aborted(
     error: DataTransferError,
     sender: &watch::Sender<bool>,
 ) {
-    tracing::warn!(ecu_name, reason = %error.message, "Aborting data transfer");
+    tracing::warn!(reason = %error.message, "Flash transfer aborted");
     if let Some(dt) = transfers.lock().await.get_mut(ecu_name) {
         dt.meta_data.status = DataTransferStatus::Aborted;
         dt.meta_data.error = Some(vec![error]);
@@ -392,11 +405,25 @@ impl<S: EcuGateway, T: EcuManager> UdsDataTransfer for UdsManager<S, T> {
             std::collections::hash_map::Entry::Vacant(vacant) => vacant,
         };
 
+        // The transfer outlives the request starting it, so it gets a span of its own, a
+        // child of the request span. Its id appears in the paths of the status requests.
+        // As leaf span, OpenTelemetry gets no spans per block, see `cda_tracing::LEAF_SPAN_FIELD`.
+        let span = tracing::info_span!(
+            "flash_transfer",
+            ecu_name = %ecu_name,
+            transfer = %transfer_meta_data.id,
+            otel.leaf = true,
+            dlt_context = dlt_ctx!("UDS"),
+        );
         let uds = self.clone();
-        let transfer_task = spawn_named!(&format!("flashtransfer-{ecu_name}"), async move {
-            uds.transfer_ecu_data(&ecu_name, length, request, sender, reader)
-                .await;
-        });
+        let transfer_task = spawn_named!(
+            &format!("flashtransfer-{ecu_name}"),
+            async move {
+                uds.transfer_ecu_data(&ecu_name, length, request, sender, reader)
+                    .await;
+            }
+            .instrument(span)
+        );
 
         entry.insert(EcuDataTransfer {
             meta_data: transfer_meta_data,
