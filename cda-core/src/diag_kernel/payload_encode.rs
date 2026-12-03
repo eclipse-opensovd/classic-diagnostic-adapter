@@ -84,7 +84,6 @@ impl<S: SecurityPlugin> PayloadEncoder for EcuManager<S> {
     }
 
     #[tracing::instrument(
-        target = "create_uds_payload",
         skip(self, diag_service, security_plugin, data),
         fields(
             ecu_name = self.ecu_name,
@@ -94,7 +93,6 @@ impl<S: SecurityPlugin> PayloadEncoder for EcuManager<S> {
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
-        err
     )]
     async fn create_uds_payload(
         &self,

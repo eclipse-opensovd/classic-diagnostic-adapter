@@ -277,8 +277,11 @@ struct FieldCollector {
 }
 
 impl FieldCollector {
+    /// Fields only meant for other outputs: the DLT context, the `log` crate metadata
+    /// and the `OpenTelemetry` span settings (`otel.kind`, `otel.status_code`, ...).
     fn skip(field: &Field) -> bool {
-        field.name() == DLT_CONTEXT_FIELD || field.name().starts_with("log.")
+        let name = field.name();
+        name == DLT_CONTEXT_FIELD || name.starts_with("log.") || name.starts_with("otel.")
     }
 }
 
@@ -455,6 +458,7 @@ mod tests {
                 "request",
                 method = "GET",
                 status = tracing::field::Empty,
+                otel.kind = "server",
                 dlt_context = "SOVD"
             );
             let _outer = outer.enter();
