@@ -180,6 +180,7 @@ where
                 .push(name.clone());
         }
     }
+    ecu_names_for_gateway.sort_unstable();
     let activity =
         EcuActivityReporter::new(Arc::clone(&connectivity_handler), ecu_names_by_address);
 
@@ -249,7 +250,7 @@ where
         state.connection_tasks.push(task);
     }
 
-    tracing::info!("Connected to gateway");
+    tracing::info!(ecus = %ecu_names_for_gateway.join(","), "Connected to gateway");
     // Register the connection and its route in one step, before the ECUs are
     // announced as online: the announcement triggers variant detection, which
     // must already find the route to the gateway.

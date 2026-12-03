@@ -31,8 +31,30 @@ use super::ecumanager::EcuManager;
 
 impl<S: SecurityPlugin> EcuStateManager for EcuManager<S> {
     async fn set_service_state(&self, sid: u8, value: String) {
-        tracing::debug!("Setting service state: SID: {sid}, Value: {value}");
-        std_ext::lock_write(&self.runtime_state.service_states).insert(sid, value);
+        let previous =
+            std_ext::lock_write(&self.runtime_state.service_states).insert(sid, value.clone());
+        if previous.as_ref() == Some(&value) {
+            return;
+        }
+        let previous = previous.as_deref();
+        match sid {
+            service_ids::SESSION_CONTROL => tracing::info!(
+                ecu_name = %self.ecu_name,
+                previous,
+                "Session changed to {value}"
+            ),
+            service_ids::SECURITY_ACCESS => tracing::info!(
+                ecu_name = %self.ecu_name,
+                previous,
+                "Security access changed to {value}"
+            ),
+            _ => tracing::debug!(
+                ecu_name = %self.ecu_name,
+                sid = %format_args!("{sid:#04x}"),
+                previous,
+                "Service state changed to {value}"
+            ),
+        }
     }
 
     async fn get_service_state(&self, sid: u8) -> Option<String> {
@@ -233,7 +255,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         });
         drop(service_state);
 
-        tracing::debug!(
+        tracing::trace!(
             diag_comm_name = ?diag_comm.short_name(),
             new_session = ?new_session,
             new_security = ?new_security,
@@ -243,7 +265,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         (new_session, new_security)
     }
 
-    #[tracing::instrument(skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )
@@ -309,7 +331,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 if default_state.eq_ignore_ascii_case(current_state) {
                     return None; // already tried this state
                 }
-                tracing::debug!(
+                tracing::trace!(
                     current_state,
                     default_state = %default_state,
                     target_state,
