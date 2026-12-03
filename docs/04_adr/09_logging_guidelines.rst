@@ -1,0 +1,147 @@
+.. SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
+..
+.. See the NOTICE file(s) distributed with this work for additional
+.. information regarding copyright ownership.
+..
+.. This program and the accompanying materials are made available under the
+.. terms of the Apache License Version 2.0 which is available at
+.. https://www.apache.org/licenses/LICENSE-2.0
+..
+.. SPDX-License-Identifier: Apache-2.0
+
+ADR-009: Logging and Tracing Guidelines
+=======================================
+
+Status
+------
+
+**Accepted**
+
+Date: 2026-12-03
+
+Context
+-------
+
+The CDA logs through ``tracing`` to the terminal, an optional log file, DLT and
+OpenTelemetry (OTel). The terminal and DLT are the primary outputs for analysis;
+OTel is used for deeper, request oriented analysis.
+
+A review of the logs of a mixed workload against the ECU simulator (reads,
+faults, routines, injected NRCs, timeouts, security access and flash download)
+showed:
+
+* Most ECU errors were invisible or without context at ``INFO``: a negative
+  response with NRC ``0x35`` left no log line at all, a timeout only logged
+  ``HTTP request failed`` without method, path, status or ECU, and the NRC
+  itself was never named.
+* Normal operation produced ``WARN`` and ``ERROR`` lines: client errors (404)
+  logged as ``ERROR``, missing SDGs as ``WARN`` on every component listing, a
+  false ``ERROR`` on lock release and 41 ``ERROR`` lines at every start.
+* Single log lines carried full ``Debug`` dumps of up to 90 KB.
+* At ``DEBUG`` one data read produced about 20 lines including four separate
+  timing breakdowns, and third-party crates (``h2``, ``tower``, ``tonic``) were
+  enabled together with the CDA.
+* Every event was followed by one line per enclosing span, which breaks
+  ``grep`` and log aggregation. DLT prefixes every message with all enclosing
+  spans and their fields, so span names and fields directly cost readability.
+* OTel dropped spans at startup, because OpenAPI generation created about 1900
+  spans, and all outputs shared one filter, so OTel could not be more detailed
+  than the terminal.
+
+Decision
+--------
+
+Levels
+^^^^^^
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 45 45
+
+   * - Level
+     - Use for
+     - Examples
+   * - ``ERROR``
+     - A fault of the CDA itself, or something an operator has to fix.
+     - Invalid configuration, database not loadable, panicked task, HTTP 500.
+   * - ``WARN``
+     - ECU or communication problems that were not recovered.
+     - Final negative response (HTTP 502), timeout (HTTP 504), retries
+       exhausted, gateway connection lost, flash transfer aborted.
+   * - ``INFO``
+     - One short line per completed request and rare state changes.
+     - Request summary, startup summary, gateway connected, ECU online or
+       offline, variant changed, session or security access changed, lock
+       acquired or released, start and end of a flash transfer.
+   * - ``DEBUG``
+     - Decisions and one line per diagnostic exchange.
+     - UDS request and response, single ``0x78``/``0x21``/``0x94`` repetitions,
+       variant detection results, com param resolution.
+   * - ``TRACE``
+     - Protocol and task internals.
+     - DoIP frames and acknowledgements, timing breakdowns, state lookups.
+
+Client errors (HTTP 4xx) are not faults of the CDA; they appear only in the
+request summary.
+
+Log once, where the error is handled
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An error is logged once, by the code that handles it: the request summary for
+HTTP requests, or the top of a background task. Lower layers return errors with
+their context (ECU, service, SID, NRC) instead of logging them.
+``#[tracing::instrument(err)]`` is not used.
+
+Request summary
+^^^^^^^^^^^^^^^
+
+Every HTTP request ends with exactly one line, at ``INFO`` for 2xx and 4xx,
+``WARN`` for 502 and 504 and ``ERROR`` for other 5xx. It contains method, route,
+status, duration and request id, and if known the ECU, the service, the NRC and
+the error message. The request id is taken from the ``X-Request-Id`` header, or
+generated if the header is missing. Health checks are logged at ``TRACE`` only.
+
+Messages
+^^^^^^^^
+
+* One line per event, no multi-line output. A message is short and readable
+  without its fields; fields carry the details.
+* No ``Debug`` dumps of structures; log the relevant values as fields.
+* Bytes are logged in one format, upper case hex without separators
+  (``22F190``), truncated with the total length for long payloads.
+* NRCs are logged with value and name, e.g. ``0x31 (requestOutOfRange)``.
+* Secrets (security access keys and seeds, authentication data, tokens) are
+  never logged.
+
+Spans
+^^^^^
+
+Spans are created at module boundaries only: HTTP request, UDS exchange,
+transport send, flash transfer, variant detection and long running tasks.
+Helper functions get no span, or one at ``TRACE``. Span fields are few and
+short (``skip_all`` and explicit fields), because terminal and DLT print them
+with every event. A span of a long running task started by a request is linked
+to the request span.
+
+Every span that starts a DLT context carries ``dlt_context = dlt_ctx!("...")``.
+Custom ``target`` values are not used, so that ``RUST_LOG`` filtering by module
+works.
+
+Outputs and filters
+^^^^^^^^^^^^^^^^^^^
+
+* Terminal, log file and DLT share one filter, ``RUST_LOG`` (default ``info``).
+* OTel has its own filter, ``logging.otel.filter`` (default ``debug``), so
+  traces can be more detailed than the terminal.
+* Third-party crates are limited to ``warn`` by default; ``RUST_LOG`` can
+  enable them explicitly, e.g. ``RUST_LOG=debug,h2=debug``.
+
+Consequences
+------------
+
+* At ``INFO`` a healthy system logs a startup summary and one line per request;
+  every failed request can be analyzed from its summary line.
+* ``DEBUG`` stays usable on the terminal and DLT, because it holds one line per
+  diagnostic exchange instead of protocol internals.
+* Changing log levels or messages is part of reviews; new code follows this
+  ADR.
