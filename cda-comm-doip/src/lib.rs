@@ -1035,7 +1035,7 @@ impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
                     tracing::debug!(
                         ecu_name = %transmission_params.ecu_name,
                         locked_after = ?lock_acquired,
-                        message_data = %util::tracing::print_hex(&doip_message.message, 8),
+                        message_data = %util::tracing::UdsHex::new(&doip_message.message),
                         "Sending Message to ECU"
                     );
 
@@ -1166,7 +1166,7 @@ impl<T: EcuAddresses + DoipComParams> FunctionalTransport for DoipDiagGateway<T>
         tracing::debug!(
             gateway_address = %transmission_params.gateway_address,
             expected_ecus = expected_count,
-            message_data = %util::tracing::print_hex(&doip_message.message, 8),
+            message_data = %util::tracing::UdsHex::new(&doip_message.message),
             "Sending functional request to gateway"
         );
 
@@ -1512,8 +1512,8 @@ async fn wait_for_ack_or_response_until_timeout(
                 if let DiagnosticResponse::Ack((_, previous)) = &response {
                     tracing::warn!(
                         ecu_name = %ecu_name,
-                        previous = %util::tracing::print_hex(previous, 8),
-                        sent = %util::tracing::print_hex(&sent_message.message, 8),
+                        previous = %util::tracing::UdsHex::new(previous),
+                        sent = %util::tracing::UdsHex::new(&sent_message.message),
                         "ACK previous message does not match sent message"
                     );
                 } else {

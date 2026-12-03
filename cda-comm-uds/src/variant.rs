@@ -375,7 +375,7 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
         let result = self
             .evaluate_duplicate_group(with_schema, &responses_by_member)
             .await;
-        tracing::debug!(?result, "ECU variant detection result");
+        tracing::trace!(?result, "ECU variant detection result");
         Ok(result)
     }
 
@@ -1048,10 +1048,9 @@ impl<S: EcuGateway, T: EcuManager> UdsVariant for UdsManager<S, T> {
 
         // Hold the guard so communication is not torn down mid-probe.
         let _guard = self.require_communication_ready()?;
-        tracing::info!(
+        tracing::debug!(
             ecu_name,
-            variant_state = ?status.variant_state,
-            "ECU marked offline, probing reachability via variant detection"
+            "ECU is offline, probing its reachability with variant detection"
         );
         // Let the transport re-discover the ECU first: CAN drops silent ECUs
         // from its discovered set and refuses sends until they are probed

@@ -102,7 +102,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
         fields(
             ecu_name = self.ecu_name,
             service = diag_service.name,
-            input = util::tracing::print_hex(&payload.data, 10),
+            input = %util::tracing::UdsHex::new(&payload.data),
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
@@ -269,8 +269,12 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             Ok(resp)
         } else {
             // Returning a response here, because even valid databases may not define a
-            // response for a service.
-            tracing::warn!("No matching response found for SID: {sid}");
+            // response for a service, especially not every negative response.
+            tracing::debug!(
+                service = %diag_service.name,
+                sid = %format_args!("{sid:#04x}"),
+                "No response defined in the database, returning the raw response"
+            );
             let response_type = if *response_first_byte == service_ids::NEGATIVE_RESPONSE {
                 DiagServiceResponseType::Negative
             } else {
@@ -293,7 +297,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
         fields(
             ecu_name = self.ecu_name,
             service = diag_service.name,
-            input = util::tracing::print_hex(&payload.data, 10),
+            input = %util::tracing::UdsHex::new(&payload.data),
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
@@ -513,7 +517,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         )
     }
 
-    #[tracing::instrument(level = "debug", skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )
@@ -1010,7 +1014,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         Ok(())
     }
 
-    #[tracing::instrument(level = "debug", skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )

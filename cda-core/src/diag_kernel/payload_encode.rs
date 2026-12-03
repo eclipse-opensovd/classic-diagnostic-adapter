@@ -162,7 +162,10 @@ impl<S: SecurityPlugin> PayloadEncoder for EcuManager<S> {
             self.lookup_state_transition_by_diagcomm_for_active(&(mapped_dc.into()));
         let span = tracing::Span::current();
         if !span.is_disabled() {
-            span.record("output", util::tracing::print_hex(&uds, 10));
+            span.record(
+                "output",
+                tracing::field::display(util::tracing::UdsHex::new(&uds)),
+            );
         }
         Ok(ServicePayload {
             data: uds,

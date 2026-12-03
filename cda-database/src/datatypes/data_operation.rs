@@ -78,6 +78,7 @@ pub struct CompuRationalCoefficients {
 
 impl From<dataformat::CompuCategory> for CompuCategory {
     #[tracing::instrument(
+        level = "trace",
         skip_all,
         fields(
             dlt_context = dlt_ctx!("DB"),

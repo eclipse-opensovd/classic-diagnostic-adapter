@@ -258,7 +258,7 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
             .collect())
     }
 
-    #[tracing::instrument(skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )
@@ -964,11 +964,23 @@ impl<S: SecurityPlugin> EcuManager<S> {
             self.db_cache.reset().await;
         }
 
-        tracing::debug!("Setting variant to '{variant_name}'");
         let variant_state = {
             let mut ecu_state = std_ext::lock_write(&self.runtime_state.ecu_state);
 
             if variant_index.is_some() {
+                let changed = !matches!(
+                    &ecu_state.variant_state,
+                    VariantState::Detected { name, .. } if name == variant_name
+                );
+                if changed {
+                    tracing::info!(
+                        ecu_name = %self.ecu_name,
+                        previous = %ecu_state.variant_state,
+                        "Variant detected: {variant_name}"
+                    );
+                } else {
+                    tracing::debug!(ecu_name = %self.ecu_name, "Variant unchanged: {variant_name}");
+                }
                 ecu_state.connectivity = connectivity;
                 ecu_state.variant_state = VariantState::Detected {
                     name: variant.name.clone(),

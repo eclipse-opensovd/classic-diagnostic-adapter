@@ -42,6 +42,7 @@ pub use ecuuds::*;
 pub mod file_manager;
 pub mod health;
 pub mod http_protection;
+pub mod iso_14229_nrc;
 pub mod lock_config;
 pub mod lock_priority_api;
 mod schema;

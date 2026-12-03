@@ -65,15 +65,121 @@ pub fn rfc3339_to_system_time(value: &str) -> Option<std::time::SystemTime> {
 }
 
 pub mod tracing {
-    #[must_use]
-    pub fn print_hex(data: &[u8], max_size: usize) -> String {
-        let end = data.len().min(max_size);
-        data.get(..end)
-            .unwrap_or(data)
-            .iter()
-            .map(|b| format!("{b:#04X}"))
-            .collect::<Vec<_>>()
-            .join(",")
+    use std::fmt;
+
+    /// Bytes logged by [`Hex`] if no other limit is given.
+    pub const DEFAULT_MAX_LOGGED_BYTES: usize = 32;
+
+    /// Bytes for logs as upper case hex without separators (`22F190`), see ADR-009.
+    /// Data longer than the limit is truncated and followed by its total length.
+    pub struct Hex<'a> {
+        data: &'a [u8],
+        max_len: usize,
+    }
+
+    impl<'a> Hex<'a> {
+        /// Logs at most [`DEFAULT_MAX_LOGGED_BYTES`] bytes of `data`.
+        #[must_use]
+        pub fn new(data: &'a [u8]) -> Self {
+            Self::truncated(data, DEFAULT_MAX_LOGGED_BYTES)
+        }
+
+        /// Logs at most `max_len` bytes of `data`.
+        #[must_use]
+        pub fn truncated(data: &'a [u8], max_len: usize) -> Self {
+            Self { data, max_len }
+        }
+    }
+
+    impl fmt::Display for Hex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for byte in self.data.iter().take(self.max_len) {
+                write!(f, "{byte:02X}")?;
+            }
+            if self.data.len() > self.max_len {
+                write!(f, "..({} bytes)", self.data.len())?;
+            }
+            Ok(())
+        }
+    }
+
+    impl fmt::Debug for Hex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(self, f)
+        }
+    }
+
+    /// A UDS message for logs, formatted like [`Hex`]. Security access and authentication
+    /// messages carry seeds, keys and certificates, so only their SID and sub-function are
+    /// logged.
+    pub struct UdsHex<'a>(Hex<'a>);
+
+    impl<'a> UdsHex<'a> {
+        #[must_use]
+        pub fn new(data: &'a [u8]) -> Self {
+            Self(Hex::new(data))
+        }
+    }
+
+    /// Request and positive response SIDs of security access (0x27) and authentication
+    /// (0x29).
+    const SECRET_SIDS: [u8; 4] = [0x27, 0x67, 0x29, 0x69];
+    /// SID and sub-function.
+    const NON_SECRET_PREFIX_LEN: usize = 2;
+
+    impl fmt::Display for UdsHex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self.0.data {
+                [sid, ..]
+                    if SECRET_SIDS.contains(sid) && self.0.data.len() > NON_SECRET_PREFIX_LEN =>
+                {
+                    let prefix = self.0.data.get(..NON_SECRET_PREFIX_LEN).unwrap_or_default();
+                    write!(
+                        f,
+                        "{}..({} bytes, redacted)",
+                        Hex::new(prefix),
+                        self.0.data.len()
+                    )
+                }
+                _ => self.0.fmt(f),
+            }
+        }
+    }
+
+    impl fmt::Debug for UdsHex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(self, f)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn hex_is_upper_case_and_truncated() {
+            assert_eq!(Hex::new(&[0x22, 0xF1, 0x90]).to_string(), "22F190");
+            assert_eq!(Hex::new(&[]).to_string(), "");
+            assert_eq!(
+                Hex::truncated(&[0x62, 0xF1, 0x90, 0x53], 2).to_string(),
+                "62F1..(4 bytes)"
+            );
+        }
+
+        #[test]
+        fn uds_hex_redacts_security_access_and_authentication() {
+            assert_eq!(
+                UdsHex::new(&[0x27, 0x08, 0x0D, 0x0E]).to_string(),
+                "2708..(4 bytes, redacted)"
+            );
+            assert_eq!(
+                UdsHex::new(&[0x67, 0x07, 0x00, 0x01]).to_string(),
+                "6707..(4 bytes, redacted)"
+            );
+            assert_eq!(UdsHex::new(&[0x27, 0x07]).to_string(), "2707");
+            assert_eq!(UdsHex::new(&[0x7F, 0x27, 0x35]).to_string(), "7F2735");
+            assert_eq!(UdsHex::new(&[0x22, 0xF1, 0x90]).to_string(), "22F190");
+        }
     }
 }
 

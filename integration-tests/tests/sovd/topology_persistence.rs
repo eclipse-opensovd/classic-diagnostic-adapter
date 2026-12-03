@@ -1038,9 +1038,21 @@ fn latest_cda_run_excludes_previous_run() {
 
 /// Whether `logs` report the connect of the gateway of the ECU `ecu_name`.
 fn logged_ecu_connect(logs: &str, ecu_name: &str) -> bool {
-    let name = format!("\"{ecu_name}\"");
     logs.lines()
-        .any(|line| line.contains("ECU connected") && line.contains(&name))
+        .filter(|line| line.contains("Connected to gateway"))
+        .flat_map(str::split_whitespace)
+        .filter_map(|field| field.strip_prefix("ecus="))
+        .any(|ecus| ecus.split(',').any(|ecu| ecu == ecu_name))
+}
+
+#[test]
+fn logged_ecu_connect_matches_the_ecus_of_the_gateway() {
+    let logs = "12:00:00.000 INFO  cda_comm_doip::connections: Connected to gateway \
+                ecus=flxc1000,flxcng1000 gateway_ecu=flxcng1000";
+    assert!(logged_ecu_connect(logs, "flxc1000"));
+    assert!(logged_ecu_connect(logs, "flxcng1000"));
+    assert!(!logged_ecu_connect(logs, "flxc100"));
+    assert!(!logged_ecu_connect(logs, "fsnr2000"));
 }
 
 /// Polls the logs of the latest CDA run since `logs_since` for `window`, checks

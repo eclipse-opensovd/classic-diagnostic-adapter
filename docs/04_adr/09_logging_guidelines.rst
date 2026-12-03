@@ -110,7 +110,7 @@ Messages
 * No ``Debug`` dumps of structures; log the relevant values as fields.
 * Bytes are logged in one format, upper case hex without separators
   (``22F190``), truncated with the total length for long payloads.
-* NRCs are logged with value and name, e.g. ``0x31 (requestOutOfRange)``.
+* NRCs are logged with value and name, e.g. ``7F2231 (Request Out Of Range)``.
 * Secrets (security access keys and seeds, authentication data, tokens) are
   never logged.
 

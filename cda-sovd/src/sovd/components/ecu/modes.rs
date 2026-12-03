@@ -320,7 +320,6 @@ pub(crate) mod session {
         } else {
             None
         };
-        tracing::info!("Setting ECU session mode");
         match uds
             .set_ecu_session(
                 &ecu_name,

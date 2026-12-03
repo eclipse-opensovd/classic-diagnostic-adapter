@@ -22,9 +22,11 @@ use cda_interfaces::{
     TransportResponse, UdsTransport, VariantDetection, VariantState,
     datatypes::RetryPolicy,
     diagservices::{DiagServiceResponse, UdsPayloadData},
-    dlt_ctx,
+    dlt_ctx, iso_14229_nrc,
     request_authorization::{UdsRequestSendContext, UdsRequestTarget},
     service_ids,
+    uds::nrc,
+    util::tracing::UdsHex,
 };
 use futures::FutureExt as _;
 use tokio::{
@@ -142,11 +144,9 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
             if status.variant_state == VariantState::NotTested {
                 self.uds_ecu_variant_detection_concluded(ecu_name).await?;
             } else if needs_variant_detection(&status) {
-                tracing::info!(
-                    ecu_name,
+                tracing::debug!(
                     connectivity = ?status.connectivity,
-                    variant_state = ?status.variant_state,
-                    "Triggering variant detection before send"
+                    "ECU is not online, probing it with variant detection before sending"
                 );
                 if let Err(e) = self.detect_variant_if_needed(ecu_name).await {
                     tracing::warn!(
@@ -194,10 +194,9 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
         communication_readiness: CommunicationReadiness,
     ) -> Result<<T as PayloadDecoder>::Response, DiagServiceError> {
         let start = Instant::now();
-        tracing::debug!(
-            service = ?service,
-            payload = ?payload.as_ref()
-                .map(ToString::to_string),
+        tracing::trace!(
+            service = %service.name,
+            payload = payload.as_ref().map(tracing::field::display),
             "Sending UDS request"
         );
         let ecu = self.uds_ecu_db(ecu_name)?;
@@ -256,7 +255,7 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
             .elapsed()
             .saturating_sub(payload_build_after)
             .saturating_sub(response_after);
-        tracing::debug!(
+        tracing::trace!(
             total_duration = ?start.elapsed(),
             payload_build_duration = ?payload_build_after,
             response_duration = ?response_after,
@@ -337,9 +336,7 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
     #[tracing::instrument(
         level = "debug",
         skip_all,
-        fields(ecu_name = %ecu_name,
-            payload_size = payload.data.len(),
-            dlt_context = dlt_ctx!("UDS"))
+        fields(ecu_name = %ecu_name, dlt_context = dlt_ctx!("UDS"))
     )]
     /// Sends the raw payload to the ECU.
     ///
@@ -396,6 +393,7 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
         // 0x21/0x78/0x94 busy-repeat handling below, which has its own,
         // separate time-bounded retry policy).
         let mut app_retry_count: u32 = 0;
+        let mut stats = ExchangeStats::default();
 
         // outer loop to retry sending frames, resend frames must deal with (N)ACK again
         let (response, sent_after) = 'send: loop {
@@ -465,6 +463,8 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                             .handle_ecu_disconnected(ecu_name)
                             .await;
                     }
+                    stats.retries = app_retry_count;
+                    log_exchange(&payload.data, Err(&e), start.elapsed(), &stats);
                     return Err(e);
                 }
             }
@@ -488,6 +488,8 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                 if let Some(task) = gateway_task.take() {
                     await_gateway_task(task, ecu_name).await;
                 }
+                stats.retries = app_retry_count;
+                log_exchange(&payload.data, Ok(None), start.elapsed(), &stats);
                 return Ok(None);
             }
 
@@ -514,17 +516,22 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                 // match those in the request (ISO 14229-1).
                                 if !msg.has_matching_echo_bytes(&payload.data) {
                                     tracing::warn!(
-                                        "Response has correct SID but mismatched echo bytes (e.g. \
-                                         DID). Request: {:02X?}, Response: {:02X?}",
-                                        payload.data,
-                                        msg.data
+                                        request = %UdsHex::new(&payload.data),
+                                        response = %UdsHex::new(&msg.data),
+                                        "Ignoring response with the right SID but other echo \
+                                         bytes (e.g. DID)"
                                     );
+                                    stats.ignored = stats.ignored.saturating_add(1);
                                     continue 'read_uds_messages;
                                 }
-                                tracing::debug!("Received expected UDS message: {:?}", msg);
                                 break 'read_uds_messages Ok(msg);
                             }
-                            tracing::warn!("Received unexpected UDS message: {:?}", msg);
+                            tracing::warn!(
+                                request = %UdsHex::new(&payload.data),
+                                response = %UdsHex::new(&msg.data),
+                                "Ignoring response to another request"
+                            );
+                            stats.ignored = stats.ignored.saturating_add(1);
                         }
                         Ok(Some(TransportResponse::Pending(pending))) => {
                             // Every pending NRC is a reply of the ECU.
@@ -541,14 +548,14 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                         PendingNrc::BusyRepeatRequest { .. }
                                     ) {
                                         (
-                                            "BusyRepeatRequest",
+                                            nrc::BUSY_REPEAT_REQUEST,
                                             &uds_params.rc_21_retry_policy,
                                             &uds_params.rc_21_completion_timeout,
                                             uds_params.rc_21_repeat_request_time,
                                         )
                                     } else {
                                         (
-                                            "TemporarilyNotAvailable",
+                                            nrc::TEMPORARILY_NOT_AVAILABLE,
                                             &uds_params.rc_94_retry_policy,
                                             &uds_params.rc_94_completion_timeout,
                                             uds_params.rc_94_repeat_request_time,
@@ -563,9 +570,11 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                         break 'read_uds_messages Err(e);
                                     }
                                     tracing::debug!(
-                                        sleep_time = ?sleep_time,
-                                        "{nrc} received, resending after delay"
+                                        delay = ?sleep_time,
+                                        "Repeating request after NRC {}",
+                                        NrcText(nrc)
                                     );
+                                    stats.repeated = stats.repeated.saturating_add(1);
                                     cda_interfaces::util::tokio_ext::sleep_for(sleep_time).await;
                                     continue 'send; // continue 'send, will resend the message
                                 }
@@ -578,10 +587,10 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                     ) {
                                         break 'read_uds_messages Err(e);
                                     }
-                                    tracing::debug!(
-                                        "ResponsePending received, continue waiting for final \
-                                         response"
+                                    tracing::trace!(
+                                        "Response pending, waiting for the final response"
                                     );
+                                    stats.pending = stats.pending.saturating_add(1);
                                     rx_timeout_next = Some(uds_params.rc_78_timeout);
                                     continue 'read_uds_messages; // continue reading UDS frames
                                 }
@@ -649,8 +658,8 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                         // error means the tokio::time::timeout
                         // elapsed before a response was received
                         tracing::debug!(
-                            "Timeout waiting for UDS response from gateway after {:?}",
-                            rx_timeout_next.unwrap_or(rx_timeout)
+                            timeout = ?rx_timeout_next.unwrap_or(rx_timeout),
+                            "No response within timeout"
                         );
                         // Per ISO 14229-2 Table 9 (`tP_Client`/`tP*_Client`
                         // timeout), repeat the last request up to
@@ -674,7 +683,6 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                     }
                 }
             };
-            tracing::debug!("Finished reading UDS messages from gateway");
             // `response_rx` (and its `response_tx`) are dropped here as this
             // attempt's scope ends, closing the channel and releasing the
             // gateway's per-request task and the ECU lock it holds.
@@ -727,11 +735,18 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
         }
 
         let finish = start.elapsed().saturating_sub(sent_after);
-        tracing::debug!(
+        tracing::trace!(
             total_duration = ?start.elapsed(),
             send_duration = ?sent_after,
             receive_duration = ?finish,
             "Raw UDS request timing breakdown"
+        );
+        stats.retries = app_retry_count;
+        log_exchange(
+            &payload.data,
+            response.as_ref().map(Some),
+            start.elapsed(),
+            &stats,
         );
 
         response.map(Option::from)
@@ -904,9 +919,85 @@ async fn await_gateway_task(mut task: SupervisedGatewayTask, ecu_name: &str) {
     log_gateway_task_result(result);
 }
 
-#[tracing::instrument(level = "debug", skip_all,
-    fields(dlt_context = dlt_ctx!("UDS"))
-)]
+/// What happened while waiting for the final response of one UDS request, reported by
+/// [`log_exchange`].
+#[derive(Default)]
+struct ExchangeStats {
+    /// NRC 0x78 (response pending) received.
+    pending: u32,
+    /// Request repeated after NRC 0x21 or 0x94.
+    repeated: u32,
+    /// Request repeated after a transmission error or timeout (`CP_RepeatReqCountApp`).
+    retries: u32,
+    /// Responses ignored because they did not answer the request.
+    ignored: u32,
+}
+
+/// An NRC with its name for logs, e.g. `0x31 (Request Out Of Range)`.
+struct NrcText(u8);
+
+impl std::fmt::Display for NrcText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:#04x} ({})",
+            self.0,
+            iso_14229_nrc::get_nrc_code(self.0)
+        )
+    }
+}
+
+/// Logs one line per UDS request with its outcome, see ADR-009. Tester present is logged
+/// at TRACE only if it succeeded, as it is sent periodically.
+fn log_exchange(
+    request: &[u8],
+    response: Result<Option<&ServicePayload>, &DiagServiceError>,
+    duration: Duration,
+    stats: &ExchangeStats,
+) {
+    let outcome = match response {
+        Ok(Some(response)) => match response.data.as_slice() {
+            [service_ids::NEGATIVE_RESPONSE, _, nrc, ..] => {
+                format!(
+                    "{} ({})",
+                    UdsHex::new(&response.data),
+                    iso_14229_nrc::get_nrc_code(*nrc)
+                )
+            }
+            data => UdsHex::new(data).to_string(),
+        },
+        Ok(None) => "no response expected".to_owned(),
+        Err(e) => format!("failed: {e}"),
+    };
+    let count = |count: u32| (count > 0).then_some(count);
+    let (pending, repeated, retries, ignored) = (
+        count(stats.pending),
+        count(stats.repeated),
+        count(stats.retries),
+        count(stats.ignored),
+    );
+    let periodic = request.first() == Some(&service_ids::TESTER_PRESENT) && response.is_ok();
+    let request = UdsHex::new(request);
+    macro_rules! exchange {
+        ($level:expr) => {
+            tracing::event!(
+                $level,
+                pending,
+                repeated,
+                retries,
+                ignored,
+                "{request} -> {outcome} {duration:.1?}"
+            )
+        };
+    }
+    if periodic {
+        exchange!(tracing::Level::TRACE);
+    } else {
+        exchange!(tracing::Level::DEBUG);
+    }
+}
+
+/// Checks whether the retry policy of NRC 0x21, 0x78 or 0x94 allows to keep retrying.
 pub(crate) fn validate_timeout_by_policy(
     ecu_name: &str,
     policy: &RetryPolicy,
@@ -915,25 +1006,18 @@ pub(crate) fn validate_timeout_by_policy(
 ) -> Result<(), DiagServiceError> {
     match policy {
         RetryPolicy::Disabled => {
-            tracing::debug!(ecu_name = %ecu_name, "Disabled busy repeat policy, aborting");
+            tracing::debug!(ecu_name = %ecu_name, "Retry policy is disabled, aborting");
             Err(DiagServiceError::Timeout)
         }
-        RetryPolicy::ContinueUntilTimeout => {
-            if elapsed > completion_timeout {
-                tracing::warn!(ecu_name = %ecu_name, "Busy repeat took too long, aborting");
-                Err(DiagServiceError::Timeout)
-            } else {
-                tracing::debug!(ecu_name = %ecu_name, "Received busy repeat request, retrying");
-                Ok(())
-            }
-        }
-        RetryPolicy::ContinueUnlimited => {
-            tracing::debug!(
+        RetryPolicy::ContinueUntilTimeout if elapsed > completion_timeout => {
+            tracing::warn!(
                 ecu_name = %ecu_name,
-                "Received busy repeat request, retrying with unlimited retries"
+                completion_timeout = ?completion_timeout,
+                "ECU did not answer within the completion timeout of the retry policy, aborting"
             );
-            Ok(())
+            Err(DiagServiceError::Timeout)
         }
+        RetryPolicy::ContinueUntilTimeout | RetryPolicy::ContinueUnlimited => Ok(()),
     }
 }
 
