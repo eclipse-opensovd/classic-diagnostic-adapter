@@ -529,7 +529,10 @@ impl PhysicalTransport for CanDiagGateway {
         Ok(handle)
     }
 
-    #[tracing::instrument(skip(self, _ecu_db), fields(dlt_context = dlt_ctx!("CAN")))]
+    #[tracing::instrument(
+        skip_all,
+        fields(ecu_name = %ecu_name, dlt_context = dlt_ctx!("CAN"))
+    )]
     async fn ecu_online<E: EcuAddresses>(
         &self,
         ecu_name: &str,

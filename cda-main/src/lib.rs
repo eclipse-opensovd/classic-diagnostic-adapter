@@ -753,7 +753,7 @@ pub fn setup_tracing(config: &Configuration) -> Result<TracingGuards, TracingSet
             config.logging.otel.endpoint
         );
         let (guard, metrics_layer, otel_layer) =
-            cda_tracing::new_otel_subscriber(&config.logging.otel)?;
+            cda_tracing::new_otel_subscriber(&config.logging.otel, "opensovd-cda", cda_version())?;
         layers.push(metrics_layer);
         layers.push(otel_layer);
         Some(guard)

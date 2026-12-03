@@ -501,12 +501,11 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 is_comparam_default: false,
             },
             Err(e) => {
-                tracing::error!(
-                    config = ?config,
-                    protocol = ?data_protocol,
-                    addr_type =  ?addr_type,
+                tracing::info!(
+                    param_name = %config.name,
+                    address = %format_args!("{:#06x}", config.value),
                     error = %e,
-                    "Failed to find logical address");
+                    "Logical address not found in database, using the configured value");
                 DoipLogicalAddress {
                     address: config.value,
                     is_comparam_default: true,

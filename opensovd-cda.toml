@@ -917,6 +917,10 @@
 # enabled = false
 # OTLP collector endpoint URL (e.g. `http://localhost:4317`).
 # endpoint = "http://localhost:4317"
+# Which spans and events are exported, in `RUST_LOG` syntax (e.g.
+# `debug,cda_comm_doip=info`). Independent of the terminal, log file and DLT
+# output, which use `RUST_LOG`.
+# filter = "debug"
 
 # tokio-console runtime tracing configuration.
 [logging.tokio_tracing]

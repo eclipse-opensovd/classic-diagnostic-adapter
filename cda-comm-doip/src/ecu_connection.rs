@@ -578,7 +578,7 @@ async fn create_tls_stream(
     reason = "Variables are unused in the function but required as named tracing fields"
 )]
 #[tracing::instrument(
-    skip(reader),
+    skip_all,
     fields(
         gateway_name = %_gateway_name,
         gateway_ip   = %_gateway_ip,
