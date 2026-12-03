@@ -1048,7 +1048,7 @@ fn logged_ecu_connect(logs: &str, ecu_name: &str) -> bool {
 #[test]
 fn logged_ecu_connect_matches_the_ecus_of_the_gateway() {
     let logs = "12:00:00.000 INFO  cda_comm_doip::connections: Connected to gateway \
-                ecus=flxc1000,flxcng1000 gateway_ecu=flxcng1000";
+                ecus=flxc1000,flxcng1000 gateway=0x1000";
     assert!(logged_ecu_connect(logs, "flxc1000"));
     assert!(logged_ecu_connect(logs, "flxcng1000"));
     assert!(!logged_ecu_connect(logs, "flxc100"));

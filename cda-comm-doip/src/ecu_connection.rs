@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use cda_interfaces::{DiagServiceError, dlt_ctx};
+use cda_interfaces::{DiagServiceError, dlt_ctx, topology::logical_address_hex};
 use doip_definitions::{
     message::DoipMessage,
     payload::{ActivationCode, DoipPayload, RoutingActivationResponse},
@@ -270,7 +270,7 @@ async fn connect_to_gateway(
     gateway_ip: &str,
     port: u16,
 ) -> Result<tokio::net::TcpStream, ConnectionError> {
-    tracing::debug!("Connecting to gateway at {gateway_ip}:{port} from tester IP {tester_ip}");
+    tracing::debug!(tester_ip, "Connecting to gateway");
     let target = format!("{gateway_ip}:{port}");
     // todo: the source port should be configurable
     let source_ip = format!("{tester_ip}:0");
@@ -289,7 +289,7 @@ async fn connect_to_gateway(
     let stream = socket.connect(target_addr).await.map_err(|e| {
         ConnectionError::ConnectionFailed(format!("Failed to connect to target: {e:?}"))
     })?;
-    tracing::debug!("Successfully created Socket & tokio stream to gateway at {gateway_ip}:{port}");
+    tracing::debug!("TCP connection to gateway established");
     Ok(stream)
 }
 
@@ -303,12 +303,9 @@ fn socket_config(config: &GatewayConnectionConfig) -> DoipSocketConfig {
 #[tracing::instrument(
     skip_all,
     fields(
-        tester_ip = config.doip.transport.tester_ip.clone(),
-        port = config.doip.transport.port,
+        gateway = config.doip.name.clone(),
         gateway_ip = config.doip.gateway_ip.clone(),
-        gateway_name = config.doip.name.clone(),
-        connect_timeout_ms = config.ecu_timeouts.connection.as_millis(),
-        routing_timeout_ms = config.ecu_timeouts.routing_activation.as_millis(),
+        port = config.doip.transport.port,
         dlt_context = dlt_ctx!("DOIP"),
     )
 )]
@@ -330,9 +327,10 @@ pub(crate) async fn establish_ecu_connection(
         }
         Ok(Err(e)) => return Err(e),
         Err(_) => {
-            return Err(ConnectionError::Timeout(
-                "Connect timed out after 10 seconds".to_owned(),
-            ));
+            return Err(ConnectionError::Timeout(format!(
+                "Connect timed out after {:?}",
+                config.ecu_timeouts.connection
+            )));
         }
     };
 
@@ -358,7 +356,7 @@ pub(crate) async fn establish_ecu_connection(
         Ok(msg) => {
             match msg.activation_code {
                 ActivationCode::SuccessfullyActivated => {
-                    tracing::info!("Routing activated");
+                    tracing::debug!("Routing activated");
                     let (read, write) = gateway_conn.into_split();
                     // Routing activated
                     Ok(EcuConnectionTarget {
@@ -394,12 +392,9 @@ pub(crate) async fn establish_ecu_connection(
 #[tracing::instrument(
     skip_all,
     fields(
-        tester_ip = config.doip.transport.tester_ip.clone(),
-        port = config.doip.transport.tls_port,
+        gateway = config.doip.name.clone(),
         gateway_ip = config.doip.gateway_ip.clone(),
-        gateway_name = config.doip.name.clone(),
-        connect_timeout_ms = config.ecu_timeouts.connection.as_millis(),
-        routing_timeout_ms = config.ecu_timeouts.routing_activation.as_millis(),
+        port = config.doip.transport.tls_port,
         dlt_context = dlt_ctx!("DOIP"),
     )
 )]
@@ -423,9 +418,10 @@ pub(crate) async fn establish_tls_ecu_connection(
             )));
         }
         Err(_) => {
-            return Err(ConnectionError::Timeout(
-                "Connect timed out after 10 seconds".to_owned(),
-            ));
+            return Err(ConnectionError::Timeout(format!(
+                "Connect timed out after {:?}",
+                config.ecu_timeouts.connection
+            )));
         }
     };
 
@@ -455,7 +451,7 @@ pub(crate) async fn establish_tls_ecu_connection(
                     msg.activation_code
                 )));
             }
-            tracing::info!("Routing activated");
+            tracing::debug!("Routing activated");
             let (read, write) = gateway_conn.into_split();
             Ok(EcuConnectionTarget {
                 ecu_connection_tx: Mutex::new(Some(write)),
@@ -580,7 +576,7 @@ async fn create_tls_stream(
 #[tracing::instrument(
     skip_all,
     fields(
-        gateway_name = %_gateway_name,
+        gateway = %_gateway_name,
         gateway_ip   = %_gateway_ip,
         timeout_ms   = timeout.as_millis(),
         dlt_context  = dlt_ctx!("DOIP"),
@@ -596,8 +592,10 @@ async fn try_read_routing_activation_response<T: AsyncRead + AsyncWrite + Unpin>
         Ok(Some(Ok(msg))) => match msg.payload {
             DoipPayload::RoutingActivationResponse(routing_activation_response) => {
                 tracing::debug!(
-                    source_address = ?routing_activation_response.source_address,
-                    logical_address = ?routing_activation_response.logical_address,
+                    tester_address = %logical_address_hex(u16::from_be_bytes(
+                        routing_activation_response.logical_address
+                    )),
+                    code = ?routing_activation_response.activation_code,
                     "Received routing activation response"
                 );
                 Ok(routing_activation_response)

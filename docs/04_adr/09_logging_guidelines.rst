@@ -111,6 +111,9 @@ Messages
 * Bytes are logged in one format, upper case hex without separators
   (``22F190``), truncated with the total length for long payloads.
 * NRCs are logged with value and name, e.g. ``7F2231 (Request Out Of Range)``.
+* DoIP gateways are identified by logical address and IP
+  (``gateway=0x1000 gateway_ip=...``), not by an ECU name: ECUs sharing the
+  address of a gateway are told apart only by variant detection.
 * Secrets (security access keys and seeds, authentication data, tokens) are
   never logged.
 

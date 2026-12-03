@@ -40,8 +40,8 @@ fn add_discovered_gateway(gateways: &mut Vec<DiscoveredGateway>, gateway: Discov
         .any(|known| known.logical_address == gateway.logical_address)
     {
         tracing::debug!(
-            ecu_name = %gateway.ecu_name,
-            logical_address = %logical_address_hex(gateway.logical_address),
+            gateway = %logical_address_hex(gateway.logical_address),
+            gateway_ip = %gateway.ip,
             "Ignoring duplicate VAM"
         );
         return;
@@ -86,17 +86,17 @@ where
             tracing::info!("Shutdown signal received");
         },
         () = cda_interfaces::util::tokio_ext::sleep_for(vam_timeout) => {
-            tracing::info!("Finished waiting for VIRs");
+            tracing::debug!("Finished waiting for VIRs");
         },
         () = async { // loop until timeout is exceeded or shutdown signal is received
                 loop {
-                    tracing::info!("Waiting for VIRs...");
+                    tracing::trace!("Waiting for VIRs...");
                     match socket.recv().await {
                         Some(Ok((doip_msg, source_addr))) => {
                             if let PayloadType::VehicleIdentificationRequest =
                                 doip_msg.header.payload_type {
                                 // skip our own VIR
-                                tracing::info!("Skipping own VIR");
+                                tracing::trace!("Skipping own VIR");
                                 continue;
                             }
                             match handle_vam::<T>(ecus, doip_msg, source_addr, netmask).await {
@@ -117,6 +117,10 @@ where
             } => { /* nothing else to do once finished */ }
     }
 
+    tracing::info!(
+        gateway_count = gateways.len(),
+        "Vehicle identification finished"
+    );
     Ok(gateways)
 }
 
@@ -182,7 +186,7 @@ pub(crate) async fn handle_announcement<T: EcuAddresses + DoipComParams>(
         // sockets must not trigger variant detection again.
         if !session.try_mark_variant_detection(logical_address) {
             tracing::debug!(
-                ecu_name = %doip_target.ecu_name,
+                gateway = %logical_address_hex(logical_address),
                 "Variant detection was triggered recently, ignoring repeated VAM"
             );
             return;
@@ -191,7 +195,11 @@ pub(crate) async fn handle_announcement<T: EcuAddresses + DoipComParams>(
         // (i.e. disconnected -> connected)
         send_variant_detection(gateway_ecu_name_map, variant_detection, logical_address).await;
     } else {
-        tracing::info!(ecu_name = %doip_target.ecu_name, "New Gateway ECU detected");
+        tracing::info!(
+            gateway = %logical_address_hex(logical_address),
+            gateway_ip = %doip_target.ip,
+            "New gateway announced"
+        );
         connect_announced(state, session, doip_target);
     }
 }
@@ -206,7 +214,7 @@ async fn warn_if_other_address<T: EcuAddresses + DoipComParams>(
         && connected_ip != doip_target.ip
     {
         tracing::warn!(
-            ecu_name = %doip_target.ecu_name,
+            gateway = %logical_address_hex(doip_target.logical_address),
             %connected_ip,
             vam_ip = %doip_target.ip,
             "VAM received from a different address than the existing connection, \
@@ -300,7 +308,7 @@ async fn send_variant_detection(
             "Failed to send variant detection request"
         );
     } else {
-        tracing::info!(
+        tracing::debug!(
             ecus = ?ecus,
             "Variant detection request sent"
         );
@@ -353,8 +361,8 @@ where
         match handle_vam::<T>(&state.ecus, doip_msg, source_addr, state.netmask).await {
             Ok(Some(doip_target)) => {
                 tracing::debug!(
-                    ecu_name = %doip_target.ecu_name,
-                    logical_address = %logical_address_hex(doip_target.logical_address),
+                    gateway = %logical_address_hex(doip_target.logical_address),
+                    gateway_ip = %doip_target.ip,
                     "VAM received"
                 );
                 handle_announcement(
@@ -373,7 +381,7 @@ where
 
     let gateway_ecu_name_map = ecu_names_by_gateway(&state.ecus).await;
 
-    tracing::info!("Listening for spontaneous VAMs");
+    tracing::debug!("Listening for spontaneous VAMs");
 
     cda_interfaces::spawn_named!(
         "vam-listen",
@@ -456,7 +464,7 @@ where
     }
     match doip_msg.payload {
         DoipPayload::VehicleAnnouncementMessage(vam) => {
-            tracing::debug!("VAM received, parsing ...");
+            tracing::trace!("VAM received, parsing ...");
             let mut matched_ecu = None;
             for (name, ecu) in ecus.iter() {
                 let ecu = ecu.read().await;
