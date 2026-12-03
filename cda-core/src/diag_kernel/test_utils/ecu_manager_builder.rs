@@ -1447,6 +1447,28 @@ pub(crate) fn create_ecu_manager_with_phys_const_normal_dop_service() -> (
     cda_interfaces::DiagComm,
     u8,
 ) {
+    create_ecu_manager_with_phys_const_normal_dop_response(false)
+}
+
+pub(crate) fn create_ecu_manager_with_fixed_and_variable_response() -> (
+    crate::diag_kernel::ecumanager::EcuManager<DefaultSecurityPluginData>,
+    cda_interfaces::DiagComm,
+    u8,
+) {
+    create_ecu_manager_with_phys_const_normal_dop_response(true)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "Test data creation should be kept together for readability"
+)]
+fn create_ecu_manager_with_phys_const_normal_dop_response(
+    variable_tail: bool,
+) -> (
+    crate::diag_kernel::ecumanager::EcuManager<DefaultSecurityPluginData>,
+    cda_interfaces::DiagComm,
+    u8,
+) {
     let mut db_builder = EcuDataBuilder::new();
     let u8_diag_type = db_builder.create_diag_coded_type_standard_length(8, DataType::UInt32);
     let u16_diag_type = db_builder.create_diag_coded_type_standard_length(16, DataType::UInt32);
@@ -1512,12 +1534,24 @@ pub(crate) fn create_ecu_manager_with_phys_const_normal_dop_service() -> (
     let pos_response = {
         let sid_param = create_sid_param!(db_builder, "sid", sid);
         let did_param = db_builder.create_phys_const_param("DID", Some("61840"), did_dop, 1, 0);
-        let data_param = db_builder.create_value_param("data_param", data_dop, 3, 0);
-        db_builder.create_response(
-            ResponseType::Positive,
-            Some(vec![sid_param, did_param, data_param]),
-            None,
-        )
+        let data_param = if variable_tail {
+            db_builder.create_value_param_with_semantic("data_param", "DATA", data_dop, 3)
+        } else {
+            db_builder.create_value_param("data_param", data_dop, 3, 0)
+        };
+        let mut params = vec![sid_param, did_param, data_param];
+        if variable_tail {
+            let coded_type = db_builder.create_diag_coded_type(
+                None,
+                DataType::ByteField,
+                true,
+                DiagCodedTypeVariant::LeadingLengthInfo(8),
+            );
+            let dop =
+                db_builder.create_regular_normal_dop("variable_dop", coded_type, compu_identical);
+            params.push(db_builder.create_value_param("variable_data", dop, 4, 0));
+        }
+        db_builder.create_response(ResponseType::Positive, Some(params), None)
     };
 
     let diag_service =
