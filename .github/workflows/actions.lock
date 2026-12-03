@@ -63,6 +63,8 @@ workflows:
     '.github/workflows/pr-label-trigger.yml':
         - 'actions/github-script@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
+    '.github/workflows/pr-label-workflow-approval.yml':
+        - 'actions/github-script@v7.1.0'
     '.github/workflows/pre-commit.yaml':
         - 'actions-rust-lang/setup-rust-toolchain@v1.17.0'
         - 'actions/cache@v5.1.0'

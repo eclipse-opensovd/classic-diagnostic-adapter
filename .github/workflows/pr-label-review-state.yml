@@ -55,6 +55,7 @@ jobs:
             const NEEDS_REVIEW = 'needs review';
             const CHANGES_REQUESTED = 'changes requested';
             const READY_TO_MERGE = 'ready to merge';
+            const NEEDS_WORKFLOW_APPROVAL = 'needs workflow approval';
 
             const KNOWN_ACTIONS = {
               pull_request: ['opened', 'reopened', 'synchronize', 'review_requested',
@@ -77,6 +78,7 @@ jobs:
             let eventLabel = null;
             let reviewState = null;
             let prLabels = [];
+            let prHeadSha = null;
 
             if (run.name === 'Rust CI') {
               if (run.event !== 'pull_request' || run.conclusion !== 'failure') {
@@ -124,6 +126,7 @@ jobs:
               eventLabel = typeof event.label === 'string' ? event.label : null;
               reviewState = typeof event.review_state === 'string' ? event.review_state : null;
               prLabels = pr.labels.map(l => l.name.toLowerCase());
+              prHeadSha = pr.head.sha;
             }
 
             core.info(`Processing PR #${prNumber} (${eventName ?? run.name}${action ? `/${action}` : ''})`);
@@ -162,6 +165,11 @@ jobs:
               core.info('Rust CI failed; removing the needs review label.');
               await removeLabel(NEEDS_REVIEW);
               return;
+            }
+
+            // The trigger ran for the current head, so its workflow runs are no longer awaiting approval.
+            if (prLabels.includes(NEEDS_WORKFLOW_APPROVAL) && run.head_sha === prHeadSha) {
+              await removeLabel(NEEDS_WORKFLOW_APPROVAL);
             }
 
             const { data: reviews } = await github.rest.pulls.listReviews({
