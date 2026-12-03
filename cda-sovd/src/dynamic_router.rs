@@ -29,7 +29,7 @@ use futures::future::BoxFuture;
 use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
-use crate::{create_trace_layer, sovd};
+use crate::{request_log, sovd};
 
 mod openapi_document;
 
@@ -557,7 +557,7 @@ impl DynamicRouter {
         operation_resources: &OperationResources,
         bulk_data_categories: &BulkDataCategories,
     ) -> axum::Router {
-        create_trace_layer(
+        request_log::layer(
             router
                 .layer(axum::Extension(data_resources.clone()))
                 .layer(axum::Extension(operation_resources.clone()))

@@ -96,10 +96,11 @@ Request summary
 ^^^^^^^^^^^^^^^
 
 Every HTTP request ends with exactly one line, at ``INFO`` for 2xx and 4xx,
-``WARN`` for 502 and 504 and ``ERROR`` for other 5xx. It contains method, route,
-status, duration and request id, and if known the ECU, the service, the NRC and
-the error message. The request id is taken from the ``X-Request-Id`` header, or
-generated if the header is missing. Health checks are logged at ``TRACE`` only.
+``WARN`` for 502, 503 and 504 and ``ERROR`` for other 5xx. It contains method,
+path, status, duration and request id, and for failed requests the error message
+and, for negative responses, the NRC and SID. The request id is taken from the
+``X-Request-Id`` header, or generated if the header is missing, and returned in
+the response. Health checks are logged at ``TRACE`` only.
 
 Messages
 ^^^^^^^^
@@ -122,6 +123,11 @@ Helper functions get no span, or one at ``TRACE``. Span fields are few and
 short (``skip_all`` and explicit fields), because terminal and DLT print them
 with every event. A span of a long running task started by a request is linked
 to the request span.
+
+If a client sends a W3C ``traceparent`` header, the request span continues the
+trace of the client, so the CDA spans appear in the trace of the client. As
+defined by W3C trace context, a client that does not sample its trace (flags
+``00``) disables the export of the CDA spans of the request too.
 
 Every span that starts a DLT context carries ``dlt_context = dlt_ctx!("...")``.
 Custom ``target`` values are not used, so that ``RUST_LOG`` filtering by module

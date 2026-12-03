@@ -23,6 +23,8 @@ use tracing_subscriber::{
 mod otel;
 pub use otel::{OtelConfig, OtelGuard};
 pub mod subscriber;
+mod trace_context;
+pub use trace_context::set_remote_parent;
 
 const DEFAULT_LOG_FILE_NAME: &str = "opensovd-cda.log";
 const DEFAULT_LOG_FILE_PATH: &str = "/var/log/opensovd-cda";
@@ -148,10 +150,11 @@ pub fn otel_filter(config: &OtelConfig) -> Result<EnvFilter, TracingSetupError> 
 
 /// Adds `filter` to `layer`. With the `tokio-tracing` feature, the runtime
 /// instrumentation of tokio is excluded, it is meant for tokio-console only.
-fn filtered<S, L>(layer: L, filter: EnvFilter) -> BoxedLayer<S>
+fn filtered<S, L, F>(layer: L, filter: F) -> BoxedLayer<S>
 where
     S: tracing_core::Subscriber + for<'a> LookupSpan<'a>,
     L: Layer<S> + Send + Sync + 'static,
+    F: tracing_subscriber::layer::Filter<S> + Send + Sync + 'static,
 {
     #[cfg(feature = "tokio-tracing")]
     let filter = tracing_subscriber::filter::FilterExt::and(

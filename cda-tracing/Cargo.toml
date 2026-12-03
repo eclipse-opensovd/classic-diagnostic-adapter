@@ -26,6 +26,7 @@ workspace = true
 path = "src/lib.rs"
 
 [dependencies]
+http = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true }

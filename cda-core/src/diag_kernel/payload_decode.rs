@@ -98,7 +98,6 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
     /// Will return `Err` in cases where the payload doesn't match the expected UDS response, or if
     /// elements of the response cannot be correctly mapped from the raw data.
     #[tracing::instrument(
-        target = "convert_from_uds",
         skip_all,
         fields(
             ecu_name = self.ecu_name,
@@ -107,7 +106,6 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
-        err
     )]
     #[allow(
         clippy::too_many_lines,
@@ -291,7 +289,6 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
     }
 
     #[tracing::instrument(
-        target = "convert_request_from_uds",
         skip_all,
         fields(
             ecu_name = self.ecu_name,
@@ -300,7 +297,6 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
-        err
     )]
     async fn convert_request_from_uds(
         &self,

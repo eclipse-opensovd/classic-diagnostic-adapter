@@ -1008,7 +1008,7 @@ fn is_connectivity_failure(error: &DiagServiceError) -> bool {
 
 #[async_trait]
 impl<S: EcuGateway, T: EcuManager> UdsVariant for UdsManager<S, T> {
-    #[tracing::instrument(skip_all, err,
+    #[tracing::instrument(skip_all,
         fields(
             ecu_name = %ecu_name,
             dlt_context = dlt_ctx!("UDS")
@@ -1025,7 +1025,7 @@ impl<S: EcuGateway, T: EcuManager> UdsVariant for UdsManager<S, T> {
         Ok(status)
     }
 
-    #[tracing::instrument(skip_all, err,
+    #[tracing::instrument(skip_all,
         fields(
             ecu_name = %ecu_name,
             dlt_context = dlt_ctx!("UDS")
