@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Marks PRs without any activity (pushes, comments, reviews, edits, label
+# changes) as stale and removes the label again on the next run after any
+# activity. Stale PRs are never closed automatically. The other label workflows
+# only change labels when the state differs, so they do not reset the idle time
+# without a reason.
+
+name: PR Stale Label
+
+on:
+  schedule:
+    - cron: "45 3 * * *" # Daily at 03:45 UTC
+  workflow_dispatch:
+
+env:
+  STALE_LABEL: stale
+  DAYS_BEFORE_STALE: 14
+
+permissions:
+  actions: write # the action keeps its state in the actions cache
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  update-stale-label:
+    runs-on: ubuntu-latest
+    name: "Update stale label"
+    steps:
+      - name: Update stale label
+        uses: actions/stale@v11.0.0
+        with:
+          days-before-issue-stale: -1
+          days-before-issue-close: -1
+          days-before-pr-stale: ${{ env.DAYS_BEFORE_STALE }}
+          days-before-pr-close: -1
+          stale-pr-label: ${{ env.STALE_LABEL }}
+          remove-pr-stale-when-updated: true
+          operations-per-run: 200

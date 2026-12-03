@@ -95,23 +95,30 @@ jobs:
               }
             }
 
+            // Returns the mergeable state together with the current labels, so the label is only
+            // touched when it actually changes. Every label change counts as PR activity.
             async function getMergeableState(prNumber) {
+              let labels = [];
               for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
                 const { repository } = await github.graphql(`
                   query($owner: String!, $repo: String!, $pr: Int!) {
                     repository(owner: $owner, name: $repo) {
-                      pullRequest(number: $pr) { mergeable }
+                      pullRequest(number: $pr) {
+                        mergeable
+                        labels(first: 100) { nodes { name } }
+                      }
                     }
                   }
                 `, { owner, repo, pr: prNumber });
 
                 const state = repository.pullRequest.mergeable;
-                if (state !== 'UNKNOWN') return state;
+                labels = repository.pullRequest.labels.nodes.map(l => l.name.toLowerCase());
+                if (state !== 'UNKNOWN') return { state, labels };
 
                 core.info(`#${prNumber}: mergeable state UNKNOWN (attempt ${attempt}/${MAX_ATTEMPTS})`);
                 if (attempt < MAX_ATTEMPTS) await sleep(RETRY_DELAY_MS);
               }
-              return 'UNKNOWN';
+              return { state: 'UNKNOWN', labels };
             }
 
             async function listOpenPrs(base) {
@@ -172,11 +179,12 @@ jobs:
             core.info(`Checking ${prNumbers.length} PR(s): ${prNumbers.join(', ')}`);
 
             for (const prNumber of prNumbers) {
-              const state = await getMergeableState(prNumber);
+              const { state, labels } = await getMergeableState(prNumber);
+              const hasLabel = labels.includes(MERGE_CONFLICT);
               if (state === 'CONFLICTING') {
-                await addLabel(prNumber, MERGE_CONFLICT);
+                if (!hasLabel) await addLabel(prNumber, MERGE_CONFLICT);
               } else if (state === 'MERGEABLE') {
-                await removeLabel(prNumber, MERGE_CONFLICT);
+                if (hasLabel) await removeLabel(prNumber, MERGE_CONFLICT);
               } else {
                 core.warning(`#${prNumber}: mergeable state still UNKNOWN, leaving label unchanged`);
               }

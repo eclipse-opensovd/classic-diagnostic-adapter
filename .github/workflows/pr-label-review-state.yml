@@ -96,6 +96,7 @@ jobs:
                 return;
               }
               prNumber = pr.number;
+              prLabels = pr.labels.map(l => l.name.toLowerCase());
             } else {
               let event;
               try {
@@ -131,7 +132,10 @@ jobs:
 
             core.info(`Processing PR #${prNumber} (${eventName ?? run.name}${action ? `/${action}` : ''})`);
 
+            // Labels are only touched when they actually change, since every label change
+            // counts as PR activity (e.g. for the stale label).
             async function addLabel(label) {
+              if (prLabels.includes(label)) return;
               try {
                 await github.rest.issues.addLabels({
                   owner,
@@ -139,6 +143,7 @@ jobs:
                   issue_number: prNumber,
                   labels: [label],
                 });
+                prLabels.push(label);
                 core.info(`Added label: "${label}"`);
               } catch (e) {
                 core.warning(`Failed to add label "${label}": ${e.message}`);
@@ -146,6 +151,7 @@ jobs:
             }
 
             async function removeLabel(label) {
+              if (!prLabels.includes(label)) return;
               try {
                 await github.rest.issues.removeLabel({
                   owner,
@@ -153,6 +159,7 @@ jobs:
                   issue_number: prNumber,
                   name: label,
                 });
+                prLabels = prLabels.filter(l => l !== label);
                 core.info(`Removed label: "${label}"`);
               } catch (e) {
                 if (e.status !== 404) {
@@ -168,7 +175,7 @@ jobs:
             }
 
             // The trigger ran for the current head, so its workflow runs are no longer awaiting approval.
-            if (prLabels.includes(NEEDS_WORKFLOW_APPROVAL) && run.head_sha === prHeadSha) {
+            if (run.head_sha === prHeadSha) {
               await removeLabel(NEEDS_WORKFLOW_APPROVAL);
             }
 
