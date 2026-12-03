@@ -32,8 +32,16 @@ jobs:
     uses: ./.github/workflows/tool-versions.yml
 
   bazel:
-    name: Bazel (Ubuntu)
-    runs-on: ubuntu-26.04
+    name: Bazel (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu
+            runner: ubuntu-26.04
+          - name: macOS
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6.1.0
@@ -42,6 +50,7 @@ jobs:
       - name: Install Bazelisk
         uses: bazelbuild/setup-bazelisk@v3.0.0
       - name: Verify Bazel configuration
+        if: runner.os == 'Linux'
         run: make bazel-check
       - name: Build Bazel targets
         run: make bazel-build
