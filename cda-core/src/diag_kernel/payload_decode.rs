@@ -270,14 +270,16 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
         } else {
             // Returning a response here, because even valid databases may not define a
             // response for a service, especially not every negative response.
-            tracing::debug!(
-                service = %diag_service.name,
-                sid = %format_args!("{sid:#04x}"),
-                "No response defined in the database, returning the raw response"
-            );
             let response_type = if *response_first_byte == service_ids::NEGATIVE_RESPONSE {
                 DiagServiceResponseType::Negative
             } else {
+                // Negative responses are usually undefined and already logged with their NRC
+                // by the transport, so only a positive one is worth noting.
+                tracing::debug!(
+                    service = %diag_service.name,
+                    sid = %format_args!("{sid:#04x}"),
+                    "No response defined in the database, returning the raw response"
+                );
                 DiagServiceResponseType::Positive
             };
             Ok(DiagServiceResponseStruct {
