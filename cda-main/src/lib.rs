@@ -740,6 +740,7 @@ pub struct TracingGuards {
 /// # Errors
 /// Returns [`TracingSetupError`] if subscriber or exporter initialization fails.
 pub fn setup_tracing(config: &Configuration) -> Result<TracingGuards, TracingSetupError> {
+    cda_interfaces::util::tracing::set_log_sensitive_data(config.logging.log_sensitive_data);
     let tracing = cda_tracing::new();
     let mut layers = vec![];
     layers.push(cda_tracing::new_term_subscriber(&config.logging)?);

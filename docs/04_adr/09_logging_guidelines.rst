@@ -116,6 +116,12 @@ Messages
   address of a gateway are told apart only by variant detection.
 * Secrets (security access keys and seeds, authentication data, tokens) are
   never logged.
+* Data that may contain customer data, like the payload of UDS messages (e.g. the
+  VIN) or HTTP bodies, is only logged if ``logging.log_sensitive_data`` is
+  enabled (default ``false``, for development only). Otherwise UDS messages are
+  logged with their SID and identifier only (``62F190..(20 bytes, redacted)``)
+  and HTTP bodies are not logged. If enabled, request and response bodies of
+  known, small size are logged at ``DEBUG``.
 
 Spans
 ^^^^^
