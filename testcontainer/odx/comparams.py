@@ -22,6 +22,7 @@ def generate_comparam_refs(
     database: Database,
     tester_present_message: str | None = None,
     tester_present_req_resp: str | None = None,
+    tester_present_time: str | None = None,
 ) -> list[ComparamInstance]:
     refs = []
 
@@ -100,6 +101,14 @@ def generate_comparam_refs(
                 ComparamInstance(
                     value=tester_present_req_resp,
                     spec_ref=ref(uds.comparams["CP_TesterPresentReqResp"]),
+                    protocol_snref=protocol_snref,
+                )
+            )
+        if tester_present_time is not None:
+            refs.append(
+                ComparamInstance(
+                    value=tester_present_time,
+                    spec_ref=ref(uds.comparams["CP_TesterPresentTime"]),
                     protocol_snref=protocol_snref,
                 )
             )
