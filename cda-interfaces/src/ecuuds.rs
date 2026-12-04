@@ -1032,7 +1032,7 @@ pub mod mock {
         impl UdsQuery for UdsEcu {
             async fn get_ecus(&self) -> Vec<String>;
             async fn get_physical_ecus(&self) -> Vec<String>;
-                    async fn get_ecus_with_sds(
+            async fn get_ecus_with_sds(
                 &self,
                 physical_only: bool,
                 sd: &SdBoolMappings) -> Vec<String>;
