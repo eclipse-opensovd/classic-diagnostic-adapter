@@ -403,7 +403,11 @@ where
             _otel: None,
         }
     };
-    tracing::info!("Starting CDA - version {}", cda_version());
+    tracing::info!(
+        version = cda_version(),
+        opensovd_cda_version = env!("CARGO_PKG_VERSION"),
+        "Starting CDA"
+    );
     // Emitted here rather than in `validate_sanity`, which runs before tracing is set up.
     config
         .database

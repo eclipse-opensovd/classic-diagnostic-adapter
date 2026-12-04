@@ -31,6 +31,7 @@ use cda_interfaces::{
 };
 use cda_plugin_security::{Claims, SecurityPlugin};
 use tokio::{sync::oneshot, time::Instant};
+use tracing::Instrument as _;
 
 use super::super::{
     AcquisitionGuard, ActiveLock, ApiError, DefunctLock, ErrorWrapper, EvaluatedMetadata,
@@ -152,6 +153,9 @@ pub(crate) async fn delete_handler(
         }
     };
     let (removed, cleanups) = removed;
+    for lock in &removed {
+        tracing::info!(lock_id = %lock.id, scope = %lock.scope, "Lock released");
+    }
     let policy = Arc::clone(&locks.priority_policy);
     let events: Vec<_> = removed
         .iter()
@@ -298,6 +302,12 @@ pub(in crate::sovd::locks) async fn run_acquisition_transaction<T: UdsEcu>(
         }
     }
     acquisition.finish();
+    tracing::info!(
+        lock_id = %new_lock.id,
+        scope = %new_lock.scope,
+        preempted = preempted_locks.len(),
+        "Lock acquired"
+    );
     finish_acquisition_transaction(
         &locks,
         &new_lock,
@@ -385,38 +395,42 @@ pub(crate) async fn post_handler<T: UdsEcu + Clone>(
     let (sender, receiver) = oneshot::channel();
     // Own transaction guards in a detached task so request cancellation cannot
     // interrupt commit, rollback, or reservation release.
-    cda_interfaces::spawn_named!("lock-acquisition", async move {
-        let result = match create_lock(&uds, request, &locks, coverage).await {
-            Ok((new_lock, cleanup, tester_present)) => {
-                let expiration_target = match Locks::expiration_target(&new_lock) {
-                    Ok(target) => target,
-                    Err(error) => {
-                        rollback_preemption(pending, &locks).await;
-                        acquisition.finish();
-                        let _ = sender.send(Err(error));
-                        return;
-                    }
-                };
-                run_acquisition_transaction(
-                    uds,
-                    locks,
-                    acquisition,
-                    pending,
-                    new_lock,
-                    cleanup,
-                    tester_present,
-                    expiration_target,
-                )
-                .await
-            }
-            Err(error) => {
-                rollback_preemption(pending, &locks).await;
-                acquisition.finish();
-                Err(error)
-            }
-        };
-        let _ = sender.send(result);
-    });
+    cda_interfaces::spawn_named!(
+        "lock-acquisition",
+        async move {
+            let result = match create_lock(&uds, request, &locks, coverage).await {
+                Ok((new_lock, cleanup, tester_present)) => {
+                    let expiration_target = match Locks::expiration_target(&new_lock) {
+                        Ok(target) => target,
+                        Err(error) => {
+                            rollback_preemption(pending, &locks).await;
+                            acquisition.finish();
+                            let _ = sender.send(Err(error));
+                            return;
+                        }
+                    };
+                    run_acquisition_transaction(
+                        uds,
+                        locks,
+                        acquisition,
+                        pending,
+                        new_lock,
+                        cleanup,
+                        tester_present,
+                        expiration_target,
+                    )
+                    .await
+                }
+                Err(error) => {
+                    rollback_preemption(pending, &locks).await;
+                    acquisition.finish();
+                    Err(error)
+                }
+            };
+            let _ = sender.send(result);
+        }
+        .instrument(tracing::Span::current())
+    );
     match receiver.await.unwrap_or_else(|_| {
         Err(ApiError::InternalServerError(Some(
             "Lock acquisition transaction stopped unexpectedly".to_owned(),

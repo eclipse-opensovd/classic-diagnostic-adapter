@@ -116,6 +116,9 @@ impl Locks {
                     Err(()) => reservation.finish(),
                 }
             };
+            for lock in &removed {
+                tracing::info!(lock_id = %lock.id, scope = %lock.scope, "Lock expired");
+            }
             let events: Vec<_> = removed
                 .iter()
                 .map(|lock| LockLifecycleEvent::Expired {

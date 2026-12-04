@@ -1022,6 +1022,11 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 } else {
                     tracing::debug!(ecu_name = %self.ecu_name, "Variant unchanged: {variant_name}");
                 }
+                if ecu_state.connectivity == Connectivity::Offline
+                    && connectivity != Connectivity::Offline
+                {
+                    tracing::info!(ecu_name = %self.ecu_name, "ECU online, it answered variant detection");
+                }
                 ecu_state.connectivity = connectivity;
                 ecu_state.variant_state = VariantState::Detected {
                     name: variant.name.clone(),
