@@ -31,7 +31,7 @@ const CACHE_LIFETIME: Duration = Duration::from_secs(60 * 5);
 pub struct EmbeddedFileStore {
     mdd_path: String,
     files: Arc<RwLock<HashMap<String, CacheEntry>>>,
-    expiry: Option<tokio::task::JoinHandle<()>>,
+    expiry: tokio::task::JoinHandle<()>,
 }
 
 struct CacheEntry {
@@ -40,6 +40,14 @@ struct CacheEntry {
 }
 
 impl EmbeddedFileStore {
+    /// Creates a store and starts automatic cache expiry.
+    ///
+    /// The task drops payloads that have not been accessed for `CACHE_LIFETIME`
+    /// and is aborted when the store is dropped. Its name is observability only,
+    /// so a path without a file name uses a placeholder.
+    ///
+    /// # Panics
+    /// Panics if called outside a Tokio runtime.
     #[tracing::instrument(skip_all,
         fields(
             dlt_context = dlt_ctx!("DB"),
@@ -62,38 +70,17 @@ impl EmbeddedFileStore {
                 .collect::<HashMap<_, _>>(),
         ));
 
-        Self {
-            mdd_path,
-            files,
-            expiry: None,
-        }
-    }
-
-    /// Starts the cache expiry task, which drops payloads that have not been
-    /// accessed for `CACHE_LIFETIME`.
-    ///
-    /// Separate from [`Self::new`], so a store can be built outside a tokio
-    /// runtime; only the production load path starts the task. The task holds a
-    /// strong handle to the cache because its lifetime is bounded by the
-    /// store's: [`Drop`] aborts it, so teardown happens at the point the store
-    /// is dropped instead of at some later tick.
-    ///
-    /// The task name is observability only, so a path with no file name falls
-    /// back to a placeholder rather than costing the caller its ECU database.
-    #[must_use]
-    pub fn with_expiry(mut self) -> Self {
-        let mdd_name = Path::new(&self.mdd_path).file_name().map_or_else(
+        let mdd_name = Path::new(&mdd_path).file_name().map_or_else(
             || "unnamed".to_owned(),
             |name| name.to_string_lossy().into_owned(),
         );
-        let files = Arc::clone(&self.files);
-        self.expiry = Some(cda_interfaces::spawn_named!(
-            &format!("embedded-files-cache-{mdd_name}"),
-            async move {
+        let expiry_files = Arc::clone(&files);
+        let expiry =
+            cda_interfaces::spawn_named!(&format!("embedded-files-cache-{mdd_name}"), async move {
                 loop {
                     let next_expiration = {
                         let now = Instant::now();
-                        let mut files_lock = files.write().await;
+                        let mut files_lock = expiry_files.write().await;
                         files_lock
                             .values_mut()
                             .filter_map(|entry| {
@@ -124,9 +111,13 @@ impl EmbeddedFileStore {
                     };
                     cda_interfaces::util::tokio_ext::sleep_for(sleep_time).await;
                 }
-            }
-        ));
-        self
+            });
+
+        Self {
+            mdd_path,
+            files,
+            expiry,
+        }
     }
 
     /// Drops every cached payload, without waiting for it to expire.
@@ -143,9 +134,7 @@ impl EmbeddedFileStore {
 
 impl Drop for EmbeddedFileStore {
     fn drop(&mut self) {
-        if let Some(task) = self.expiry.take() {
-            task.abort();
-        }
+        self.expiry.abort();
     }
 }
 
@@ -178,5 +167,79 @@ impl cda_interfaces::mdd_chunks::EmbeddedFiles for EmbeddedFileStore {
                 ))
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cda_interfaces::mdd_chunks::{ChunkType, EmbeddedFiles};
+
+    use super::*;
+
+    fn cached_chunk(name: &str, data: &'static [u8]) -> Chunk {
+        Chunk {
+            payload: Some(Bytes::from_static(data)),
+            meta_data: ChunkMetaData {
+                type_: ChunkType::EmbeddedFile,
+                name: name.to_owned(),
+                uncompressed_size: u64::try_from(data.len()).expect("chunk size"),
+                content_type: None,
+            },
+            index: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn release_clears_cached_payloads_and_access_times() {
+        let store = EmbeddedFileStore::new(
+            String::new(),
+            vec![
+                cached_chunk("one", b"first"),
+                cached_chunk("two", b"second"),
+            ],
+        );
+        let files = store.list().await;
+        assert_eq!(files.len(), 2);
+        for id in files.keys() {
+            store.get(id).await.expect("cached file");
+        }
+
+        {
+            let entries = store.files.read().await;
+            assert!(
+                entries.values().all(|entry| {
+                    entry.chunk.payload.is_some() && entry.last_accessed.is_some()
+                })
+            );
+        }
+
+        store.release().await;
+
+        let entries = store.files.read().await;
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .values()
+                .all(|entry| { entry.chunk.payload.is_none() && entry.last_accessed.is_none() })
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_store_cancels_expiry_task() {
+        let store = EmbeddedFileStore::new(String::new(), Vec::new());
+        let task = store.expiry.abort_handle();
+        let files = Arc::downgrade(&store.files);
+        assert!(!task.is_finished());
+
+        drop(store);
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("expiry task cancelled");
+        assert!(files.upgrade().is_none());
     }
 }

@@ -487,9 +487,10 @@ fn load_ecu_from_file<S: SecurityPlugin>(
     };
     // Built here so the handle is stored on the manager itself: a separate map
     // keyed by ECU name has no way to stay in sync with the manager.
-    let embedded_files = Arc::new(
-        EmbeddedFileStore::new(ctx.mdd_path.clone(), extract_file_chunks(proto_data)).with_expiry(),
-    );
+    let embedded_files = Arc::new(EmbeddedFileStore::new(
+        ctx.mdd_path.clone(),
+        extract_file_chunks(proto_data),
+    ));
     create_ecu_manager(
         diag_database,
         protocol,
