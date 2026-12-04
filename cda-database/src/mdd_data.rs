@@ -523,3 +523,92 @@ fn verify_mdd_chunk_checksums(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_mdd(dir: &std::path::Path, chunks: Vec<fileformat::Chunk>) -> String {
+        let mdd = fileformat::MddFile {
+            ecu_name: "ECU".to_owned(),
+            chunks,
+            ..Default::default()
+        };
+        let mut bytes = file_magic_bytes().to_vec();
+        bytes.extend_from_slice(&mdd.encode_to_vec());
+        let path = dir.join("ecu.mdd");
+        std::fs::write(&path, bytes).expect("write MDD file");
+        path.to_string_lossy().into_owned()
+    }
+
+    fn embedded(name: &str, data: &'static [u8]) -> fileformat::Chunk {
+        fileformat::Chunk {
+            r#type: ChunkDataType::EmbeddedFile as i32,
+            name: Some(name.to_owned()),
+            data: Some(Bytes::from_static(data)),
+            ..Default::default()
+        }
+    }
+
+    fn chunk_at(index: usize, type_: ChunkType, name: &str) -> Chunk {
+        Chunk {
+            payload: None,
+            meta_data: ChunkMetaData {
+                type_,
+                name: name.to_owned(),
+                uncompressed_size: 0,
+                content_type: None,
+            },
+            index,
+        }
+    }
+
+    #[test]
+    fn chunks_sharing_type_and_name_keep_their_own_payload() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_mdd(
+            dir.path(),
+            vec![
+                embedded("same.bin", b"first"),
+                embedded("same.bin", b"second"),
+            ],
+        );
+        let mut first = chunk_at(0, ChunkType::EmbeddedFile, "same.bin");
+        let mut second = chunk_at(1, ChunkType::EmbeddedFile, "same.bin");
+        assert_eq!(
+            load_chunk(&mut first, &path).expect("first chunk"),
+            &Bytes::from_static(b"first")
+        );
+        assert_eq!(
+            load_chunk(&mut second, &path).expect("second chunk"),
+            &Bytes::from_static(b"second")
+        );
+    }
+
+    #[test]
+    fn mismatched_type_or_name_at_position_is_missing_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_mdd(dir.path(), vec![embedded("same.bin", b"first")]);
+        let mut wrong_type = chunk_at(0, ChunkType::CodeFile, "same.bin");
+        assert!(matches!(
+            load_chunk(&mut wrong_type, &path),
+            Err(MddError::MissingData(_))
+        ));
+        let mut wrong_name = chunk_at(0, ChunkType::EmbeddedFile, "other.bin");
+        assert!(matches!(
+            load_chunk(&mut wrong_name, &path),
+            Err(MddError::MissingData(_))
+        ));
+    }
+
+    #[test]
+    fn position_past_the_end_is_missing_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_mdd(dir.path(), vec![embedded("same.bin", b"first")]);
+        let mut past_end = chunk_at(1, ChunkType::EmbeddedFile, "same.bin");
+        assert!(matches!(
+            load_chunk(&mut past_end, &path),
+            Err(MddError::MissingData(_))
+        ));
+    }
+}
