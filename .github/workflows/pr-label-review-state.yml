@@ -174,9 +174,15 @@ jobs:
               return;
             }
 
-            // The trigger ran for the current head, so its workflow runs are no longer awaiting approval.
-            if (run.head_sha === prHeadSha) {
-              await removeLabel(NEEDS_WORKFLOW_APPROVAL);
+            // Runs can be approved individually, so only remove the label once no run
+            // for the current head is awaiting approval anymore.
+            if (run.head_sha === prHeadSha && prLabels.includes(NEEDS_WORKFLOW_APPROVAL)) {
+              const { data: pending } = await github.rest.actions.listWorkflowRunsForRepo({
+                owner, repo, head_sha: prHeadSha, status: 'action_required', per_page: 1,
+              });
+              if (pending.total_count === 0) {
+                await removeLabel(NEEDS_WORKFLOW_APPROVAL);
+              }
             }
 
             const { data: reviews } = await github.rest.pulls.listReviews({
