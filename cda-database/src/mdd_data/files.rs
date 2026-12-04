@@ -22,7 +22,7 @@ use cda_interfaces::{
     HashMap, dlt_ctx,
     mdd_chunks::{Chunk, ChunkMetaData, MddError},
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 
 use crate::mdd_data::load_chunk;
 
@@ -31,6 +31,7 @@ const CACHE_LIFETIME: Duration = Duration::from_secs(60 * 5);
 pub struct EmbeddedFileStore {
     mdd_path: String,
     files: Arc<RwLock<HashMap<String, CacheEntry>>>,
+    release_requested: Arc<Notify>,
     expiry: tokio::task::JoinHandle<()>,
 }
 
@@ -75,6 +76,8 @@ impl EmbeddedFileStore {
             |name| name.to_string_lossy().into_owned(),
         );
         let expiry_files = Arc::clone(&files);
+        let release_requested = Arc::new(Notify::new());
+        let expiry_release_requested = Arc::clone(&release_requested);
         let expiry =
             cda_interfaces::spawn_named!(&format!("embedded-files-cache-{mdd_name}"), async move {
                 loop {
@@ -109,26 +112,32 @@ impl EmbeddedFileStore {
                     } else {
                         CACHE_LIFETIME
                     };
-                    cda_interfaces::util::tokio_ext::sleep_for(sleep_time).await;
+                    if tokio::time::timeout(sleep_time, expiry_release_requested.notified())
+                        .await
+                        .is_ok()
+                    {
+                        for entry in expiry_files.write().await.values_mut() {
+                            entry.last_accessed = None;
+                            entry.chunk.payload = None;
+                        }
+                    }
                 }
             });
-
         Self {
             mdd_path,
             files,
+            release_requested,
             expiry,
         }
     }
 
-    /// Drops every cached payload, without waiting for it to expire.
+    /// Requests the expiry task to drop every cached payload.
     ///
-    /// Called when the owning `EcuManager` unloads its database, so everything
-    /// derived from one MDD is released at the same point.
-    pub async fn release(&self) {
-        for entry in self.files.write().await.values_mut() {
-            entry.last_accessed = None;
-            entry.chunk.payload = None;
-        }
+    /// Called when the owning `EcuManager` unloads its database. The request
+    /// does not wait for an in-flight load; eviction happens asynchronously and
+    /// can also clear payloads cached after the request.
+    pub fn request_release(&self) {
+        self.release_requested.notify_one();
     }
 }
 
@@ -189,8 +198,27 @@ mod tests {
         }
     }
 
+    async fn wait_for_release(store: &EmbeddedFileStore) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if store
+                    .files
+                    .read()
+                    .await
+                    .values()
+                    .all(|entry| entry.chunk.payload.is_none() && entry.last_accessed.is_none())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cache release completed");
+    }
+
     #[tokio::test]
-    async fn release_clears_cached_payloads_and_access_times() {
+    async fn release_request_clears_cached_payloads_and_access_times() {
         let store = EmbeddedFileStore::new(
             String::new(),
             vec![
@@ -213,7 +241,8 @@ mod tests {
             );
         }
 
-        store.release().await;
+        store.request_release();
+        wait_for_release(&store).await;
 
         let entries = store.files.read().await;
         assert_eq!(entries.len(), 2);
@@ -222,6 +251,24 @@ mod tests {
                 .values()
                 .all(|entry| { entry.chunk.payload.is_none() && entry.last_accessed.is_none() })
         );
+    }
+
+    #[tokio::test]
+    async fn release_request_does_not_wait_for_busy_store() {
+        let store = EmbeddedFileStore::new(String::new(), vec![cached_chunk("one", b"first")]);
+        let mut entries = store.files.write().await;
+
+        store.request_release();
+        store.request_release();
+        tokio::task::yield_now().await;
+
+        let entry = entries.values_mut().next().expect("cached entry");
+        entry.last_accessed = Some(Instant::now());
+        entry.chunk.payload = Some(Bytes::from_static(b"new data"));
+        drop(entries);
+
+        wait_for_release(&store).await;
+        assert_eq!(store.files.read().await.len(), 1);
     }
 
     #[tokio::test]
