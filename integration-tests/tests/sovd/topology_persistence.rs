@@ -1025,14 +1025,13 @@ async fn restart_on_demand(env: &mut Lease) -> i32 {
 /// `None` while Docker has not delivered the startup line of the restarted
 /// CDA yet, so callers poll again.
 fn latest_cda_run(logs: &str) -> Option<&str> {
-    logs.rsplit_once("Starting CDA - version ")
-        .map(|(_, latest)| latest)
+    logs.rsplit_once("Starting CDA").map(|(_, latest)| latest)
 }
 
 #[test]
 fn latest_cda_run_excludes_previous_run() {
-    let logs = "Starting CDA - version old\nBroadcasting VIR\nStarting CDA - version new\nready";
-    assert_eq!(latest_cda_run(logs), Some("new\nready"));
+    let logs = "Starting CDA version=old\nBroadcasting VIR\nStarting CDA version=new\nready";
+    assert_eq!(latest_cda_run(logs), Some(" version=new\nready"));
     assert_eq!(latest_cda_run("Broadcasting VIR"), None);
 }
 

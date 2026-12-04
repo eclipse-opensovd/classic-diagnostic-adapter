@@ -70,9 +70,11 @@ Levels
        exhausted, gateway connection lost, flash transfer aborted.
    * - ``INFO``
      - One short line per completed request and rare state changes.
-     - Request summary, startup summary, gateway connected, ECU online or
-       offline, variant changed, session or security access changed, lock
-       acquired or released, start and end of a flash transfer.
+     - Request summary, startup summary (versions, one line per loaded MDD with
+       ECU and revision), gateway connected, ECU online or offline, variant
+       changed, session or security access changed, communication enabled or
+       disabled, health changed, lock acquired or released, start and end of a
+       flash transfer.
    * - ``DEBUG``
      - Decisions and one line per diagnostic exchange.
      - UDS request and response, single ``0x78``/``0x21``/``0x94`` repetitions,

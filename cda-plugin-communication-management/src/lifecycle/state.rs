@@ -398,8 +398,14 @@ impl CommunicationStateData {
             }
         };
         self.phase = match &result {
-            Ok(()) => LifecyclePhase::DisabledExclusive(owner),
-            Err(failure) => LifecyclePhase::Error(failure.clone()),
+            Ok(()) => {
+                tracing::info!(teardown = owner.tears_down, "Communication disabled");
+                LifecyclePhase::DisabledExclusive(owner)
+            }
+            Err(failure) => {
+                tracing::warn!(%failure, "Disabling communication failed");
+                LifecyclePhase::Error(failure.clone())
+            }
         };
         result
     }
@@ -439,6 +445,10 @@ impl CommunicationStateData {
         attempt: &OperationResultReceiver,
     ) -> Result<CommunicationState, CommunicationOperationFailure> {
         self.validate_attempt(kind.operation(), attempt)?;
+        match &result {
+            Ok(_) => tracing::info!(?kind, "Communication enabled"),
+            Err(failure) => tracing::warn!(?kind, %failure, "Enabling communication failed"),
+        }
         self.phase = match &result {
             Ok(_) => LifecyclePhase::Enabled(EnabledActivity::Idle),
             Err(failure) if kind == ActivationKind::Resume => {
