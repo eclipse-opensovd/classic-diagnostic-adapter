@@ -55,6 +55,10 @@ pub enum TracingSetupError {
 pub struct LoggingConfig {
     /// strftime-compatible format string for log timestamps.
     pub timestamp_format: String,
+    /// Whether data that may contain customer data is logged, like the payload of UDS
+    /// messages (e.g. the VIN) and the bodies of HTTP requests and responses at DEBUG.
+    /// For development only. Seeds, keys and tokens are never logged.
+    pub log_sensitive_data: bool,
     /// File-based logging configuration.
     pub log_file_config: LogFileConfig,
     /// OpenTelemetry tracing and metrics export configuration.
@@ -323,6 +327,7 @@ impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
             timestamp_format: "%T%.3f".to_owned(),
+            log_sensitive_data: false,
             log_file_config: LogFileConfig::default(),
             otel: OtelConfig::default(),
             #[cfg(feature = "tokio-tracing")]

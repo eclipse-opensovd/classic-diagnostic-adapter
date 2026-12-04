@@ -886,6 +886,10 @@
 
 # Logging, file output, and tracing backend settings.
 [logging]
+# Whether data that may contain customer data is logged, like the payload of UDS
+# messages (e.g. the VIN) and the bodies of HTTP requests and responses at DEBUG.
+# For development only. Seeds, keys and tokens are never logged.
+# log_sensitive_data = false
 # strftime-compatible format string for log timestamps.
 # timestamp_format = "%T%.3f"
 
