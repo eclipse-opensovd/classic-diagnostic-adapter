@@ -88,7 +88,7 @@ impl EmbeddedFileStore {
         );
         let files = Arc::clone(&self.files);
         self.expiry = Some(cda_interfaces::spawn_named!(
-            &format!("filemanager-cache-{mdd_name}"),
+            &format!("embedded-files-cache-{mdd_name}"),
             async move {
                 loop {
                     let next_expiration = {
