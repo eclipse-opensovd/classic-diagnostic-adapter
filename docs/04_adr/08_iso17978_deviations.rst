@@ -56,8 +56,10 @@ cannot be acquired because the scope is already locked by a different client
 (Table 241).
 
 **CDA.** Both cases answer **423 (Locked)** with ``error_code:
-precondition-not-fulfilled`` and, when a vendor policy denied the request,
-``vendor_code: lock-priority-denied``.
+vendor-specific`` and ``vendor_code: lock-owned-by-another-client``, or
+``vendor_code: lock-priority-denied`` when a vendor policy denied the request.
+A request for which no lock is held at all still answers 409 with
+``vendor_code: lock-required``.
 
 **Reason.** Existing clients depend on 423. It is also the more specific
 signal: it separates "locked by another client" from the other 409 causes in
