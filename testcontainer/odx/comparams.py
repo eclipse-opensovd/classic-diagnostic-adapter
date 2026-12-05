@@ -22,6 +22,7 @@ def generate_comparam_refs(
     database: Database,
     tester_present_message: str | None = None,
     tester_present_req_resp: str | None = None,
+    kline_target_address: int | None = None,
 ) -> list[ComparamInstance]:
     refs = []
 
@@ -83,10 +84,14 @@ def generate_comparam_refs(
 
     # Tester-present com-params are only emitted for ECUs that opt in, so other
     # ECUs exercise the CDA's config-default fallback path. They are emitted for
-    # both protocols, like the DoIP addresses above, because the CDA looks
-    # com-params up by its configured protocol (UDS_Ethernet_DoIP_DOBT by default).
+    # every protocol of the ECU, like the DoIP addresses above, because the CDA
+    # looks com-params up by its configured protocol (UDS_Ethernet_DoIP_DOBT by
+    # default).
     uds = database.comparam_subsets.get("ISO_14229_5")
-    for protocol_snref in ("UDS_Ethernet_DoIP", "UDS_Ethernet_DoIP_DOBT"):
+    protocol_snrefs = ["UDS_Ethernet_DoIP", "UDS_Ethernet_DoIP_DOBT"]
+    if kline_target_address is not None:
+        protocol_snrefs.append("KWP2000_KLine")
+    for protocol_snref in protocol_snrefs:
         if tester_present_message is not None:
             refs.append(
                 ComparamInstance(
@@ -101,6 +106,26 @@ def generate_comparam_refs(
                     value=tester_present_req_resp,
                     spec_ref=ref(uds.comparams["CP_TesterPresentReqResp"]),
                     protocol_snref=protocol_snref,
+                )
+            )
+
+    # K-Line com-params are only emitted for ECUs that opt in. They belong to the
+    # KWP2000_KLine protocol, which the CDA config selects per ECU, so the ECU
+    # keeps its DoIP addressing under the default protocol. The protocol also
+    # carries an application-layer timing that differs from the config default.
+    if kline_target_address is not None:
+        kline = database.comparam_subsets.get("ISO_14230_2").comparams
+        for spec, value in (
+            (kline["CP_PhysReqTargetAddr"], kline_target_address),
+            (kline["CP_FuncReqTargetAddr"], 0x33),
+            (kline["CP_TesterSourceAddress"], 0xF1),
+            (uds.comparams["CP_P6Max"], 2_000_000),
+        ):
+            refs.append(
+                ComparamInstance(
+                    value=str(value),
+                    spec_ref=ref(spec),
+                    protocol_snref="KWP2000_KLine",
                 )
             )
 

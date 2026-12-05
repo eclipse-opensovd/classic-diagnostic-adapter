@@ -91,6 +91,7 @@ override-macros = { workspace = true }
 linkme = { workspace = true }
 cda-plugin-security = { workspace = true, features = ["test-utils"] }
 cda-database = { workspace = true, features = ["database-builder"] }
+cda-interfaces = { workspace = true, features = ["test-utils"] }
 
 [build-dependencies]
 jiff = { workspace = true }

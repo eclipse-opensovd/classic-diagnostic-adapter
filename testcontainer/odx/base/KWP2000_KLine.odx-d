@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+
+<!--
+SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
+
+See the NOTICE file(s) distributed with this work for additional
+information regarding copyright ownership.
+
+This program and the accompanying materials are made available under the
+terms of the Apache License Version 2.0 which is available at
+https://www.apache.org/licenses/LICENSE-2.0
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<ODX MODEL-VERSION="2.2.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+     xsi:noNamespaceSchemaLocation="odx_2_2_0.xsd">
+    <DIAG-LAYER-CONTAINER ID="DLC.KWP2000_KLine">
+        <SHORT-NAME>KWP2000_KLine</SHORT-NAME>
+        <PROTOCOLS>
+            <PROTOCOL ID="PROTO.KWP2000_KLine">
+                <SHORT-NAME>KWP2000_KLine</SHORT-NAME>
+                <COMPARAM-SPEC-REF ID-REF="ISO_14230_3_on_ISO_14230_2" DOCREF="ISO_14230_3_on_ISO_14230_2"
+                                   DOCTYPE="COMPARAM-SPEC"/>
+                <PROT-STACK-SNREF SHORT-NAME="ISO_14230_3_on_ISO_14230_2"/>
+            </PROTOCOL>
+        </PROTOCOLS>
+    </DIAG-LAYER-CONTAINER>
+</ODX>

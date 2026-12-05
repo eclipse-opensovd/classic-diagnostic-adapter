@@ -111,6 +111,24 @@ pub(crate) fn cda_test_config_mixed(
     Ok(config)
 }
 
+/// `config` changed to select the `KWP2000_KLine` protocol of FSNR2000, whose
+/// MDD carries K-Line com-params next to its `DoIP` ones, and to drop its CAN
+/// mapping: no transport reaches a K-Line ECU yet.
+pub(crate) fn kline_test_config(mut config: Configuration) -> Configuration {
+    if let Some(can) = config.can.as_mut() {
+        can.ecu_mappings
+            .retain(|mapping| mapping.ecu_name != ECU_FSNR2000);
+    }
+    config.ecu.insert(
+        ECU_FSNR2000.to_owned(),
+        EcuConfig {
+            protocol: Some("KWP2000_KLine".to_owned()),
+            ..EcuConfig::default()
+        },
+    );
+    config
+}
+
 /// The configuration the CDA runs with inside its container, for the
 /// host-facing test `config`.
 ///
