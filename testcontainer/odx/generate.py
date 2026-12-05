@@ -177,6 +177,7 @@ def add_base_variant(
     sdgs: list[SpecialDataGroup] | None = None,
     tester_present_message: str | None = None,
     tester_present_req_resp: str | None = None,
+    kline_target_address: int | None = None,
 ):
     ecu_name = dlc.short_name
     doc_frags = dlc.odx_id.doc_fragments
@@ -191,6 +192,7 @@ def add_base_variant(
             database=database,
             tester_present_message=tester_present_message,
             tester_present_req_resp=tester_present_req_resp,
+            kline_target_address=kline_target_address,
         ),
         variant_type=DiagLayerType.BASE_VARIANT,
         parent_refs=[
@@ -223,6 +225,19 @@ def add_base_variant(
         diag_data_dictionary_spec=DiagDataDictionarySpec(),
         sdgs=sdgs or get_default_sdgs(dlc, ecu_name),
     )
+    if kline_target_address is not None:
+        base_variant.parent_refs.append(
+            ParentRef(
+                layer_ref=ref(
+                    OdxLinkId(
+                        local_id="PROTO.KWP2000_KLine",
+                        doc_fragments=(
+                            OdxDocFragment(doc_name="KWP2000_KLine", doc_type=DocType.CONTAINER),
+                        ),
+                    )
+                )
+            )
+        )
 
     add_functional_classes(base_variant)
     add_common_units(base_variant)
@@ -268,18 +283,27 @@ def generate_for_ecu(
     variants: list[tuple[str, int]],
     tester_present_message: str | None = None,
     tester_present_req_resp: str | None = None,
+    kline_target_address: int | None = None,
 ):
     print(f"Generating for {ecu_name}")
     database = Database()
     database.short_name = ecu_name
 
-    for odx_filename in (
+    odx_files = [
         "base/ISO_13400_2.odx-cs",
         "base/ISO_14229_5.odx-cs",
         "base/ISO_14229_5_on_ISO_13400_2.odx-c",
         "base/UDS_Ethernet_DoIP.odx-d",
         "base/UDS_Ethernet_DoIP_DOBT.odx-d",
-    ):
+    ]
+    if kline_target_address is not None:
+        odx_files += [
+            "base/ISO_14230_2.odx-cs",
+            "base/ISO_14230_3_on_ISO_14230_2.odx-c",
+            "base/KWP2000_KLine.odx-d",
+        ]
+
+    for odx_filename in odx_files:
         database.add_odx_file(odx_filename)
 
     # checks consistency for existing files
@@ -303,6 +327,7 @@ def generate_for_ecu(
         database=database,
         tester_present_message=tester_present_message,
         tester_present_req_resp=tester_present_req_resp,
+        kline_target_address=kline_target_address,
     )
 
     for variant_name, identification_pattern in variants:
@@ -458,12 +483,15 @@ generate_for_ecu(
     variants=[("App_1010", 0x001010)],
 )
 
+# FSNR2000 also carries K-Line com-params for the KWP2000_KLine protocol, which
+# the CDA config selects per ECU, see README.md.
 generate_for_ecu(
     ecu_name="FSNR2000",
     logical_address=0x2000,
     gateway_address=0x2000,
     functional_address=0xFFFF,
     variants=[("Boot_Variant", 0xFF0000), ("App_0101", 0x000101)],
+    kline_target_address=0x20,
 )
 
 # TMCC3000 - Time Machine Control Computer

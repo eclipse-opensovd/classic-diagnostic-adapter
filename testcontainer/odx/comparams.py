@@ -22,6 +22,7 @@ def generate_comparam_refs(
     database: Database,
     tester_present_message: str | None = None,
     tester_present_req_resp: str | None = None,
+    kline_target_address: int | None = None,
 ) -> list[ComparamInstance]:
     refs = []
 
@@ -101,6 +102,25 @@ def generate_comparam_refs(
                     value=tester_present_req_resp,
                     spec_ref=ref(uds.comparams["CP_TesterPresentReqResp"]),
                     protocol_snref=protocol_snref,
+                )
+            )
+
+    # K-Line com-params are only emitted for ECUs that opt in. They belong to the
+    # KWP2000_KLine protocol, which the CDA config selects per ECU, so the ECU
+    # keeps its DoIP addressing under the default protocol.
+    if kline_target_address is not None:
+        kline = database.comparam_subsets.get("ISO_14230_2").comparams
+        for name, value in (
+            ("CP_PhysReqTargetAddr", kline_target_address),
+            ("CP_FuncReqTargetAddr", 0x33),
+            ("CP_TesterSourceAddress", 0xF1),
+            ("CP_Baudrate", 10400),
+        ):
+            refs.append(
+                ComparamInstance(
+                    value=str(value),
+                    spec_ref=ref(kline[name]),
+                    protocol_snref="KWP2000_KLine",
                 )
             )
 
