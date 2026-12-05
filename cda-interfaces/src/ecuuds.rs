@@ -801,7 +801,7 @@ impl<T> UdsEcuDb for T where
               controlled"
 )]
 pub mod mock {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use async_trait::async_trait;
 
@@ -838,7 +838,12 @@ pub mod mock {
     }
 
     mockall::mock! {
-        pub UdsEcu {}
+        pub UdsEcu {
+            pub fn embedded_file_store(
+                &self,
+                ecu_name: &str,
+            ) -> Result<Arc<MockEmbeddedFiles>, DiagServiceError>;
+        }
 
         impl Clone for UdsEcu {
             fn clone(&self) -> Self;
@@ -872,6 +877,11 @@ pub mod mock {
                 payload: Vec<u8>,
                 timeout: Option<Duration>,
             ) -> Result<Vec<u8>, DiagServiceError>;
+        }
+
+        #[async_trait]
+        impl crate::Shutdown for UdsEcu {
+            async fn shutdown(&self);
         }
 
         #[async_trait]
@@ -1226,6 +1236,53 @@ pub mod mock {
         ) -> impl std::future::Future<Output = Result<SchemaDescription, DiagServiceError>> + Send
         {
             std::future::ready(Err(DiagServiceError::NotFound(String::new())))
+        }
+    }
+
+    use crate::mdd_chunks::{ChunkMetaData, EmbeddedFiles, EmbeddedFilesProvider, MddError};
+
+    /// An in-memory store for tests of embedded-file handlers.
+    pub struct MockEmbeddedFiles {
+        files: HashMap<String, (ChunkMetaData, bytes::Bytes)>,
+    }
+
+    impl MockEmbeddedFiles {
+        #[must_use]
+        pub fn new(files: HashMap<String, (ChunkMetaData, bytes::Bytes)>) -> Self {
+            Self { files }
+        }
+    }
+
+    impl EmbeddedFiles for MockEmbeddedFiles {
+        fn list(&self) -> impl Future<Output = HashMap<String, ChunkMetaData>> + Send {
+            std::future::ready(
+                self.files
+                    .iter()
+                    .map(|(id, (meta, _))| (id.clone(), meta.clone()))
+                    .collect(),
+            )
+        }
+
+        fn get(
+            &self,
+            id: &str,
+        ) -> impl Future<Output = Result<(ChunkMetaData, bytes::Bytes), MddError>> + Send {
+            std::future::ready(
+                self.files.get(id).cloned().ok_or_else(|| {
+                    MddError::InvalidParameter(format!("No file with name {id} found"))
+                }),
+            )
+        }
+    }
+
+    impl EmbeddedFilesProvider for MockUdsEcu {
+        type Files = MockEmbeddedFiles;
+
+        fn embedded_files(
+            &self,
+            ecu_name: &str,
+        ) -> impl Future<Output = Result<Arc<Self::Files>, DiagServiceError>> + Send {
+            std::future::ready(self.embedded_file_store(ecu_name))
         }
     }
 }

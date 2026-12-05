@@ -769,8 +769,8 @@ mod tests {
         }};
     }
 
-    #[test]
-    fn test_get_request_parameter_metadata_success() {
+    #[tokio::test]
+    async fn test_get_request_parameter_metadata_success() {
         use cda_interfaces::ParameterTypeMetadata;
 
         let ecu_manager = create_ecu_manager_with_parameter_metadata();
@@ -804,8 +804,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn test_get_request_parameter_metadata_service_not_found() {
+    #[tokio::test]
+    async fn test_get_request_parameter_metadata_service_not_found() {
         let ecu_manager = create_ecu_manager_with_parameter_metadata();
 
         let result = ecu_manager.get_request_parameter_metadata("NonExistentService");
@@ -813,8 +813,8 @@ mod tests {
         assert!(matches!(result, Err(DiagServiceError::NotFound(_))));
     }
 
-    #[test]
-    fn test_get_mux_cases_for_service_success() {
+    #[tokio::test]
+    async fn test_get_mux_cases_for_service_success() {
         let (ecu_manager, _, _) = create_ecu_manager_with_mux_service(None, None, None);
 
         let result = ecu_manager.get_mux_cases_for_service("TestMuxService");
@@ -840,8 +840,8 @@ mod tests {
         assert!(case_2.lower_limit.is_some());
     }
 
-    #[test]
-    fn test_get_mux_cases_for_service_not_found() {
+    #[tokio::test]
+    async fn test_get_mux_cases_for_service_not_found() {
         let (ecu_manager, _, _) = create_ecu_manager_with_mux_service(None, None, None);
 
         let result = ecu_manager.get_mux_cases_for_service("NonExistentService");
@@ -849,8 +849,8 @@ mod tests {
         assert!(matches!(result, Err(DiagServiceError::NotFound(_))));
     }
 
-    #[test]
-    fn test_get_mux_cases_for_service_no_mux_cases() {
+    #[tokio::test]
+    async fn test_get_mux_cases_for_service_no_mux_cases() {
         let ecu_manager = create_ecu_manager_with_parameter_metadata();
 
         let result = ecu_manager.get_mux_cases_for_service("TestService");
@@ -860,8 +860,8 @@ mod tests {
         assert_eq!(mux_cases.len(), 0);
     }
 
-    #[test]
-    fn test_get_request_parameter_metadata_extracts_coded_const_did_value() {
+    #[tokio::test]
+    async fn test_get_request_parameter_metadata_extracts_coded_const_did_value() {
         use cda_interfaces::ParameterTypeMetadata;
 
         let ecu_manager = create_ecu_manager_with_parameter_metadata();
@@ -892,8 +892,8 @@ mod tests {
 
     /// Verifies that `get_request_parameter_metadata` resolves `coded_value` for a
     /// PHYS-CONST parameter backed by a `NormalDOP` with an Identical `CompuMethod`.
-    #[test]
-    fn test_get_request_parameter_metadata_phys_const_coded_value_resolved() {
+    #[tokio::test]
+    async fn test_get_request_parameter_metadata_phys_const_coded_value_resolved() {
         use cda_interfaces::ParameterTypeMetadata;
 
         let (ecu_manager, _dc, _sid) = create_ecu_manager_with_phys_const_normal_dop_service();
@@ -927,8 +927,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_get_response_parameter_metadata_service_not_found() {
+    #[tokio::test]
+    async fn test_get_response_parameter_metadata_service_not_found() {
         let (ecu_manager, _dc, _sid) = create_ecu_manager_with_phys_const_normal_dop_service();
 
         let result = ecu_manager.get_response_parameter_metadata("NonExistentService");
@@ -936,8 +936,8 @@ mod tests {
         assert!(matches!(result, Err(DiagServiceError::NotFound(_))));
     }
 
-    #[test]
-    fn test_get_response_parameter_metadata_empty_for_no_pos_response() {
+    #[tokio::test]
+    async fn test_get_response_parameter_metadata_empty_for_no_pos_response() {
         let (ecu_manager, _dc, _sid, _) = create_ecu_manager_with_struct_service(1);
 
         let result = ecu_manager.get_response_parameter_metadata("TestStructService");
@@ -946,8 +946,8 @@ mod tests {
     }
 
     /// Covers `CodedConst` (SID), `PhysConst` (DID), and `Value` (data) response parameters.
-    #[test]
-    fn test_get_response_parameter_metadata_phys_const_and_value_params() {
+    #[tokio::test]
+    async fn test_get_response_parameter_metadata_phys_const_and_value_params() {
         use cda_interfaces::ParameterTypeMetadata;
 
         let (ecu_manager, _dc, _sid) = create_ecu_manager_with_phys_const_normal_dop_service();
@@ -1004,8 +1004,8 @@ mod tests {
         assert_eq!(data_param.byte_size, Some(1));
     }
 
-    #[test]
-    fn test_get_response_parameter_metadata_mux_expansion() {
+    #[tokio::test]
+    async fn test_get_response_parameter_metadata_mux_expansion() {
         use cda_interfaces::ParameterTypeMetadata;
 
         let (ecu_manager, _, _) = create_ecu_manager_with_mux_service(None, None, None);
@@ -1064,8 +1064,8 @@ mod tests {
         assert_eq!(marker_1.byte_size, Some(7));
     }
 
-    #[test]
-    fn test_get_functional_group_data_info_filters_non_read_services() {
+    #[tokio::test]
+    async fn test_get_functional_group_data_info_filters_non_read_services() {
         let ecu_manager = create_ecu_manager_with_mixed_functional_group();
 
         let result = ecu_manager
@@ -1079,8 +1079,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_functional_group_data_info_no_functional_groups() {
+    #[tokio::test]
+    async fn test_get_functional_group_data_info_no_functional_groups() {
         let mut db_builder = EcuDataBuilder::new();
         let protocol_name = Protocol::default().to_string();
         let protocol = db_builder.create_protocol(&protocol_name, None, None, None);
@@ -1208,8 +1208,8 @@ mod tests {
         new_ecu_manager(db)
     }
 
-    #[test]
-    fn test_get_components_operations_info_start_only() {
+    #[tokio::test]
+    async fn test_get_components_operations_info_start_only() {
         let ecu_manager = build_ecu_manager_with_routine_subfunctions(
             "MyRoutine",
             &[subfunction_ids::routine::START],
@@ -1227,8 +1227,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_components_operations_info_with_stop_and_request_results() {
+    #[tokio::test]
+    async fn test_get_components_operations_info_with_stop_and_request_results() {
         let ecu_manager = build_ecu_manager_with_routine_subfunctions(
             "MyRoutine",
             &[
@@ -1250,8 +1250,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_components_operations_info_multiple_routines() {
+    #[tokio::test]
+    async fn test_get_components_operations_info_multiple_routines() {
         let mut db_builder = EcuDataBuilder::new();
         let protocol_name = Protocol::default().to_string();
         let protocol = db_builder.create_protocol(&protocol_name, None, None, None);
@@ -1320,8 +1320,8 @@ mod tests {
         assert!(!b.has_request_results);
     }
 
-    #[test]
-    fn test_get_components_operations_info_empty_when_no_routine_control() {
+    #[tokio::test]
+    async fn test_get_components_operations_info_empty_when_no_routine_control() {
         let mut db_builder = EcuDataBuilder::new();
         let protocol_name = Protocol::default().to_string();
         let protocol = db_builder.create_protocol(&protocol_name, None, None, None);
@@ -1341,8 +1341,8 @@ mod tests {
 
     /// Verify that `get_components_operations_info` returns the base-variant services even when
     /// no specific variant has been detected yet (i.e. `variant_index` is `None`).
-    #[test]
-    fn test_get_components_operations_info_falls_back_to_base_variant_when_not_tested() {
+    #[tokio::test]
+    async fn test_get_components_operations_info_falls_back_to_base_variant_when_not_tested() {
         let ecu_manager = build_ecu_manager_with_routine_subfunctions(
             "MyRoutine",
             &[subfunction_ids::routine::START],
@@ -1372,8 +1372,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_routine_subfunctions_detects_stop_and_request_results() {
+    #[tokio::test]
+    async fn test_get_routine_subfunctions_detects_stop_and_request_results() {
         let ecu_manager = build_ecu_manager_with_routine_subfunctions(
             "Routine1",
             &[
@@ -1393,8 +1393,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_routine_subfunctions_no_stop_no_request_results() {
+    #[tokio::test]
+    async fn test_get_routine_subfunctions_no_stop_no_request_results() {
         let ecu_manager = build_ecu_manager_with_routine_subfunctions(
             "Routine1",
             &[subfunction_ids::routine::START],
@@ -1410,8 +1410,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_routine_subfunctions_case_insensitive() {
+    #[tokio::test]
+    async fn test_get_routine_subfunctions_case_insensitive() {
         let ecu_manager = build_ecu_manager_with_routine_subfunctions(
             "MyRoutine",
             &[
@@ -1429,8 +1429,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_routine_subfunctions_returns_not_found_for_unknown_service() {
+    #[tokio::test]
+    async fn test_get_routine_subfunctions_returns_not_found_for_unknown_service() {
         let ecu_manager = build_ecu_manager_with_routine_subfunctions(
             "Routine1",
             &[subfunction_ids::routine::START],
@@ -1444,8 +1444,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_functional_group_operations_info_returns_start_service() {
+    #[tokio::test]
+    async fn test_get_functional_group_operations_info_returns_start_service() {
         let ecu_manager = build_ecu_manager_with_fg_routine(
             "TestFG",
             "FgRoutine",
@@ -1463,8 +1463,8 @@ mod tests {
         assert!(!op.has_request_results);
     }
 
-    #[test]
-    fn test_get_functional_group_operations_info_with_stop_and_request_results() {
+    #[tokio::test]
+    async fn test_get_functional_group_operations_info_with_stop_and_request_results() {
         let mut db_builder = EcuDataBuilder::new();
         let protocol_name = Protocol::default().to_string();
         let protocol = db_builder.create_protocol(&protocol_name, None, None, None);
@@ -1521,8 +1521,8 @@ mod tests {
         assert!(op.has_request_results);
     }
 
-    #[test]
-    fn test_get_functional_group_operations_info_unknown_group() {
+    #[tokio::test]
+    async fn test_get_functional_group_operations_info_unknown_group() {
         let ecu_manager = build_ecu_manager_with_fg_routine(
             "SomeFG",
             "SomeRoutine",
@@ -1715,6 +1715,10 @@ mod tests {
                 enabled_functional_groups: None,
                 protocol_position: DiagnosticServiceAffixPosition::Suffix,
             },
+            std::sync::Arc::new(cda_database::EmbeddedFileStore::new(
+                String::new(),
+                Vec::new(),
+            )),
         )
         .expect("Failed to create EcuManager");
 
@@ -1733,8 +1737,8 @@ mod tests {
         manager
     }
 
-    #[test]
-    fn test_get_components_data_info_resolves_category_via_mapping() {
+    #[tokio::test]
+    async fn test_get_components_data_info_resolves_category_via_mapping() {
         let naming_convention = DatabaseNamingConvention {
             category_mapping: vec![cda_interfaces::datatypes::FunctionalClassCategoryMapping {
                 functional_class: "sensors".to_owned(),
@@ -1757,8 +1761,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_components_data_info_falls_back_to_default_category() {
+    #[tokio::test]
+    async fn test_get_components_data_info_falls_back_to_default_category() {
         let naming_convention = DatabaseNamingConvention {
             category_mapping: vec![cda_interfaces::datatypes::FunctionalClassCategoryMapping {
                 functional_class: "sensors".to_owned(),
@@ -1781,8 +1785,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_components_data_info_no_funct_class_uses_default_category() {
+    #[tokio::test]
+    async fn test_get_components_data_info_no_funct_class_uses_default_category() {
         let naming_convention = DatabaseNamingConvention {
             category_mapping: vec![cda_interfaces::datatypes::FunctionalClassCategoryMapping {
                 functional_class: "sensors".to_owned(),
@@ -1871,6 +1875,10 @@ mod tests {
                 enabled_functional_groups: None,
                 protocol_position: DiagnosticServiceAffixPosition::Suffix,
             },
+            std::sync::Arc::new(cda_database::EmbeddedFileStore::new(
+                String::new(),
+                Vec::new(),
+            )),
         )
         .expect("Failed to create EcuManager");
 
@@ -1889,8 +1897,8 @@ mod tests {
         manager
     }
 
-    #[test]
-    fn test_get_components_configurations_info_uses_configured_functional_classes_list() {
+    #[tokio::test]
+    async fn test_get_components_configurations_info_uses_configured_functional_classes_list() {
         let naming_convention = DatabaseNamingConvention {
             configuration_functional_classes: vec![
                 "varcoding".to_owned(),
@@ -1919,8 +1927,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_get_components_configurations_info_ignores_unlisted_functional_class() {
+    #[tokio::test]
+    async fn test_get_components_configurations_info_ignores_unlisted_functional_class() {
         let naming_convention = DatabaseNamingConvention {
             configuration_functional_classes: vec!["varcoding".to_owned()],
             ..Default::default()
