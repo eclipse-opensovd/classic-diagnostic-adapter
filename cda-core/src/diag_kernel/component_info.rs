@@ -99,11 +99,7 @@ impl<S: SecurityPlugin> ComponentInfos for EcuManager<S> {
             .flat_map(|services| services.iter())
             .map(datatypes::DiagService)
             .filter(|service| is_service_visible::<S>(security_plugin, service))
-            .filter(|service| {
-                service
-                    .request_id()
-                    .is_some_and(|id| configuration_sids.contains(&id))
-            })
+            .filter(|service| service.request_id().is_some_and(|id| configuration_sids.contains(&id)))
             .filter_map(|service| {
                 service
                     .diag_comm()
