@@ -113,6 +113,40 @@ pub struct DatabaseNamingConvention {
     pub action_affixes: DiagCommActionAffixes,
     /// Database semantics to identify the type of service
     pub semantics: Semantics,
+
+    /// Mappings for `/data` and `/configurations`.
+    #[serde(default)]
+    pub component_resource_mapping: ComponentResourceMapping,
+}
+
+/// Selects which identifier is used to match component resource mappings.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentResourceMappingKeyType {
+    Semantic,
+    FunctionalClass,
+}
+
+/// Defines independent category mappings for `/data` and `/configurations`.
+#[derive(Deserialize, Serialize, Clone, Debug, schemars::JsonSchema)]
+#[serde(default)]
+pub struct ComponentResourceMapping {
+    /// Identifier type used by both mappings.
+    pub key_type: ComponentResourceMappingKeyType,
+    /// Maps service identifiers to categories for `/data`.
+    pub data: HashMap<String, String>,
+    /// Maps service identifiers to categories for `/configurations`.
+    pub configurations: HashMap<String, String>,
+}
+
+impl Default for ComponentResourceMapping {
+    fn default() -> Self {
+        Self {
+            key_type: ComponentResourceMappingKeyType::FunctionalClass,
+            data: HashMap::default(),
+            configurations: HashMap::default(),
+        }
+    }
 }
 
 /// Maps a single ODX functional class name to a `/data` category.
@@ -248,6 +282,33 @@ impl ConfigSanity for DatabaseNamingConvention {
             }
         }
 
+        // Validate component resource mapping keys.
+        for mapping in [
+            &self.component_resource_mapping.data,
+            &self.component_resource_mapping.configurations,
+        ] {
+            let mut seen_keys = std::collections::HashSet::new();
+
+            for key in mapping.keys() {
+                let normalized_key = match self.component_resource_mapping.key_type {
+                    ComponentResourceMappingKeyType::Semantic => key.to_ascii_lowercase(),
+                    ComponentResourceMappingKeyType::FunctionalClass => {
+                        key.strip_suffix('*').unwrap_or(key).to_ascii_lowercase()
+                    }
+                };
+
+                if !seen_keys.insert(normalized_key) {
+                    return Err(ConfigSanityError::InvalidValue {
+                        field: "database_naming_convention.component_resource_mapping".to_owned(),
+                        reason: format!(
+                            "component resource mapping key '{key}' is ambiguous or mapped more \
+                             than once"
+                        ),
+                    });
+                }
+            }
+        }
+
         Ok(())
     }
 }
@@ -266,6 +327,14 @@ impl DatabaseNamingConvention {
                 &mapping.category,
             );
         }
+
+        for (identifier, category) in &self.component_resource_mapping.data {
+            warn_on_non_standard_category(
+                &format!("database_naming_convention.component_resource_mapping.data.{identifier}"),
+                category,
+            );
+        }
+
         warn_on_non_standard_category(
             "database_naming_convention.default_category",
             &self.default_category,
@@ -296,6 +365,38 @@ impl DatabaseNamingConvention {
             .map_or(self.default_category.as_str(), |mapping| {
                 mapping.category.as_str()
             })
+    }
+
+    /// Returns the mapped category for an identifier.
+    /// Semantic matching is exact and case-insensitive.
+    /// Functional-class matching supports exact names and trailing `*` prefixes.
+    #[must_use]
+    pub fn component_resource_category(
+        &self,
+        identifier: &str,
+        mapping: &HashMap<String, String>,
+    ) -> Option<String> {
+        match self.component_resource_mapping.key_type {
+            ComponentResourceMappingKeyType::Semantic => mapping
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(identifier))
+                .map(|(_, category)| category.clone()),
+
+            ComponentResourceMappingKeyType::FunctionalClass => {
+                let identifier = identifier.to_ascii_lowercase();
+
+                mapping
+                    .iter()
+                    .filter(|(key, _)| {
+                        let key = key.to_ascii_lowercase();
+
+                        key.strip_suffix('*')
+                            .map_or(identifier == key, |prefix| identifier.starts_with(prefix))
+                    })
+                    .max_by_key(|(key, _)| key.trim_end_matches('*').len())
+                    .map(|(_, category)| category.clone())
+            }
+        }
     }
 
     /// Trims a diagnostic service long name using the configured affixes and naming position.
@@ -426,6 +527,7 @@ impl Default for DatabaseNamingConvention {
             configuration_functional_classes: vec!["varcoding".to_owned()],
             category_mapping: Vec::new(),
             default_category: default_category(),
+            component_resource_mapping: ComponentResourceMapping::default(),
             short_name_affixes: vec![
                 "_read".to_owned(),
                 "_write".to_owned(),
@@ -851,6 +953,120 @@ mod tests {
     }
 
     #[test]
+    fn test_component_resource_category_semantic_case_insensitive() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::Semantic,
+                data: [
+                    ("IDENTIFICATION".to_owned(), "identData".to_owned()),
+                    ("STOREDDATA".to_owned(), "storedData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                configurations: HashMap::default(),
+            },
+            ..make_convention(false)
+        };
+
+        let mapping = &conv.component_resource_mapping.data;
+
+        assert_eq!(
+            conv.component_resource_category("identification", mapping),
+            Some("identData".to_owned())
+        );
+        assert_eq!(
+            conv.component_resource_category("STOREDDATA", mapping),
+            Some("storedData".to_owned())
+        );
+        assert_eq!(conv.component_resource_category("unknown", mapping), None);
+    }
+
+    #[test]
+    fn test_component_resource_category_functional_class_wildcard() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [
+                    ("SENSORS".to_owned(), "identData".to_owned()),
+                    ("VARCODE*".to_owned(), "storedData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                configurations: HashMap::default(),
+            },
+            ..make_convention(false)
+        };
+
+        let mapping = &conv.component_resource_mapping.data;
+
+        assert_eq!(
+            conv.component_resource_category("sensors", mapping),
+            Some("identData".to_owned())
+        );
+        assert_eq!(
+            conv.component_resource_category("VARCODE_ENGINE", mapping),
+            Some("storedData".to_owned())
+        );
+        assert_eq!(conv.component_resource_category("unknown", mapping), None);
+    }
+
+    #[test]
+    fn test_component_resource_category_prefers_longest_wildcard_prefix() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [
+                    ("VARCODE*".to_owned(), "storedData".to_owned()),
+                    ("VARCODE_ENGINE*".to_owned(), "identData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                configurations: HashMap::default(),
+            },
+            ..make_convention(false)
+        };
+
+        assert_eq!(
+            conv.component_resource_category(
+                "VARCODE_ENGINE_V2",
+                &conv.component_resource_mapping.data
+            ),
+            Some("identData".to_owned())
+        );
+    }
+
+    #[test]
+    fn test_component_resource_category_keeps_data_and_configurations_separate() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::Semantic,
+                data: [("IDENTIFICATION".to_owned(), "identData".to_owned())]
+                    .into_iter()
+                    .collect(),
+                configurations: [("IDENTIFICATION".to_owned(), "storedData".to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+            ..make_convention(false)
+        };
+
+        assert_eq!(
+            conv.component_resource_category(
+                "IDENTIFICATION",
+                &conv.component_resource_mapping.data
+            ),
+            Some("identData".to_owned())
+        );
+        assert_eq!(
+            conv.component_resource_category(
+                "IDENTIFICATION",
+                &conv.component_resource_mapping.configurations
+            ),
+            Some("storedData".to_owned())
+        );
+    }
+
+    #[test]
     fn test_category_for_functional_class_uses_mapping() {
         let conv = DatabaseNamingConvention {
             category_mapping: vec![
@@ -932,6 +1148,94 @@ mod tests {
             ],
             ..make_convention(false)
         };
+        assert!(matches!(
+            conv.validate_sanity(),
+            Err(ConfigSanityError::InvalidValue { .. })
+        ));
+    }
+
+    #[test]
+    fn test_validate_sanity_rejects_ambiguous_functional_class_mapping() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [
+                    ("VARCODE".to_owned(), "identData".to_owned()),
+                    ("VARCODE*".to_owned(), "storedData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                ..ComponentResourceMapping::default()
+            },
+            ..make_convention(false)
+        };
+
+        assert!(matches!(
+            conv.validate_sanity(),
+            Err(ConfigSanityError::InvalidValue { .. })
+        ));
+    }
+
+    #[test]
+    fn test_validate_sanity_accepts_different_functional_class_prefixes() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [
+                    ("VAR*".to_owned(), "identData".to_owned()),
+                    ("VARCODE*".to_owned(), "storedData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                ..ComponentResourceMapping::default()
+            },
+            ..make_convention(false)
+        };
+
+        assert!(conv.validate_sanity().is_ok());
+        assert_eq!(
+            conv.component_resource_category(
+                "VARCODE_ENGINE",
+                &conv.component_resource_mapping.data
+            ),
+            Some("storedData".to_owned())
+        );
+    }
+
+    #[test]
+    fn test_validate_sanity_allows_same_key_in_separate_resource_mappings() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [("VARCODE*".to_owned(), "identData".to_owned())]
+                    .into_iter()
+                    .collect(),
+                configurations: [("VARCODE*".to_owned(), "storedData".to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+            ..make_convention(false)
+        };
+
+        assert!(conv.validate_sanity().is_ok());
+    }
+
+    #[test]
+    fn test_validate_sanity_rejects_semantic_mapping_keys_ignoring_case() {
+        let conv = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::Semantic,
+                data: [
+                    ("IDENTIFICATION".to_owned(), "identData".to_owned()),
+                    ("identification".to_owned(), "storedData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                ..ComponentResourceMapping::default()
+            },
+            ..make_convention(false)
+        };
+
         assert!(matches!(
             conv.validate_sanity(),
             Err(ConfigSanityError::InvalidValue { .. })
