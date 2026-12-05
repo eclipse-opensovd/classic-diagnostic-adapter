@@ -30,6 +30,24 @@ jobs:
   versions:
     uses: ./.github/workflows/tool-versions.yml
 
+  actions-lock:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6.1.0
+        with:
+          submodules: false
+      - name: Check actions lockfile is up to date
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTIONS_LOCK_VERSION: v0.4.1
+        run: |
+          gh extension install github/gh-actions-lock --pin "$GH_ACTIONS_LOCK_VERSION"
+          if ! gh actions-lock --no-fix; then
+            echo "::error file=.github/workflows/actions.lock::Lockfile is out of date. Run 'gh actions-lock' and commit the result."
+            exit 1
+          fi
+
   pre-commit:
     needs: versions
     runs-on: ubuntu-26.04
