@@ -258,7 +258,7 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
             .collect())
     }
 
-    #[tracing::instrument(skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )
@@ -501,12 +501,35 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 is_comparam_default: false,
             },
             Err(e) => {
-                tracing::error!(
-                    config = ?config,
-                    protocol = ?data_protocol,
-                    addr_type =  ?addr_type,
-                    error = %e,
-                    "Failed to find logical address");
+                #[allow(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "Cannot remove closure: underlying flatbuf type is not exported from \
+                              the database crate"
+                )]
+                let ecu = database
+                    .ecu_data()
+                    .ok()
+                    .and_then(|data| data.ecu_name())
+                    .unwrap_or_default();
+                let address = format!("{:#06x}", config.value);
+                // Without a gateway or ECU address the ECU is likely not reachable over
+                // DoIP, while a missing functional address only affects functional requests.
+                if matches!(addr_type, datatypes::LogicalAddressType::Functional(_)) {
+                    tracing::debug!(
+                        ecu,
+                        param_name = %config.name,
+                        %address,
+                        "Functional address not in database, using the configured value"
+                    );
+                } else {
+                    tracing::warn!(
+                        ecu,
+                        param_name = %config.name,
+                        %address,
+                        error = %e,
+                        "Logical address not in database, using the configured value"
+                    );
+                }
                 DoipLogicalAddress {
                     address: config.value,
                     is_comparam_default: true,
@@ -965,11 +988,28 @@ impl<S: SecurityPlugin> EcuManager<S> {
             self.db_cache.reset().await;
         }
 
-        tracing::debug!("Setting variant to '{variant_name}'");
         let variant_state = {
             let mut ecu_state = std_ext::lock_write(&self.runtime_state.ecu_state);
 
             if variant_index.is_some() {
+                let changed = !matches!(
+                    &ecu_state.variant_state,
+                    VariantState::Detected { name, .. } if name == variant_name
+                );
+                if changed {
+                    tracing::info!(
+                        ecu_name = %self.ecu_name,
+                        previous = %ecu_state.variant_state,
+                        "Variant detected: {variant_name}"
+                    );
+                } else {
+                    tracing::debug!(ecu_name = %self.ecu_name, "Variant unchanged: {variant_name}");
+                }
+                if ecu_state.connectivity == Connectivity::Offline
+                    && connectivity != Connectivity::Offline
+                {
+                    tracing::info!(ecu_name = %self.ecu_name, "ECU online, it answered variant detection");
+                }
                 ecu_state.connectivity = connectivity;
                 ecu_state.variant_state = VariantState::Detected {
                     name: variant.name.clone(),

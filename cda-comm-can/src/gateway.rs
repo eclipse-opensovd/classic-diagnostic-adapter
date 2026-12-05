@@ -193,7 +193,7 @@ async fn check_answer_or_report(
         return true;
     }
     tracing::debug!(
-        data = %hex::encode(data),
+        data = %cda_interfaces::util::tracing::UdsHex::new(data),
         request_sid = format_args!("{sent_sid:#04x}"),
         "Dropping response not belonging to the pending request, continue reading"
     );
@@ -372,8 +372,8 @@ impl PhysicalTransport for CanDiagGateway {
             ));
         }
 
-        tracing::debug!(
-            request_data = %hex::encode(&message.data),
+        tracing::trace!(
+            request_data = %cda_interfaces::util::tracing::UdsHex::new(&message.data),
             "Sending CAN message"
         );
 
@@ -529,7 +529,10 @@ impl PhysicalTransport for CanDiagGateway {
         Ok(handle)
     }
 
-    #[tracing::instrument(skip(self, _ecu_db), fields(dlt_context = dlt_ctx!("CAN")))]
+    #[tracing::instrument(
+        skip_all,
+        fields(ecu_name = %ecu_name, dlt_context = dlt_ctx!("CAN"))
+    )]
     async fn ecu_online<E: EcuAddresses>(
         &self,
         ecu_name: &str,

@@ -162,9 +162,9 @@ impl From<&ChunkType> for ChunkDataType {
 /// also returns the error from `load_chunk_data` if the chunk data cannot be read
 /// or parsed correctly.
 #[tracing::instrument(
-    skip(chunk),
+    skip_all,
     fields(
-        mdd_file,
+        mdd_file = mdd_file,
         chunk_name = %chunk.meta_data.name,
         dlt_context = dlt_ctx!("DB"),
     )
@@ -246,8 +246,9 @@ fn load_chunk_data(mdd_file: &str, chunk: &Chunk) -> Result<Bytes, MddError> {
 /// * Parsing the MDD file fails.
 /// * Decompressing the data fails.
 #[tracing::instrument(
+    skip_all,
     fields(
-        mdd_file,
+        mdd_file = mdd_file_path,
         config_count = load_info.len()
     )
 )]

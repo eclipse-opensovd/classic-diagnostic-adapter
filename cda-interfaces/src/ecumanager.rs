@@ -184,6 +184,18 @@ pub enum VariantState {
     NotDetected,
 }
 
+/// Short form for logs: the variant name, or the state if no variant is detected.
+impl std::fmt::Display for VariantState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VariantState::NotTested => f.write_str("not tested"),
+            VariantState::Detected { name, .. } => f.write_str(name),
+            VariantState::Duplicate => f.write_str("duplicate"),
+            VariantState::NotDetected => f.write_str("not detected"),
+        }
+    }
+}
+
 impl VariantState {
     /// Returns the variant name if detected, `None` otherwise.
     #[must_use]

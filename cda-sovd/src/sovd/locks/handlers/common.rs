@@ -78,9 +78,9 @@ fn validated_expiration_duration(lock_expiration: u64) -> Result<SystemTime, Api
 }
 
 #[tracing::instrument(
-    skip(locks, claims),
+    skip_all,
     fields(
-        lock_id,
+        lock_id = %lock_id,
         ?scope,
         dlt_context = dlt_ctx!("SOVD")
     )
@@ -92,7 +92,7 @@ pub(crate) async fn delete_handler(
     claims: &impl Claims,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Attempting to delete lock");
+    tracing::debug!("Attempting to delete lock");
     let reservation = locks.core.reserve_transition().await;
 
     match Locks::delete_defunct(lock_id, &scope, claims, &reservation).await {
@@ -344,10 +344,9 @@ async fn finish_acquisition_transaction(
 }
 
 #[tracing::instrument(
-    skip(uds, context, security_plugin),
+    skip_all,
     fields(
         scope = ?request.scope,
-        expires_at = ?request.expires_at,
         dlt_context = dlt_ctx!("SOVD")
     )
 )]
@@ -359,7 +358,7 @@ pub(crate) async fn post_handler<T: UdsEcu + Clone>(
     include_schema: bool,
     security_plugin: Box<dyn SecurityPlugin>,
 ) -> Response {
-    tracing::info!("Attempting to create lock");
+    tracing::debug!("Attempting to create lock");
     let existing = context.all_locks.active_for_scope(&request.scope).await;
     let existing_is_preempted = existing.as_ref().is_some_and(|lock| {
         context
@@ -503,9 +502,9 @@ async fn renew_existing_lock(
 }
 
 #[tracing::instrument(
-    skip(context, claims, expiration),
+    skip_all,
     fields(
-        lock_id,
+        lock_id = %lock_id,
         scope = ?context.scope,
         lock_expiration = %expiration.lock_expiration,
         dlt_context = dlt_ctx!("SOVD")
@@ -518,7 +517,7 @@ pub(crate) async fn put_handler(
     expiration: sovd_interfaces::locking::UpdateRequest,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Attempting to update lock");
+    tracing::debug!("Attempting to update lock");
     let policy = Arc::clone(&context.all_locks.priority_policy);
     let reservation = context.all_locks.core.reserve_transition().await;
 
@@ -629,7 +628,7 @@ async fn renew_lock(
 }
 
 #[tracing::instrument(
-    skip(all_locks, claims),
+    skip_all,
     fields(?scope, dlt_context = dlt_ctx!("SOVD"))
 )]
 pub(crate) async fn get_handler(
@@ -638,7 +637,7 @@ pub(crate) async fn get_handler(
     claims: &impl Claims,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Getting locks");
+    tracing::debug!("Getting locks");
     let key = ScopeKey::from(&scope);
     let now = SystemTime::now();
     all_locks
@@ -665,7 +664,7 @@ pub(crate) async fn get_handler(
 }
 
 #[tracing::instrument(
-    skip(all_locks, claims),
+    skip_all,
     fields(
         lock_id = %lock_id,
         ?scope,
@@ -679,7 +678,7 @@ pub(crate) async fn get_id_handler(
     claims: &impl Claims,
     include_schema: bool,
 ) -> Response {
-    tracing::info!("Getting active lock by ID");
+    tracing::debug!("Getting active lock by ID");
     let key = ScopeKey::from(&scope);
     let now = SystemTime::now();
     all_locks

@@ -788,6 +788,7 @@ dependencies = [
  "cda-plugin-communication-management",
  "cda-plugin-lock-priority",
  "cda-plugin-security",
+ "cda-tracing",
  "futures",
  "http",
  "indexmap 2.14.2",
@@ -832,6 +833,7 @@ name = "cda-tracing"
 version = "0.1.0"
 dependencies = [
  "console-subscriber",
+ "http",
  "jiff 1.1.0",
  "nu-ansi-term",
  "opentelemetry",
@@ -4864,7 +4866,6 @@ dependencies = [
  "tokio-util",
  "tower-layer",
  "tower-service",
- "tracing",
 ]
 
 [[package]]

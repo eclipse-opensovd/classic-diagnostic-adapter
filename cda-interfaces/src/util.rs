@@ -65,15 +65,204 @@ pub fn rfc3339_to_system_time(value: &str) -> Option<std::time::SystemTime> {
 }
 
 pub mod tracing {
+    use std::{
+        fmt,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    /// Bytes logged by [`Hex`] if no other limit is given.
+    pub const DEFAULT_MAX_LOGGED_BYTES: usize = 32;
+
+    /// Bytes for logs as upper case hex without separators (`22F190`), see ADR-009.
+    /// Data longer than the limit is truncated and followed by its total length.
+    pub struct Hex<'a> {
+        data: &'a [u8],
+        max_len: usize,
+    }
+
+    impl<'a> Hex<'a> {
+        /// Logs at most [`DEFAULT_MAX_LOGGED_BYTES`] bytes of `data`.
+        #[must_use]
+        pub fn new(data: &'a [u8]) -> Self {
+            Self::truncated(data, DEFAULT_MAX_LOGGED_BYTES)
+        }
+
+        /// Logs at most `max_len` bytes of `data`.
+        #[must_use]
+        pub fn truncated(data: &'a [u8], max_len: usize) -> Self {
+            Self { data, max_len }
+        }
+    }
+
+    impl fmt::Display for Hex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for byte in self.data.iter().take(self.max_len) {
+                write!(f, "{byte:02X}")?;
+            }
+            if self.data.len() > self.max_len {
+                write!(f, "..({} bytes)", self.data.len())?;
+            }
+            Ok(())
+        }
+    }
+
+    impl fmt::Debug for Hex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(self, f)
+        }
+    }
+
+    static LOG_SENSITIVE_DATA: AtomicBool = AtomicBool::new(false);
+
+    /// Enables logging of data that may contain customer data, like the payload of UDS
+    /// messages (e.g. the VIN). Meant for development only, see ADR-009.
+    pub fn set_log_sensitive_data(enabled: bool) {
+        LOG_SENSITIVE_DATA.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Whether data that may contain customer data is logged, see
+    /// [`set_log_sensitive_data`].
     #[must_use]
-    pub fn print_hex(data: &[u8], max_size: usize) -> String {
-        let end = data.len().min(max_size);
-        data.get(..end)
-            .unwrap_or(data)
-            .iter()
-            .map(|b| format!("{b:#04X}"))
-            .collect::<Vec<_>>()
-            .join(",")
+    pub fn log_sensitive_data() -> bool {
+        LOG_SENSITIVE_DATA.load(Ordering::Relaxed)
+    }
+
+    /// Data that may contain customer data, formatted like [`Hex`] if
+    /// [`log_sensitive_data`] is enabled and only with its length otherwise.
+    pub struct SensitiveHex<'a>(Hex<'a>);
+
+    impl<'a> SensitiveHex<'a> {
+        /// Logs at most `max_len` bytes of `data`.
+        #[must_use]
+        pub fn truncated(data: &'a [u8], max_len: usize) -> Self {
+            Self(Hex::truncated(data, max_len))
+        }
+    }
+
+    impl fmt::Display for SensitiveHex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            if log_sensitive_data() {
+                self.0.fmt(f)
+            } else {
+                write!(f, "({} bytes, redacted)", self.0.data.len())
+            }
+        }
+    }
+
+    impl fmt::Debug for SensitiveHex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(self, f)
+        }
+    }
+
+    /// A UDS message for logs, formatted like [`Hex`]. Security access and authentication
+    /// messages carry seeds, keys and certificates, so only their SID and sub-function are
+    /// logged. Other messages may carry customer data (e.g. the VIN), so unless
+    /// [`log_sensitive_data`] is enabled only their SID and identifier (e.g. DID or
+    /// routine id) are logged.
+    pub struct UdsHex<'a>(Hex<'a>);
+
+    impl<'a> UdsHex<'a> {
+        #[must_use]
+        pub fn new(data: &'a [u8]) -> Self {
+            Self(Hex::new(data))
+        }
+    }
+
+    /// Request and positive response SIDs of security access (0x27) and authentication
+    /// (0x29).
+    const SECRET_SIDS: [u8; 4] = [0x27, 0x67, 0x29, 0x69];
+    /// SID and sub-function.
+    const SECRET_PREFIX_LEN: usize = 2;
+    /// Request and positive response SIDs of routine control (0x31).
+    const ROUTINE_CONTROL_SIDS: [u8; 2] = [0x31, 0x71];
+    /// SID, sub-function and routine id.
+    const ROUTINE_CONTROL_PREFIX_LEN: usize = 4;
+    /// SID and a two byte identifier (e.g. DID), or SID, sub-function and one byte. Also
+    /// keeps negative responses (`7F` SID NRC) complete.
+    const DEFAULT_PREFIX_LEN: usize = 3;
+
+    fn fmt_uds(data: &[u8], log_sensitive_data: bool, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix_len = match data {
+            [sid, ..] if SECRET_SIDS.contains(sid) => SECRET_PREFIX_LEN,
+            _ if log_sensitive_data => return fmt::Display::fmt(&Hex::new(data), f),
+            [sid, ..] if ROUTINE_CONTROL_SIDS.contains(sid) => ROUTINE_CONTROL_PREFIX_LEN,
+            _ => DEFAULT_PREFIX_LEN,
+        };
+        match data.get(..prefix_len) {
+            Some(prefix) if data.len() > prefix_len => {
+                write!(f, "{}..({} bytes, redacted)", Hex::new(prefix), data.len())
+            }
+            _ => fmt::Display::fmt(&Hex::new(data), f),
+        }
+    }
+
+    impl fmt::Display for UdsHex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt_uds(self.0.data, log_sensitive_data(), f)
+        }
+    }
+
+    impl fmt::Debug for UdsHex<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(self, f)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn hex_is_upper_case_and_truncated() {
+            assert_eq!(Hex::new(&[0x22, 0xF1, 0x90]).to_string(), "22F190");
+            assert_eq!(Hex::new(&[]).to_string(), "");
+            assert_eq!(
+                Hex::truncated(&[0x62, 0xF1, 0x90, 0x53], 2).to_string(),
+                "62F1..(4 bytes)"
+            );
+        }
+
+        struct Uds<'a>(&'a [u8], bool);
+
+        impl fmt::Display for Uds<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt_uds(self.0, self.1, f)
+            }
+        }
+
+        fn uds(data: &[u8], log_sensitive_data: bool) -> String {
+            Uds(data, log_sensitive_data).to_string()
+        }
+
+        #[test]
+        fn uds_hex_redacts_security_access_and_authentication() {
+            for log_sensitive_data in [false, true] {
+                assert_eq!(
+                    uds(&[0x27, 0x08, 0x0D, 0x0E], log_sensitive_data),
+                    "2708..(4 bytes, redacted)"
+                );
+                assert_eq!(
+                    uds(&[0x67, 0x07, 0x00, 0x01], log_sensitive_data),
+                    "6707..(4 bytes, redacted)"
+                );
+                assert_eq!(uds(&[0x27, 0x07], log_sensitive_data), "2707");
+                assert_eq!(uds(&[0x7F, 0x27, 0x35], log_sensitive_data), "7F2735");
+            }
+        }
+
+        #[test]
+        fn uds_hex_redacts_data_unless_sensitive_data_is_logged() {
+            let vin = [0x62, 0xF1, 0x90, 0x57, 0x44, 0x44];
+            assert_eq!(uds(&vin, false), "62F190..(6 bytes, redacted)");
+            assert_eq!(uds(&vin, true), "62F190574444");
+            assert_eq!(uds(&[0x22, 0xF1, 0x90], false), "22F190");
+            assert_eq!(
+                uds(&[0x31, 0x01, 0xFF, 0x00, 0x01], false),
+                "3101FF00..(5 bytes, redacted)"
+            );
+            assert_eq!(uds(&[0x10, 0x03], false), "1003");
+        }
     }
 }
 

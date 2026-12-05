@@ -49,7 +49,6 @@ impl<S: SecurityPlugin> VariantDetection for EcuManager<S> {
     }
 
     #[tracing::instrument(
-        target = "variant detection check",
         skip(self, service_responses),
         fields(
             ecu_name = self.ecu_name,

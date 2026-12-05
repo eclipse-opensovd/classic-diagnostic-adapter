@@ -112,15 +112,14 @@ pub enum UdsPayloadData {
 impl std::fmt::Display for UdsPayloadData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UdsPayloadData::Raw(items) => write!(f, "Raw: {}", util::tracing::print_hex(items, 10)),
+            UdsPayloadData::Raw(items) => {
+                write!(f, "Raw: {}", util::tracing::UdsHex::new(items))
+            }
+            // Only the names: values can be secrets, e.g. a security access key.
             UdsPayloadData::ParameterMap(hash_map, _) => {
-                let dbg = format!("{hash_map:?}");
-                write!(f, "ParameterMap: ")?;
-                if dbg.len() > 40 {
-                    write!(f, "{} ...", dbg.get(..40).unwrap_or(&dbg))
-                } else {
-                    write!(f, "{dbg}")
-                }
+                let mut names: Vec<_> = hash_map.keys().map(String::as_str).collect();
+                names.sort_unstable();
+                write!(f, "Parameters: {}", names.join(", "))
             }
         }
     }

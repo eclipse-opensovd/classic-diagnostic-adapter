@@ -14,7 +14,7 @@
 use aide::{
     openapi::{
         Contact, Header, HeaderStyle, License, MediaType, ParameterSchemaOrContent, ReferenceOr,
-        SchemaObject, Server, Tag,
+        SchemaObject, Server, StatusCode, Tag,
     },
     transform::{TransformOpenApi, TransformOperation, TransformPathItem, TransformResponse},
 };
@@ -375,6 +375,30 @@ pub(crate) fn lock_responses(op: TransformOperation) -> TransformOperation {
     })
 }
 
+const DEFUNCT_LOCK_DESCRIPTION: &str =
+    "A lock previously held by this client was broken by preemption.";
+
+/// Documents the response `R` for status `N` with `description`. If the output of the
+/// handler already documents the status, only its description is set, as a second
+/// response for the same status is an `OpenAPI` generation error.
+pub(crate) fn response_with_description<'t, const N: u16, R: aide::OperationOutput>(
+    mut op: TransformOperation<'t>,
+    description: &str,
+) -> TransformOperation<'t> {
+    let documented = op
+        .inner_mut()
+        .responses
+        .as_mut()
+        .and_then(|responses| responses.responses.get_mut(&StatusCode::Code(N)));
+    match documented {
+        Some(ReferenceOr::Item(response)) => {
+            description.clone_into(&mut response.description);
+            op
+        }
+        _ => op.response_with::<N, R, _>(|res| res.description(description)),
+    }
+}
+
 /// Documents defunct-lock rejection on every diagnostic operation.
 pub(crate) fn defunct_lock_path(mut path: TransformPathItem) -> TransformPathItem {
     {
@@ -392,12 +416,30 @@ pub(crate) fn defunct_lock_path(mut path: TransformPathItem) -> TransformPathIte
         .into_iter()
         .flatten()
         {
-            let _ = TransformOperation::new(operation)
-                .response_with::<409, Json<ApiErrorResponse<VendorErrorCode>>, _>(|response| {
-                    response.description(
-                        "Conflict: A lock previously held by this client was broken by preemption.",
-                    )
-                });
+            // Operations documenting other conflicts already have a 409 response, a
+            // second one is an `OpenAPI` generation error.
+            let documented = operation
+                .responses
+                .as_mut()
+                .and_then(|responses| responses.responses.get_mut(&StatusCode::Code(409)));
+            match documented {
+                Some(ReferenceOr::Item(response)) => {
+                    if !response.description.contains(DEFUNCT_LOCK_DESCRIPTION) {
+                        response.description =
+                            format!("{} Or: {DEFUNCT_LOCK_DESCRIPTION}", response.description);
+                    }
+                }
+                Some(ReferenceOr::Reference { .. }) => {}
+                None => {
+                    let _ = TransformOperation::new(operation).response_with::<409, Json<
+                        ApiErrorResponse<VendorErrorCode>,
+                    >, _>(
+                        |response| {
+                            response.description(&format!("Conflict: {DEFUNCT_LOCK_DESCRIPTION}"))
+                        },
+                    );
+                }
+            }
         }
     }
     path

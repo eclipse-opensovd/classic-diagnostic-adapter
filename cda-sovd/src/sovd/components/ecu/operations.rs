@@ -1943,7 +1943,7 @@ pub(crate) mod service {
 
                 // suppress_service: skip sending Stop to the ECU, just remove and return 204
                 if query.suppress_service {
-                    tracing::info!(
+                    tracing::debug!(
                         service = %service,
                         exec_id = %exec_id,
                         "Stop skipped (suppress_service=true), removing execution"
