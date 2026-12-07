@@ -764,7 +764,7 @@ pub(crate) fn data_list_response(data: Vec<(String, String)>, include_schema: bo
 }
 
 /// Returns the ECU name and mode id if `path` is the path of a single ECU mode,
-/// i.e. `/vehicle/v15/components/{ecu}/modes/{mode}`.
+/// i.e. `/sovd/v1/components/{ecu}/modes/{mode}` with the default base path.
 fn ecu_mode_path<'a>(path: &'a str, components_path: &str) -> Option<(&'a str, &'a str)> {
     let rest = path.strip_prefix(components_path)?.strip_prefix('/')?;
     let (ecu, mode) = rest.split_once("/modes/")?;
@@ -996,7 +996,7 @@ fn docs_components(op: TransformOperation) -> TransformOperation {
         .response_with::<200, Json<sovd_interfaces::ResourceResponse>, _>(|res| {
             res.example(sovd_interfaces::ResourceResponse {
                 items: vec![sovd_interfaces::Resource {
-                    href: "http://localhost:20002/vehicle/v15/components/my_ecu".into(),
+                    href: "http://localhost:20002/sovd/v1/components/my_ecu".into(),
                     id: "my_ecu".into(),
                     name: "My ECU".into(),
                     translation_id: None,
@@ -1608,7 +1608,7 @@ pub(crate) mod static_data {
             VersionInfo {
                 sovd_info: vec![SovdInfo {
                     version: "1.1.0".to_owned(),
-                    base_uri: "/vehicle/v15".to_owned(),
+                    base_uri: "/sovd/v1".to_owned(),
                     vendor_info: VendorInfo {
                         name: "CDA".to_owned(),
                         version: "0.1.0".to_owned(),
@@ -1687,7 +1687,7 @@ pub(crate) mod static_data {
                 .register_version_info(
                     &router,
                     &crate::api_config::SovdApiConfig {
-                        base_path: "/vehicle/v15".to_owned(),
+                        base_path: "/sovd/v1".to_owned(),
                     },
                 )
                 .await;
@@ -1726,7 +1726,7 @@ pub(crate) mod static_data {
                     Some(&serde_json::to_value(schema).unwrap())
                 );
             }
-            let (status, _) = get_json(&router, "/vehicle/v15/data/version").await;
+            let (status, _) = get_json(&router, "/sovd/v1/data/version").await;
             assert_eq!(status, StatusCode::NOT_FOUND);
         }
 
@@ -1738,8 +1738,8 @@ pub(crate) mod static_data {
                 .register_version_info(&router, &crate::api_config::SovdApiConfig::default())
                 .await;
 
-            let expected_base_uris = ["/vehicle/v15"];
-            for path in ["/version-info", "/vehicle/version-info"] {
+            let expected_base_uris = ["/sovd/v1"];
+            for path in ["/version-info", "/sovd/version-info"] {
                 let (status, value) = get_json(&router, path).await;
                 assert_eq!(status, StatusCode::OK);
                 let base_uris: Vec<&str> = value
@@ -1755,6 +1755,32 @@ pub(crate) mod static_data {
                     })
                     .collect();
                 assert_eq!(base_uris, expected_base_uris, "path {path}");
+            }
+        }
+
+        #[tokio::test]
+        async fn version_info_uses_the_configured_parent_path() {
+            for (base_path, parent_path) in [
+                ("/diag", None),
+                ("/custom/nested/v2", Some("/custom/nested/version-info")),
+            ] {
+                let router = DynamicRouter::new();
+                let versions = crate::VersionRegistrar::new("CDA", "0.1.0", "abc123", "2026-11-19");
+                let config = crate::api_config::SovdApiConfig {
+                    base_path: base_path.to_owned(),
+                };
+                versions.register_version_info(&router, &config).await;
+                let (status, value) = get_json(&router, "/version-info").await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(
+                    value.pointer("/sovd_info/0/base_uri"),
+                    Some(&json!(base_path))
+                );
+                if let Some(path) = parent_path {
+                    let (status, parent_value) = get_json(&router, path).await;
+                    assert_eq!(status, StatusCode::OK);
+                    assert_eq!(parent_value, value);
+                }
             }
         }
     }
@@ -1929,7 +1955,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn resource_response_includes_resource_ids() {
-        let uri = "/vehicle/v15/apps".parse().expect("valid URI");
+        let uri = "/sovd/v1/apps".parse().expect("valid URI");
         let response = resource_response(
             "example.com",
             &uri,
@@ -2287,50 +2313,44 @@ pub(crate) mod tests {
     fn ecu_mode_path_matches_only_single_ecu_modes() {
         assert_eq!(
             ecu_mode_path(
-                "/vehicle/v15/components/ecu1/modes/authentication",
-                "/vehicle/v15/components"
+                "/sovd/v1/components/ecu1/modes/authentication",
+                "/sovd/v1/components"
             ),
             Some(("ecu1", "authentication"))
         );
         assert_eq!(
             ecu_mode_path(
-                "/vehicle/v15/components/ecu1/modes/commctrl",
-                "/vehicle/v15/components"
+                "/sovd/v1/components/ecu1/modes/commctrl",
+                "/sovd/v1/components"
             ),
             Some(("ecu1", "commctrl"))
         );
         assert_eq!(
+            ecu_mode_path("/sovd/v1/components/ecu1/modes", "/sovd/v1/components"),
+            None
+        );
+        assert_eq!(
+            ecu_mode_path("/sovd/v1/components/ecu1/modes/", "/sovd/v1/components"),
+            None
+        );
+        assert_eq!(
             ecu_mode_path(
-                "/vehicle/v15/components/ecu1/modes",
-                "/vehicle/v15/components"
+                "/sovd/v1/components//modes/authentication",
+                "/sovd/v1/components"
             ),
             None
         );
         assert_eq!(
             ecu_mode_path(
-                "/vehicle/v15/components/ecu1/modes/",
-                "/vehicle/v15/components"
+                "/sovd/v1/components/a/b/modes/authentication",
+                "/sovd/v1/components"
             ),
             None
         );
         assert_eq!(
             ecu_mode_path(
-                "/vehicle/v15/components//modes/authentication",
-                "/vehicle/v15/components"
-            ),
-            None
-        );
-        assert_eq!(
-            ecu_mode_path(
-                "/vehicle/v15/components/a/b/modes/authentication",
-                "/vehicle/v15/components"
-            ),
-            None
-        );
-        assert_eq!(
-            ecu_mode_path(
-                "/vehicle/v15/functions/fg/modes/commctrl",
-                "/vehicle/v15/components"
+                "/sovd/v1/functions/fg/modes/commctrl",
+                "/sovd/v1/components"
             ),
             None
         );
@@ -2357,23 +2377,23 @@ pub(crate) mod tests {
         let filter = vehicle_openapi_paths_filter(
             uds,
             crate::api_config::SovdApiConfig {
-                base_path: "/vehicle/v15".to_owned(),
+                base_path: "/sovd/v1".to_owned(),
             },
         );
 
         let modes = ["authentication", "commctrl", "dtcsetting", "security"];
         let paths: Vec<String> = ["full", "minimal"]
             .into_iter()
-            .flat_map(|ecu| modes.map(|mode| format!("/vehicle/v15/components/{ecu}/modes/{mode}")))
+            .flat_map(|ecu| modes.map(|mode| format!("/sovd/v1/components/{ecu}/modes/{mode}")))
             .collect();
 
         let hidden = filter(paths).await;
         assert_eq!(
             hidden,
             HashSet::from([
-                "/vehicle/v15/components/minimal/modes/authentication".to_owned(),
-                "/vehicle/v15/components/minimal/modes/commctrl".to_owned(),
-                "/vehicle/v15/components/minimal/modes/dtcsetting".to_owned(),
+                "/sovd/v1/components/minimal/modes/authentication".to_owned(),
+                "/sovd/v1/components/minimal/modes/commctrl".to_owned(),
+                "/sovd/v1/components/minimal/modes/dtcsetting".to_owned(),
             ])
         );
     }

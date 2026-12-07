@@ -115,7 +115,7 @@ async fn post_handler_commits_policy_preemption_end_to_end() {
             coverage: LockCoverage::vehicle(),
         },
         request,
-        "/vehicle/v15/locks",
+        "/sovd/v1/locks",
         false,
         Box::new(TestSecurityPlugin),
     )
@@ -132,7 +132,7 @@ async fn post_handler_commits_policy_preemption_end_to_end() {
     let response: sovd_interfaces::locking::post_put::Response = axum_response_into(response)
         .await
         .expect("Created lock response should decode");
-    assert_eq!(location, format!("/vehicle/v15/locks/{}", response.id));
+    assert_eq!(location, format!("/sovd/v1/locks/{}", response.id));
     assert!(response.x_sovd2uds_isexclusive);
     assert_eq!(cleanup_count.load(Ordering::SeqCst), 1);
     locks
@@ -186,7 +186,7 @@ async fn same_owner_post_renewal_returns_ok_without_location() {
             coverage: LockCoverage::new(["ecu-a".to_owned()]),
         },
         request,
-        "/vehicle/v15/components/ecu-a/locks",
+        "/sovd/v1/components/ecu-a/locks",
         false,
         Box::new(TestSecurityPlugin),
     )
@@ -247,7 +247,7 @@ async fn same_owner_post_renewal_replaces_metadata_only_when_given() {
                 coverage: coverage.clone(),
             },
             request,
-            "/vehicle/v15/components/ecu-a/locks",
+            "/sovd/v1/components/ecu-a/locks",
             false,
             Box::new(TestSecurityPlugin),
         )
@@ -307,7 +307,7 @@ async fn renew_vehicle_lock_with_use_case(
                 coverage: LockCoverage::vehicle(),
             },
             request,
-            "/vehicle/v15/locks",
+            "/sovd/v1/locks",
             false,
             Box::new(TestSecurityPlugin),
         )
@@ -469,7 +469,7 @@ async fn reacquired_vehicle_lock_supersedes_defunct_lock_and_unblocks_ecu_access
             coverage: LockCoverage::vehicle(),
         },
         request,
-        "/vehicle/v15/locks",
+        "/sovd/v1/locks",
         false,
         Box::new(TestSecurityPlugin),
     )
@@ -1018,7 +1018,7 @@ mod acquisition_policy {
             Query(sovd_interfaces::IncludeSchemaQuery {
                 include_schema: false,
             }),
-            OriginalUri(Uri::from_static("/vehicle/v15/components/test_ecu/locks")),
+            OriginalUri(Uri::from_static("/sovd/v1/components/test_ecu/locks")),
             WithRejection(Json(lock_request()), std::marker::PhantomData),
         )
         .await
@@ -1040,7 +1040,7 @@ mod acquisition_policy {
                 include_schema: false,
             }),
             OriginalUri(Uri::from_static(
-                "/vehicle/v15/functions/functionalgroups/test_fg/locks",
+                "/sovd/v1/functions/functionalgroups/test_fg/locks",
             )),
             WithRejection(Json(lock_request()), std::marker::PhantomData),
         )

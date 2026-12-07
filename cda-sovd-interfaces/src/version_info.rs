@@ -31,7 +31,7 @@ pub struct VersionInfo {
 pub struct SovdInfo {
     /// Version of the SOVD standard implemented by this API version, e.g. `1.1.0`.
     pub version: String,
-    /// Base URI of this API version, a URI reference such as `/vehicle/v1`.
+    /// Base URI of this API version, a URI reference such as `/sovd/v1`.
     pub base_uri: String,
     /// Information about the server implementation.
     pub vendor_info: VendorInfo,

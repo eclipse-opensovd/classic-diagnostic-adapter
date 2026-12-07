@@ -40,31 +40,31 @@ see [first_steps](first_steps.md)
 ## Examples
 
 ```sh
-export ACCESS_TOKEN=$(curl -s -X POST -H "Content-Type: application/json" "http://localhost:20002/vehicle/v15/authorize" --data '{"client_id":"test", "client_secret":"secret"}' | jq -r .access_token)
+export ACCESS_TOKEN=$(curl -s -X POST -H "Content-Type: application/json" "http://localhost:20002/sovd/v1/authorize" --data '{"client_id":"test", "client_secret":"secret"}' | jq -r .access_token)
 
 # retrieve standardized resource collection for ECU (+ variant)
-curl -s -X GET -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/vehicle/v15/components/FLXC1000" | jq .
+curl -s -X GET -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/sovd/v1/components/FLXC1000" | jq .
 
 # acquire component lock
-curl -s -X POST -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/vehicle/v15/components/FLXC1000/locks" --data '{"lock_expiration": 100000}'
+curl -s -X POST -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/sovd/v1/components/FLXC1000/locks" --data '{"lock_expiration": 100000}'
 
 # switch into extended session
-curl -s -X PUT -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/vehicle/v15/components/FLXC1000/modes/session" --data '{"value": "extended"}'
+curl -s -X PUT -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/sovd/v1/components/FLXC1000/modes/session" --data '{"value": "extended"}'
 
 # switch sim to boot variant
 curl -s -X PUT -H "Content-Type: application/json" "http://localhost:8181/FLXC1000/state" --data '{"variant": "BOOT"}'
 
 # force variant detection
-curl -s -X PUT -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/vehicle/v15/components/FLXC1000"
+curl -s -X PUT -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/sovd/v1/components/FLXC1000"
 
 # security access status
-curl -s -X GET -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/vehicle/v15/components/FLXC1000/modes/security" | jq .
+curl -s -X GET -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/sovd/v1/components/FLXC1000/modes/security" | jq .
 
 # request seed (security access)
-curl -s -X PUT -H "Content-Type: application/json" -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/vehicle/v15/components/FLXC1000/modes/security" --data '{"value": "Level_5_RequestSeed"}' | jq .
+curl -s -X PUT -H "Content-Type: application/json" -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/sovd/v1/components/FLXC1000/modes/security" --data '{"value": "Level_5_RequestSeed"}' | jq .
 
 # send key (security access) -- doesn't work yet
-curl -s -X PUT -H "Content-Type: application/json" -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/vehicle/v15/components/FLXC1000/modes/security" --data '{"value": "Level_5", "Key": { "Security": "0x12 0x34 0x56" } }' | jq .
+curl -s -X PUT -H "Content-Type: application/json" -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/sovd/v1/components/FLXC1000/modes/security" --data '{"value": "Level_5", "Key": { "Security": "0x12 0x34 0x56" } }' | jq .
 
 ```
 

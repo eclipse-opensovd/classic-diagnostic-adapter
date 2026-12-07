@@ -412,12 +412,8 @@ impl VersionRegistrar {
             sovd_info,
             schema: Some(sovd::create_schema!(version_info::VersionInfo)),
         };
-        let parent = api_config
-            .base_path
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| parent);
         let mut paths = vec!["/version-info".to_owned()];
-        if !parent.is_empty() {
+        if let Some(parent) = api_config.parent_path() {
             paths.push(format!("{parent}/version-info"));
         }
         for path in &paths {
@@ -620,7 +616,7 @@ mod uri_rewrite_tests {
     #[tokio::test]
     async fn rewrite_request_uri_preserves_operation_queries() {
         let uri = rewrite_uri(concat!(
-            "/Vehicle/v15/components/ECU/operations/Routine/executions/id",
+            "/Sovd/v1/components/ECU/operations/Routine/executions/id",
             "?x-sovd2uds-suppressService=true"
         ))
         .await;
@@ -635,9 +631,9 @@ mod uri_rewrite_tests {
 
     #[tokio::test]
     async fn rewrite_request_uri_preserves_version_segment() {
-        let uri = rewrite_uri("/Vehicle/V1/components/ECU?include-schema=true").await;
+        let uri = rewrite_uri("/Sovd/V1/components/ECU?include-schema=true").await;
 
-        assert_eq!(uri.path(), "/vehicle/v1/components/ecu");
+        assert_eq!(uri.path(), "/sovd/v1/components/ecu");
         assert_eq!(uri.query(), Some("include-schema=true"));
     }
 }
@@ -746,17 +742,17 @@ mod webserver_bind_tests {
         .expect("failed to launch webserver on unix socket");
         dynamic_router
             .add_routes(aide::axum::ApiRouter::new().route(
-                "/vehicle/v15/example",
+                "/sovd/v1/example",
                 aide::axum::routing::get(|| async { http::StatusCode::OK }),
             ))
             .await;
 
         assert_eq!(
-            get_over_unix_socket(&socket_path, "/vehicle/v15/example").await,
+            get_over_unix_socket(&socket_path, "/sovd/v1/example").await,
             http::StatusCode::OK
         );
         assert_eq!(
-            get_over_unix_socket(&socket_path, "/vehicle/v1/example").await,
+            get_over_unix_socket(&socket_path, "/sovd/v15/example").await,
             http::StatusCode::NOT_FOUND
         );
         assert_reachable_then_shutdown(&socket_path, shutdown_tx, webserver_task).await;

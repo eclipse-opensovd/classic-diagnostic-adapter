@@ -67,7 +67,7 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:20002/health/ready
 All protected endpoints require a Bearer token. Obtain one and store it in a shell variable:
 
 ```sh
-TOKEN=$(curl -s -X POST http://localhost:20002/vehicle/v15/authorize \
+TOKEN=$(curl -s -X POST http://localhost:20002/sovd/v1/authorize \
   -H "Content-Type: application/json" \
   -d '{"client_id": "test", "client_secret": "test"}' \
   | jq -r '.access_token')
@@ -76,7 +76,7 @@ TOKEN=$(curl -s -X POST http://localhost:20002/vehicle/v15/authorize \
 ## Step 3: Discover Available Components
 
 ```sh
-curl -s http://localhost:20002/vehicle/v15/components \
+curl -s http://localhost:20002/sovd/v1/components \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
@@ -97,14 +97,14 @@ Example response:
 List all available data identifiers for a component:
 
 ```sh
-curl -s http://localhost:20002/vehicle/v15/components/flxc1000/data \
+curl -s http://localhost:20002/sovd/v1/components/flxc1000/data \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
 Read a specific data identifier — for example, the VIN:
 
 ```sh
-curl -s http://localhost:20002/vehicle/v15/components/flxc1000/data/VINDataIdentifier \
+curl -s http://localhost:20002/sovd/v1/components/flxc1000/data/VINDataIdentifier \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
@@ -120,7 +120,7 @@ curl -s http://localhost:20002/vehicle/v15/components/flxc1000/data/VINDataIdent
 Or live sensor data like the Flux Capacitor power consumption:
 
 ```sh
-curl -s http://localhost:20002/vehicle/v15/components/flxc1000/data/FluxCapacitorPowerConsumption \
+curl -s http://localhost:20002/sovd/v1/components/flxc1000/data/FluxCapacitorPowerConsumption \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
@@ -136,7 +136,7 @@ curl -s http://localhost:20002/vehicle/v15/components/flxc1000/data/FluxCapacito
 ## Step 5: Read Faults
 
 ```sh
-curl -s http://localhost:20002/vehicle/v15/components/flxc1000/faults \
+curl -s http://localhost:20002/sovd/v1/components/flxc1000/faults \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```
 
@@ -215,10 +215,10 @@ CDA_INTEGRATION_TEST_USE_MIXED=true cargo test --locked -p integration-tests \
 Fetch a token and read data from an ECU of the compose stack:
 
 ```sh
-TOKEN=$(curl -s -X POST http://localhost:20002/vehicle/v15/authorize \
+TOKEN=$(curl -s -X POST http://localhost:20002/sovd/v1/authorize \
   -H "Content-Type: application/json" \
   -d '{"client_id": "test", "client_secret": "test"}' | jq -r '.access_token')
 
-curl -s http://localhost:20002/vehicle/v15/components/<ecu>/data \
+curl -s http://localhost:20002/sovd/v1/components/<ecu>/data \
   -H "Authorization: Bearer $TOKEN" | jq .
 ```

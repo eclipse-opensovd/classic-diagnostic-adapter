@@ -145,7 +145,7 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
     /// Adds a resource and lists it in its `/data` collection with the given data category
     /// (ISO 17978-3 Table 70, e.g. `identData`).
     ///
-    /// `path` is the full path of the resource, e.g. `/vehicle/v15/data/version`; its
+    /// `path` is the full path of the resource, e.g. `/sovd/v1/data/version`; its
     /// parent is the collection, its last segment the id.
     #[must_use]
     pub fn data(
@@ -161,7 +161,7 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
     /// Adds an operation's complete route group and lists the operation in its collection.
     ///
     /// `path` is the full path of the operation, e.g.
-    /// `/vehicle/v15/apps/sovd2uds/operations/runtimefilesupdate`; its parent is the
+    /// `/sovd/v1/apps/sovd2uds/operations/runtimefilesupdate`; its parent is the
     /// collection, its last segment the id. `asynchronous` tells whether its execution is
     /// asynchronous.
     ///
@@ -175,7 +175,7 @@ impl<S: Clone + Send + Sync + 'static> Routes<S> {
     }
 
     /// Adds a category and lists it in its `bulk-data` collection. `path` is the full path of the
-    /// category, e.g. `/vehicle/v15/apps/sovd2uds/bulk-data/flashfiles`.
+    /// category, e.g. `/sovd/v1/apps/sovd2uds/bulk-data/flashfiles`.
     #[must_use]
     pub fn bulk_data(mut self, path: &str, handler: impl Into<ApiMethodRouter<S>>) -> Self {
         self.router = self.router.api_route(path, handler.into());
@@ -283,7 +283,7 @@ impl From<ApiRouter> for Routes {
     }
 }
 
-/// Maps the collection path (e.g. `/vehicle/v15/data`) to the id of each resource in it
+/// Maps the collection path (e.g. `/sovd/v1/data`) to the id of each resource in it
 /// and one value per resource, in registration order.
 type Collections<V> = IndexMap<String, IndexMap<String, V>>;
 
@@ -818,9 +818,9 @@ mod tests {
     use super::*;
 
     /// The operations collection of the `sovd2uds` app.
-    const OPERATIONS_PATH: &str = "/vehicle/v15/apps/sovd2uds/operations";
+    const OPERATIONS_PATH: &str = "/sovd/v1/apps/sovd2uds/operations";
     /// The data collection of the vehicle.
-    const DATA_PATH: &str = "/vehicle/v15/data";
+    const DATA_PATH: &str = "/sovd/v1/data";
 
     async fn body_to_string(body: axum::body::Body) -> String {
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
@@ -922,7 +922,7 @@ mod tests {
         add_vehicle_data_collection(&dr).await;
         let routes = Routes::default()
             .data(
-                "/vehicle/v15/data/version",
+                "/sovd/v1/data/version",
                 "identData",
                 routing::get(|| async { "version" }),
             )
@@ -944,10 +944,7 @@ mod tests {
             vehicle_data_items(&dr).await,
             [item("version", "identData")]
         );
-        for (path, expected) in [
-            ("/vehicle/v15/data/version", "version"),
-            ("/custom", "custom"),
-        ] {
+        for (path, expected) in [("/sovd/v1/data/version", "version"), ("/custom", "custom")] {
             let response = dr
                 .get_router()
                 .await
@@ -975,20 +972,20 @@ mod tests {
         add_vehicle_data_collection(&dr).await;
         let routes = Routes::default()
             .data(
-                "/vehicle/v15/data/version",
+                "/sovd/v1/data/version",
                 "identData",
                 routing::get(
                     |axum::Extension(value): axum::Extension<&'static str>| async move { value },
                 ),
             )
             .api_route(
-                "/vehicle/v15/data/hidden",
+                "/sovd/v1/data/hidden",
                 routing::get_with(|| async { "documented" }, |op| op.description("Hidden")),
             )
             .with_path_items(|item| item.tag("passthrough"))
             .layer(axum::Extension("layered"))
             .route(
-                "/vehicle/v15/data/plain",
+                "/sovd/v1/data/plain",
                 routing::get(|value: Option<axum::Extension<&'static str>>| async move {
                     value.map_or("unlayered", |axum::Extension(value)| value)
                 }),
@@ -1000,9 +997,9 @@ mod tests {
             [item("version", "identData")]
         );
         for (path, expected) in [
-            ("/vehicle/v15/data/version", "layered"),
-            ("/vehicle/v15/data/hidden", "documented"),
-            ("/vehicle/v15/data/plain", "unlayered"),
+            ("/sovd/v1/data/version", "layered"),
+            ("/sovd/v1/data/hidden", "documented"),
+            ("/sovd/v1/data/plain", "unlayered"),
         ] {
             let response = dr
                 .get_router()
@@ -1015,14 +1012,14 @@ mod tests {
         }
         let doc = serde_json::to_value(openapi(&dr).await).unwrap();
         assert_eq!(
-            doc.pointer("/paths/~1vehicle~1v15~1data~1hidden/get/description"),
+            doc.pointer("/paths/~1sovd~1v1~1data~1hidden/get/description"),
             Some(&serde_json::json!("Hidden"))
         );
         assert_eq!(
-            doc.pointer("/paths/~1vehicle~1v15~1data~1hidden/get/tags"),
+            doc.pointer("/paths/~1sovd~1v1~1data~1hidden/get/tags"),
             Some(&serde_json::json!(["passthrough"]))
         );
-        assert!(doc.pointer("/paths/~1vehicle~1v15~1data~1plain").is_none());
+        assert!(doc.pointer("/paths/~1sovd~1v1~1data~1plain").is_none());
     }
 
     #[tokio::test]
@@ -1054,7 +1051,7 @@ mod tests {
                 )
                 // Resources of other collections are not listed.
                 .bulk_data(
-                    "/vehicle/v15/apps/sovd2uds/bulk-data/flashfiles",
+                    "/sovd/v1/apps/sovd2uds/bulk-data/flashfiles",
                     routing::get(|| async {}),
                 ),
         )
@@ -1083,7 +1080,7 @@ mod tests {
     async fn operation_group_preserves_state_paths_and_documentation() {
         use axum::extract::{Path, State};
 
-        let path = "/vehicle/v15/apps/sovd2uds/operations/example";
+        let path = "/sovd/v1/apps/sovd2uds/operations/example";
         let operation = Routes::new(
             ApiRouter::new()
                 .api_route(
@@ -1250,12 +1247,12 @@ mod tests {
     #[tokio::test]
     async fn entity_collection_tracks_registered_routes() {
         let dr = DynamicRouter::new();
-        let collection = "/vehicle/v15/apps";
+        let collection = "/sovd/v1/apps";
         dr.add_routes(ApiRouter::new().route(collection, axum::routing::get(sovd::apps::get)))
             .await;
         let handle = dr
             .add_routes(Routes::default().entity(
-                "/vehicle/v15/apps/example",
+                "/sovd/v1/apps/example",
                 routing::get(|| async { "example" }),
             ))
             .await;
@@ -1270,7 +1267,7 @@ mod tests {
         let response = dr
             .get_router()
             .await
-            .oneshot(request("GET", "/vehicle/v15/apps/example"))
+            .oneshot(request("GET", "/sovd/v1/apps/example"))
             .await
             .unwrap();
         assert_eq!(body_to_string(response.into_body()).await, "example");
@@ -1285,10 +1282,10 @@ mod tests {
     async fn nested_entity_is_listed_with_display_name() {
         let dr = DynamicRouter::new();
         dr.add_routes(ApiRouter::new().route(
-            "/vehicle/v15/components",
+            "/sovd/v1/components",
             axum::routing::get(
                 |axum::Extension(catalog): axum::Extension<Arc<ResourceCatalog>>| async move {
-                    axum::Json(catalog.entities("/vehicle/v15/components"))
+                    axum::Json(catalog.entities("/sovd/v1/components"))
                 },
             ),
         ))
@@ -1296,15 +1293,15 @@ mod tests {
         let entity =
             Routes::new(ApiRouter::new().route("/", routing::get(|| async { "component" })));
         let handle = dr
-            .add_routes(Routes::default().nest_entity("/vehicle/v15/components/ecu", "ECU", entity))
+            .add_routes(Routes::default().nest_entity("/sovd/v1/components/ecu", "ECU", entity))
             .await;
         assert_eq!(
-            get_json(&dr, "/vehicle/v15/components").await,
+            get_json(&dr, "/sovd/v1/components").await,
             serde_json::json!([["ecu", "ECU"]])
         );
         dr.remove_routes(&handle).await;
         assert_eq!(
-            get_json(&dr, "/vehicle/v15/components").await,
+            get_json(&dr, "/sovd/v1/components").await,
             serde_json::json!([])
         );
     }
@@ -1371,7 +1368,7 @@ mod tests {
     #[tokio::test]
     async fn nested_bulk_data_is_listed_with_its_full_path() {
         let dr = DynamicRouter::new();
-        let collection = "/vehicle/v15/components/example/bulk-data";
+        let collection = "/sovd/v1/components/example/bulk-data";
         let nested = Routes::default()
             .map_router(|router| {
                 router.route(
@@ -1381,7 +1378,7 @@ mod tests {
             })
             .bulk_data("/bulk-data/files", routing::get(|| async { "files" }));
         let handle = dr
-            .add_routes(Routes::default().nest("/vehicle/v15/components/example", nested))
+            .add_routes(Routes::default().nest("/sovd/v1/components/example", nested))
             .await;
         assert_eq!(
             get_json(&dr, collection)
@@ -1397,7 +1394,7 @@ mod tests {
             .await
             .oneshot(request(
                 "GET",
-                "/vehicle/v15/components/example/bulk-data/files",
+                "/sovd/v1/components/example/bulk-data/files",
             ))
             .await
             .unwrap();
@@ -1465,7 +1462,7 @@ mod tests {
         use cda_plugin_security::{Secured, mock::TestSecurityPlugin};
 
         let routes = Routes::default().mode(
-            "/vehicle/v15/functions/functionalgroups/group/modes/custom",
+            "/sovd/v1/functions/functionalgroups/group/modes/custom",
             "Custom mode",
             routing::get(|| async {}),
         );
@@ -1477,7 +1474,7 @@ mod tests {
         let response = sovd::functions::functional_groups::modes::get(
             Extension(catalog),
             OriginalUri(
-                "/vehicle/v15/functions/functionalgroups/group/modes"
+                "/sovd/v1/functions/functionalgroups/group/modes"
                     .parse()
                     .unwrap(),
             ),
@@ -1516,12 +1513,12 @@ mod tests {
 
         let routes = Routes::default()
             .mode(
-                "/vehicle/v15/components/test/modes/session",
+                "/sovd/v1/components/test/modes/session",
                 "Session",
                 routing::get(|| async {}),
             )
             .mode(
-                "/vehicle/v15/components/test/modes/authentication",
+                "/sovd/v1/components/test/modes/authentication",
                 "Authentication",
                 routing::get(|| async {}),
             );
@@ -1534,7 +1531,7 @@ mod tests {
         let state = sovd::tests::create_test_webserver_state("test".to_owned(), uds);
         let response = sovd::components::ecu::modes::get(
             Extension(catalog),
-            OriginalUri("/vehicle/v15/components/test/modes".parse().unwrap()),
+            OriginalUri("/sovd/v1/components/test/modes".parse().unwrap()),
             UseApi(
                 Secured(Box::new(TestSecurityPlugin)),
                 std::marker::PhantomData,
@@ -1560,7 +1557,7 @@ mod tests {
     #[tokio::test]
     async fn app_links_operations_only_if_one_is_registered() {
         let dr = DynamicRouter::new();
-        let app = "/vehicle/v15/apps/sovd2uds";
+        let app = "/sovd/v1/apps/sovd2uds";
         dr.add_routes(
             ApiRouter::new().route(app, axum::routing::get(crate::sovd::apps::sovd2uds::get)),
         )
@@ -1583,7 +1580,7 @@ mod tests {
                 .await
                 .get("operations")
                 .and_then(|v| v.as_str()),
-            Some("http://localhost:20002/vehicle/v15/apps/sovd2uds/operations")
+            Some("http://localhost:20002/sovd/v1/apps/sovd2uds/operations")
         );
 
         dr.remove_routes(&handle).await;
@@ -1595,18 +1592,18 @@ mod tests {
         let dr = DynamicRouter::new();
         add_vehicle_data_collection(&dr).await;
         crate::VersionRegistrar::new("CDA", "0.1.0", "abc123", "2026-11-19")
-            .register_data(&dr, "/vehicle/v15/data/version")
+            .register_data(&dr, "/sovd/v1/data/version")
             .await;
         dr.add_routes(
             Routes::default()
                 .data(
-                    "/vehicle/v15/data/x-vendor-info",
+                    "/sovd/v1/data/x-vendor-info",
                     "sysInfo",
                     routing::get(|| async {}),
                 )
                 // Resources of other collections are not listed.
                 .data(
-                    "/vehicle/v15/apps/sovd2uds/data/networkstructure",
+                    "/sovd/v1/apps/sovd2uds/data/networkstructure",
                     "sysInfo",
                     routing::get(|| async {}),
                 ),
@@ -1624,7 +1621,7 @@ mod tests {
         let resp = dr
             .get_router()
             .await
-            .oneshot(request("GET", "/vehicle/v15/data/version"))
+            .oneshot(request("GET", "/sovd/v1/data/version"))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -1635,14 +1632,14 @@ mod tests {
         let dr = DynamicRouter::new();
         add_vehicle_data_collection(&dr).await;
         dr.add_routes(Routes::default().data(
-            "/vehicle/v15/data/kept",
+            "/sovd/v1/data/kept",
             "sysInfo",
             routing::get(|| async {}),
         ))
         .await;
         let handle = dr
             .add_routes(Routes::default().data(
-                "/vehicle/v15/data/removed",
+                "/sovd/v1/data/removed",
                 "sysInfo",
                 routing::get(|| async {}),
             ))
@@ -1663,20 +1660,16 @@ mod tests {
         let handle = dr
             .add_routes(
                 Routes::default()
+                    .data("/sovd/v1/data/old", "sysInfo", routing::get(|| async {}))
                     .data(
-                        "/vehicle/v15/data/old",
-                        "sysInfo",
-                        routing::get(|| async {}),
-                    )
-                    .data(
-                        "/vehicle/v15/data/changed",
+                        "/sovd/v1/data/changed",
                         "sysInfo",
                         routing::get(|| async {}),
                     ),
             )
             .await;
         dr.add_routes(Routes::default().data(
-            "/vehicle/v15/data/other",
+            "/sovd/v1/data/other",
             "sysInfo",
             routing::get(|| async {}),
         ))
@@ -1686,15 +1679,11 @@ mod tests {
             &handle,
             Routes::default()
                 .data(
-                    "/vehicle/v15/data/changed",
+                    "/sovd/v1/data/changed",
                     "identData",
                     routing::get(|| async {}),
                 )
-                .data(
-                    "/vehicle/v15/data/new",
-                    "sysInfo",
-                    routing::get(|| async {}),
-                ),
+                .data("/sovd/v1/data/new", "sysInfo", routing::get(|| async {})),
         )
         .await
         .unwrap();
@@ -1715,14 +1704,14 @@ mod tests {
         let dr = DynamicRouter::new();
         add_vehicle_data_collection(&dr).await;
         dr.add_routes(Routes::default().data(
-            "/vehicle/v15/data/version",
+            "/sovd/v1/data/version",
             "identData",
             routing::get(|| async {}),
         ))
         .await;
         let handle = dr
             .add_routes(Routes::default().data(
-                "/vehicle/v15/data/version",
+                "/sovd/v1/data/version",
                 "sysInfo",
                 routing::get(|| async {}),
             ))
