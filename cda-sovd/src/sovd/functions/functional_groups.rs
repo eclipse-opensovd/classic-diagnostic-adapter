@@ -14,12 +14,13 @@
 use std::sync::{Arc, RwLock as StdRwLock};
 
 use aide::{
+    UseApi,
     axum::{ApiRouter as Router, routing},
     transform::TransformOperation,
 };
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{OriginalUri, Path, Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -29,6 +30,7 @@ use cda_interfaces::{
     diagservices::{DiagServiceResponse, DiagServiceResponseType},
 };
 use http::StatusCode;
+use opensovd_axum_extra::ExtractHost;
 use sovd_interfaces::common::modes as mode_ids;
 
 use crate::{
@@ -127,11 +129,18 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
     let mut functional_groups_router = Routes::new(functions_router.api_route(
         "/functionalgroups",
         routing::get_with(
-            |WithRejection(Query(query), _): WithRejection<
+            |UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+             OriginalUri(uri): OriginalUri,
+             WithRejection(Query(query), _): WithRejection<
                 Query<sovd_interfaces::IncludeSchemaQuery>,
                 ApiError,
             >| async move {
-                functional_groups_description(query.include_schema, groups_resource)
+                functional_groups_description(
+                    query.include_schema,
+                    groups_resource,
+                    &host,
+                    uri.path(),
+                )
             },
             docs_functionalgroups,
         ),
@@ -248,6 +257,8 @@ fn create_error_fallback_route(router: Router, reason: String) -> Router {
 }
 
 async fn functions_description(
+    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    OriginalUri(uri): OriginalUri,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
@@ -264,7 +275,7 @@ async fn functions_description(
         StatusCode::OK,
         Json(sovd_interfaces::ResourceResponse {
             items: vec![sovd_interfaces::Resource {
-                href: "http://localhost:20002/vehicle/v15/functions/functionalgroups".to_owned(),
+                href: format!("http://{host}{}/functionalgroups", uri.path()),
                 id: "functionalgroups".to_owned(),
                 name: "functionalgroups".to_owned(),
                 translation_id: None,
@@ -279,7 +290,12 @@ fn docs_functions(op: TransformOperation) -> TransformOperation {
     op.description("Get a list of available subresources in the functions collection")
 }
 
-fn functional_groups_description(include_schema: bool, functional_groups: Vec<String>) -> Response {
+fn functional_groups_description(
+    include_schema: bool,
+    functional_groups: Vec<String>,
+    host: &str,
+    path: &str,
+) -> Response {
     let schema = if include_schema {
         Some(crate::sovd::create_schema!(
             sovd_interfaces::ResourceResponse
@@ -293,9 +309,7 @@ fn functional_groups_description(include_schema: bool, functional_groups: Vec<St
             items: functional_groups
                 .into_iter()
                 .map(|group| sovd_interfaces::Resource {
-                    href: format!(
-                        "http://localhost:20002/vehicle/v15/functions/functionalgroups/{group}"
-                    ),
+                    href: format!("http://{host}{path}/{group}"),
                     id: group.to_lowercase(),
                     name: group,
                     translation_id: None,
@@ -324,6 +338,8 @@ fn docs_functionalgroups(op: TransformOperation) -> TransformOperation {
 }
 
 async fn functional_group_description<T: UdsEcu + Clone>(
+    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    OriginalUri(uri): OriginalUri,
     State(WebserverFgState {
         functional_group_name,
         ..
@@ -333,9 +349,7 @@ async fn functional_group_description<T: UdsEcu + Clone>(
         ApiError,
     >,
 ) -> Response {
-    let base_path = format!(
-        "http://localhost:20002/vehicle/v15/functions/functionalgroups/{functional_group_name}"
-    );
+    let base_path = format!("http://{host}{}", uri.path());
     let schema = if query.include_schema {
         Some(create_schema!(
             sovd_interfaces::functions::functional_groups::get::Response
