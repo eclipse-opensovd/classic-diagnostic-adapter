@@ -16,7 +16,7 @@ use std::sync::Arc;
 use aide::UseApi;
 use axum::{
     Extension, Json,
-    extract::Query,
+    extract::{OriginalUri, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -35,13 +35,14 @@ pub(crate) mod operations;
 
 pub(crate) async fn get(
     UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    OriginalUri(uri): OriginalUri,
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
 ) -> Response {
-    let base_path = format!("http://{host}/vehicle/v15/apps/sovd2uds");
+    let base_path = format!("http://{host}{}", uri.path());
     let schema = if query.include_schema {
         Some(create_schema!(
             sovd_interfaces::apps::sovd2uds::get::Response
@@ -56,44 +57,39 @@ pub(crate) async fn get(
             name: "sovd2uds".to_owned(),
             bulk_data: format!("{base_path}/bulk-data"),
             data: format!("{base_path}/data"),
-            operations: (!catalog.operations(OPERATIONS_PATH).is_empty())
-                .then(|| format!("{base_path}/operations")),
+            operations: (!catalog
+                .operations(&format!("{}/operations", uri.path()))
+                .is_empty())
+            .then(|| format!("{base_path}/operations")),
             schema,
         }),
     )
         .into_response()
 }
 
-/// The data collection of the `sovd2uds` app.
-pub(crate) const DATA_PATH: &str = "/vehicle/v15/apps/sovd2uds/data";
-
-/// Lists the data resources registered in [`DATA_PATH`].
+/// Lists the data resources registered for the `sovd2uds` app.
 pub(crate) async fn data_get(
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
+    OriginalUri(uri): OriginalUri,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
 ) -> Response {
-    data_list_response(catalog.data(DATA_PATH), query.include_schema)
+    data_list_response(catalog.data(uri.path()), query.include_schema)
 }
 
-/// The bulk-data collection of the `sovd2uds` app.
-pub(crate) const BULK_DATA_PATH: &str = "/vehicle/v15/apps/sovd2uds/bulk-data";
-
-/// The operations collection of the `sovd2uds` app.
-pub(crate) const OPERATIONS_PATH: &str = "/vehicle/v15/apps/sovd2uds/operations";
-
-/// Lists the operations registered in [`OPERATIONS_PATH`].
+/// Lists the operations registered for the `sovd2uds` app.
 pub(crate) async fn operations_get(
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
+    OriginalUri(uri): OriginalUri,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
 ) -> Response {
     let items = catalog
-        .operations(OPERATIONS_PATH)
+        .operations(uri.path())
         .into_iter()
         .map(|(id, asynchronous)| OperationCollectionItem {
             name: id.clone(),

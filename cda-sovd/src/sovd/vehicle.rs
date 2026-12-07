@@ -16,7 +16,7 @@ use std::sync::Arc;
 use aide::UseApi;
 use axum::{
     Extension, Json,
-    extract::Query,
+    extract::{OriginalUri, Query},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -30,12 +30,13 @@ use crate::{
 
 pub(crate) async fn get(
     UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    OriginalUri(uri): OriginalUri,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
 ) -> Response {
-    let base_path = format!("http://{host}/vehicle/v15");
+    let base_path = format!("http://{host}{}", uri.path());
     let schema = if query.include_schema {
         Some(create_schema!(sovd_interfaces::vehicle::get::Response))
     } else {
@@ -57,16 +58,14 @@ pub(crate) async fn get(
         .into_response()
 }
 
-/// The data collection of the vehicle.
-pub(crate) const DATA_PATH: &str = "/vehicle/v15/data";
-
-/// Lists the data resources registered in [`DATA_PATH`].
+/// Lists the data resources registered for the vehicle.
 pub(crate) async fn data_get(
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
+    OriginalUri(uri): OriginalUri,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
 ) -> Response {
-    data_list_response(catalog.data(DATA_PATH), query.include_schema)
+    data_list_response(catalog.data(uri.path()), query.include_schema)
 }

@@ -14,6 +14,6 @@
 pub(crate) mod networkstructure;
 
 /// Category of the network structure
-/// ([`NETWORK_STRUCTURE_ROUTE`](cda_interfaces::topology::NETWORK_STRUCTURE_ROUTE)) in the
+/// ([`NETWORK_STRUCTURE_PATH`](cda_interfaces::topology::NETWORK_STRUCTURE_PATH)) in the
 /// app's data collection.
 pub(crate) const NETWORKSTRUCTURE_CATEGORY: &str = "sysInfo";

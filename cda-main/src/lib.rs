@@ -594,9 +594,10 @@ async fn init_webserver(
     let clonable_shutdown_signal = shutdown_signal
         .unwrap_or_else(|| cda_interfaces::shutdown_signal(crate::shutdown_signal()));
 
-    let (dynamic_router, webserver_task) = cda_sovd::launch_webserver(
+    let (dynamic_router, webserver_task) = cda_sovd::launch_webserver_with_api_config(
         webserver_config.clone(),
         config.server.binary_encoding,
+        &config.sovd_api,
         clonable_shutdown_signal.clone(),
     )
     .await?;
@@ -648,7 +649,7 @@ async fn init_webserver(
         webserver_state.shutdown_signal.clone(),
     );
 
-    register_version_endpoints(&webserver_state.dynamic_router).await;
+    register_version_endpoints(&webserver_state.dynamic_router, &config.sovd_api).await;
     cda_sovd::add_openapi_routes(&webserver_state.dynamic_router).await;
 
     if let Some(hook) = pre_load {
@@ -658,7 +659,10 @@ async fn init_webserver(
     Ok(webserver_state)
 }
 
-async fn register_version_endpoints(dynamic_router: &cda_sovd::dynamic_router::DynamicRouter) {
+async fn register_version_endpoints(
+    dynamic_router: &cda_sovd::dynamic_router::DynamicRouter,
+    api_config: &cda_sovd::api_config::SovdApiConfig,
+) {
     // [[ dimpl~sovd-api-version-endpoint, Register Version Endpoint ]]
     let versions = cda_sovd::VersionRegistrar::new(
         "Eclipse OpenSOVD Classic Diagnostic Adapter",
@@ -666,12 +670,17 @@ async fn register_version_endpoints(dynamic_router: &cda_sovd::dynamic_router::D
         env!("GIT_COMMIT_HASH"),
         env!("BUILD_DATE"),
     );
-    versions.register_version_info(dynamic_router).await;
     versions
-        .register_data(dynamic_router, "/vehicle/v15/apps/sovd2uds/data/version")
+        .register_version_info(dynamic_router, api_config)
         .await;
     versions
-        .register_data(dynamic_router, "/vehicle/v15/data/version")
+        .register_data(
+            dynamic_router,
+            &api_config.path("/apps/sovd2uds/data/version"),
+        )
+        .await;
+    versions
+        .register_data(dynamic_router, &api_config.path("/data/version"))
         .await;
 }
 

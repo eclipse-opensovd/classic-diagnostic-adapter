@@ -26,6 +26,7 @@ use sovd_interfaces::error::ErrorCode;
 use crate::VendorErrorCode;
 
 pub struct RuntimeUpdateRouteState<P, L> {
+    pub api_config: crate::api_config::SovdApiConfig,
     pub plugin: Arc<P>,
     pub vehicle_lock_states: Arc<L>,
     pub retry_after: Duration,
@@ -34,6 +35,7 @@ pub struct RuntimeUpdateRouteState<P, L> {
 impl<P, L> Clone for RuntimeUpdateRouteState<P, L> {
     fn clone(&self) -> Self {
         Self {
+            api_config: self.api_config.clone(),
             plugin: Arc::clone(&self.plugin),
             vehicle_lock_states: Arc::clone(&self.vehicle_lock_states),
             retry_after: self.retry_after,
@@ -151,6 +153,7 @@ fn bulk_data_list_response(
 
 fn bulk_data_created_response(
     host: &str,
+    api_config: &crate::api_config::SovdApiConfig,
     result: cda_interfaces::runtime_update_api::BulkDataCreatedList,
 ) -> Response {
     let Some(first) = result.items.first() else {
@@ -163,7 +166,8 @@ fn bulk_data_created_response(
         .into_response();
     };
     let location = format!(
-        "http://{host}/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-nextupdate/{}",
+        "http://{host}{}/{}",
+        api_config.path("/apps/sovd2uds/bulk-data/runtimefiles-nextupdate"),
         first.id
     );
     (StatusCode::CREATED, [(LOCATION, location)], Json(result)).into_response()
@@ -473,7 +477,7 @@ pub(crate) mod nextupdate {
 
         route_state.plugin.upload(files).await.map_or_else(
             |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
-            |result| super::bulk_data_created_response(&host, result),
+            |result| super::bulk_data_created_response(&host, &route_state.api_config, result),
         )
     }
 
@@ -530,7 +534,7 @@ pub(crate) mod nextupdate {
             .await
             .map_or_else(
                 |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
-                |result| super::bulk_data_created_response(&host, result),
+                |result| super::bulk_data_created_response(&host, &route_state.api_config, result),
             )
     }
 
@@ -656,11 +660,9 @@ pub(crate) mod backup {
     }
 }
 
-const RUNTIMEFILES_CURRENT_ROUTE: &str =
-    "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-current";
-const RUNTIMEFILES_NEXTUPDATE_ROUTE: &str =
-    "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-nextupdate";
-const RUNTIMEFILES_BACKUP_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-backup";
+const RUNTIMEFILES_CURRENT_ROUTE: &str = "/apps/sovd2uds/bulk-data/runtimefiles-current";
+const RUNTIMEFILES_NEXTUPDATE_ROUTE: &str = "/apps/sovd2uds/bulk-data/runtimefiles-nextupdate";
+const RUNTIMEFILES_BACKUP_ROUTE: &str = "/apps/sovd2uds/bulk-data/runtimefiles-backup";
 
 pub fn routes<
     S: cda_plugin_security::SecurityPluginLoader,
@@ -672,22 +674,24 @@ pub fn routes<
 ) -> crate::Routes {
     crate::Routes::new(aide::axum::ApiRouter::new())
         .bulk_data(
-            RUNTIMEFILES_CURRENT_ROUTE,
+            &state.api_config.path(RUNTIMEFILES_CURRENT_ROUTE),
             axum::routing::get(current::get::<P, L>),
         )
         .bulk_data(
-            RUNTIMEFILES_NEXTUPDATE_ROUTE,
+            &state.api_config.path(RUNTIMEFILES_NEXTUPDATE_ROUTE),
             axum::routing::get(nextupdate::get::<P, L>)
                 .post(nextupdate::post::<P, L>)
                 .layer(axum::extract::DefaultBodyLimit::max(upload_limit))
                 .delete(nextupdate::delete::<P, L>),
         )
         .route(
-            "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-nextupdate/{id}",
+            &state
+                .api_config
+                .path("/apps/sovd2uds/bulk-data/runtimefiles-nextupdate/{id}"),
             axum::routing::delete(nextupdate::id::delete::<P, L>),
         )
         .bulk_data(
-            RUNTIMEFILES_BACKUP_ROUTE,
+            &state.api_config.path(RUNTIMEFILES_BACKUP_ROUTE),
             axum::routing::get(backup::get::<P, L>).delete(backup::delete::<P, L>),
         )
         .layer(axum::middleware::from_fn(

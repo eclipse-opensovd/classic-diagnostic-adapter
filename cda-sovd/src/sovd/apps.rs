@@ -38,7 +38,7 @@ pub(crate) async fn get(
     >,
     OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let entities = catalog.entities("/vehicle/v15/apps");
+    let entities = catalog.entities(uri.path());
     resource_response(
         &host,
         &uri,

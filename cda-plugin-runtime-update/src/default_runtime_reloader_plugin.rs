@@ -145,6 +145,7 @@ where
         // Nothing is replaced if the routes cannot be built, the current routes stay.
         let vehicle_router = match cda_sovd::build_vehicle_routes::<_, SecurityLoader>(
             cda_sovd::VehicleConfig {
+                api_config: self.dynamic_router.api_config().clone(),
                 flash_files_path: self.flash_files_path.clone(),
                 flash_functional_class_default: self.flash_functional_class_default.clone(),
                 functional_group_config,
