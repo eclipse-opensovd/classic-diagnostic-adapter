@@ -35,6 +35,7 @@ use crate::util::{
 
 mod authentication;
 mod binary_encoding;
+mod conformance;
 mod custom_routes;
 mod data;
 mod deferred_init;
