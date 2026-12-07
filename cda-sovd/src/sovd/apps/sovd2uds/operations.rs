@@ -1036,7 +1036,7 @@ pub(crate) mod networkreset {
             ),
             NetworkResetError::ExecutionConflict | NetworkResetError::OperationsInProgress(_) => (
                 StatusCode::CONFLICT,
-                ErrorCode::PreconditionsNotFulfilled,
+                ErrorCode::PreconditionNotFulfilled,
                 None,
                 Some(retry_after),
             ),
