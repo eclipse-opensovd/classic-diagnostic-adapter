@@ -24,7 +24,6 @@ use axum_extra::extract::WithRejection;
 use cda_interfaces::{
     Connectivity, DynamicPlugin, UdsEcu,
     diagservices::{DiagServiceResponse, DiagServiceResponseType},
-    file_manager::FileManager,
 };
 use cda_plugin_security::Secured;
 use http::{StatusCode, header};
@@ -44,8 +43,8 @@ use crate::{
 
 const RESTART_SEGMENT: &str = "/restart";
 
-pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T, U>>,
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T>>,
     WithRejection(Query(query), _): WithRejection<Query<get::Query>, ApiError>,
     UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
     OriginalUri(uri): OriginalUri,
@@ -106,21 +105,21 @@ pub(crate) mod restart_entity {
 
     use super::{
         ApiError, DiagServiceResponse, DiagServiceResponseType, DynamicPlugin, ErrorWrapper,
-        ExtractHost, FileManager, IntoResponse, Json, OriginalUri, RESTART_SEGMENT, Response,
-        Secured, State, StatusCode, TransformOperation, UdsEcu, UseApi, WebserverEcuState,
+        ExtractHost, IntoResponse, Json, OriginalUri, RESTART_SEGMENT, Response, Secured, State,
+        StatusCode, TransformOperation, UdsEcu, UseApi, WebserverEcuState,
         api_error_from_diag_response, header, openapi, require_ecu_access,
         resolve_ecu_reset_service, restart,
     };
 
     // [[ dimpl~sovd-api-ecu-restart, PUT status/restart mapped to ECUReset ]]
-    pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
+    pub(crate) async fn put<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         State(WebserverEcuState {
             ecu_name,
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
         UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
         OriginalUri(uri): OriginalUri,
         body: Bytes,
@@ -264,7 +263,6 @@ mod tests {
     use cda_interfaces::{
         Connectivity, EcuState,
         diagservices::{MappedNRC, mock::MockDiagServiceResponse},
-        file_manager::mock::MockFileManager,
         mock::{MockUdsEcu, mock_ecu_state_online_variant_detected},
     };
     use cda_plugin_security::{Secured, mock::TestSecurityPlugin};
@@ -301,8 +299,8 @@ mod tests {
     }
 
     async fn get_status(uds: MockUdsEcu) -> Response {
-        let state = create_test_webserver_state(ECU.to_owned(), uds, MockFileManager::new());
-        super::get::<MockUdsEcu, MockFileManager>(
+        let state = create_test_webserver_state(ECU.to_owned(), uds);
+        super::get::<MockUdsEcu>(
             State(state),
             WithRejection(
                 Query(get::Query {
@@ -317,9 +315,9 @@ mod tests {
     }
 
     async fn put_restart(uds: MockUdsEcu, body: &'static [u8]) -> Response {
-        let state = create_test_webserver_state(ECU.to_owned(), uds, MockFileManager::new());
+        let state = create_test_webserver_state(ECU.to_owned(), uds);
         insert_test_ecu_lock(&state.locks, ECU).await;
-        restart_entity::put::<MockUdsEcu, MockFileManager>(
+        restart_entity::put::<MockUdsEcu>(
             UseApi(Secured(Box::new(TestSecurityPlugin)), PhantomData),
             State(state),
             UseApi(ExtractHost(HOST.to_owned()), PhantomData),
