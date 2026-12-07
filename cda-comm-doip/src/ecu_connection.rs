@@ -270,7 +270,7 @@ async fn connect_to_gateway(
     gateway_ip: &str,
     port: u16,
 ) -> Result<tokio::net::TcpStream, ConnectionError> {
-    tracing::debug!(tester_ip, "Connecting to gateway");
+    tracing::debug!("Connecting to gateway");
     let target = format!("{gateway_ip}:{port}");
     // todo: the source port should be configurable
     let source_ip = format!("{tester_ip}:0");
@@ -305,6 +305,7 @@ fn socket_config(config: &GatewayConnectionConfig) -> DoipSocketConfig {
     fields(
         gateway = config.doip.name.clone(),
         gateway_ip = config.doip.gateway_ip.clone(),
+        tester_ip = config.doip.transport.tester_ip.clone(),
         port = config.doip.transport.port,
         dlt_context = dlt_ctx!("DOIP"),
     )
@@ -394,6 +395,7 @@ pub(crate) async fn establish_ecu_connection(
     fields(
         gateway = config.doip.name.clone(),
         gateway_ip = config.doip.gateway_ip.clone(),
+        tester_ip = config.doip.transport.tester_ip.clone(),
         port = config.doip.transport.tls_port,
         dlt_context = dlt_ctx!("DOIP"),
     )

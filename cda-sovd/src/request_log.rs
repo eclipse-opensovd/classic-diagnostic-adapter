@@ -24,7 +24,7 @@ use axum::{
     body::{Body, Bytes, HttpBody as _},
     extract::{MatchedPath, Request},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse as _, Response},
 };
 use cda_interfaces::{
     HashMap, dlt_ctx,
@@ -46,6 +46,18 @@ const MAX_READ_BODY_LEN: u64 = 64 * 1024;
 const MAX_LOGGED_BODY_CHARS: usize = 1024;
 /// Requests on these paths are logged at TRACE only, as they are polled continuously.
 const HEALTH_PATH_PREFIX: &str = "/health";
+/// Bodies of requests on paths ending with these carry secrets (security access keys,
+/// authentication data, client credentials and tokens, or raw UDS messages that may be
+/// either), so they are never logged, see ADR-009.
+const SECRET_BODY_PATH_SUFFIXES: [&str; 4] = [
+    "/modes/security",
+    "/modes/authentication",
+    "/genericservice",
+    "/authorize",
+];
+/// Time a client has to send a request body that is read for logging. Reading it
+/// precedes the request timeout of the router, so it needs its own.
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 static NEXT_REQUEST_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -123,7 +135,7 @@ async fn log_request(mut request: Request, next: Next) -> Response {
 
     let path = request.uri().path().to_owned();
     let health_check = is_health_check(&path);
-    let log_bodies = !health_check && log_sensitive_data();
+    let log_bodies = !health_check && !has_secret_body(&path) && log_sensitive_data();
     let span = if health_check {
         request_span!(Level::TRACE, request_id)
     } else {
@@ -143,18 +155,15 @@ async fn log_request(mut request: Request, next: Next) -> Response {
         } else {
             tracing::debug!(%method, %path, "Request received");
         }
-        let request = if log_bodies {
-            let (parts, body) = request.into_parts();
-            let (body, bytes) = read_small_body(body).await;
-            if let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) {
-                tracing::debug!(body = %BodyText(&bytes), "Request body");
-            }
-            Request::from_parts(parts, body)
-        } else {
-            request
-        };
         let start = Instant::now();
-        let response = next.run(request).await;
+        let response = if log_bodies {
+            match log_request_body(request, BODY_READ_TIMEOUT).await {
+                Some(request) => next.run(request).await,
+                None => StatusCode::REQUEST_TIMEOUT.into_response(),
+            }
+        } else {
+            next.run(request).await
+        };
         let latency = start.elapsed();
         let (mut response, error) = capture_body(response, log_bodies).await;
         let status = response.status();
@@ -184,6 +193,19 @@ async fn log_request(mut request: Request, next: Next) -> Response {
     .await
 }
 
+/// Logs the body of `request` at DEBUG, see [`read_small_body`]. Returns `None` if the
+/// client does not send the body within `timeout`.
+async fn log_request_body(request: Request, timeout: Duration) -> Option<Request> {
+    let (parts, body) = request.into_parts();
+    let (body, bytes) = tokio::time::timeout(timeout, read_small_body(body))
+        .await
+        .ok()?;
+    if let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) {
+        tracing::debug!(body = %BodyText(&bytes), "Request body");
+    }
+    Some(Request::from_parts(parts, body))
+}
+
 fn is_valid_request_id(id: &HeaderValue) -> bool {
     !id.is_empty()
         && id.len() <= MAX_REQUEST_ID_LEN
@@ -202,6 +224,12 @@ fn generate_request_id() -> HeaderValue {
 
 fn is_health_check(path: &str) -> bool {
     path.starts_with(HEALTH_PATH_PREFIX)
+}
+
+fn has_secret_body(path: &str) -> bool {
+    SECRET_BODY_PATH_SUFFIXES
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
 }
 
 /// Reads the error of a failed request from its JSON body and, if `log_body` is set,
@@ -412,6 +440,63 @@ mod tests {
                 long.len()
             )
         );
+    }
+
+    #[tokio::test]
+    async fn slow_request_body_times_out() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        // A real connection, as only bodies with a known length are read and the
+        // length is known for bodies received with a `Content-Length` header.
+        let router = axum::Router::new().route(
+            "/",
+            axum::routing::post(|request: Request| async move {
+                match log_request_body(request, Duration::from_millis(100)).await {
+                    Some(_) => StatusCode::OK,
+                    None => StatusCode::REQUEST_TIMEOUT,
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("Failed to bind");
+        let addr = listener.local_addr().expect("No local address");
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("Failed to connect");
+        // Announces a body of two bytes, but never sends it.
+        stream
+            .write_all(b"POST / HTTP/1.1\r\nHost: cda\r\nContent-Length: 2\r\n\r\n")
+            .await
+            .expect("Failed to send request");
+        let mut response = [0; 12];
+        stream
+            .read_exact(&mut response)
+            .await
+            .expect("Failed to read response");
+        server.abort();
+        assert_eq!(&response, b"HTTP/1.1 408");
+    }
+
+    #[test]
+    fn bodies_of_secret_paths_are_detected() {
+        for path in [
+            "/vehicle/v15/components/flxc1000/modes/security",
+            "/vehicle/v15/components/flxc1000/modes/authentication",
+            "/vehicle/v15/functions/functionalgroups/fg/modes/security",
+            "/vehicle/v15/components/flxc1000/genericservice",
+            "/vehicle/v15/authorize",
+        ] {
+            assert!(has_secret_body(path), "{path}");
+        }
+        for path in [
+            "/vehicle/v15/components/flxc1000/modes/session",
+            "/vehicle/v15/components/flxc1000/data/vindataidentifier",
+        ] {
+            assert!(!has_secret_body(path), "{path}");
+        }
     }
 
     #[test]

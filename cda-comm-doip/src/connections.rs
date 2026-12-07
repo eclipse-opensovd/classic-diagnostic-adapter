@@ -125,6 +125,7 @@ impl From<EcuError> for DiagServiceError {
     fields(
         gateway = %logical_address_hex(discovered_gateway.logical_address),
         gateway_ip = %discovered_gateway.ip,
+        tester_ip = %transport.tester_ip,
         dlt_context = dlt_ctx!("DOIP")
     )
 )]
@@ -308,6 +309,7 @@ fn create_ecu_receiver_map(
     fields(
         gateway_ip = %gateway.connection.doip.gateway_ip,
         gateway = %gateway.connection.doip.name,
+        tester_ip = %gateway.connection.doip.transport.tester_ip,
         ecu_count = gateway.ecus.len(),
         dlt_context = dlt_ctx!("DOIP"),
     )

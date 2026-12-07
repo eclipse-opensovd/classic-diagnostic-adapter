@@ -136,7 +136,9 @@ Messages
   for routine control, SID and the first byte (usually the sub-function) for
   all others. Negative responses are logged complete. HTTP bodies are not
   logged. If enabled, request and response bodies of
-  known, small size are logged at ``DEBUG``.
+  known, small size are logged at ``DEBUG``, except the bodies of security
+  access, authentication, generic service and authorize requests, which may
+  carry secrets.
 
 Spans
 ^^^^^
