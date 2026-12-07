@@ -298,6 +298,34 @@ pub(crate) fn compute_security_key(seed_response: &str) -> String {
         .join(" ")
 }
 
+/// Reads the entity status (`{ecu}/status`) of the ECU at `ecu_endpoint`. It carries
+/// the connection state, since the capability document only holds the variant map.
+///
+/// # Errors
+/// Returns an error if the request fails or the response cannot be parsed.
+pub(crate) async fn ecu_entity_status(
+    test_env: &TestEnv,
+    ecu_endpoint: &str,
+) -> Result<sovd_interfaces::components::ecu::status::get::Response, TestingError> {
+    let http_response = send_authenticated_cda_request(
+        test_env,
+        &format!("{ecu_endpoint}/status"),
+        StatusCode::OK,
+        Method::GET,
+        None,
+        None,
+    )
+    .await?;
+    response_to_t(&http_response)
+}
+
+/// The variant name from the variant map of `ecu`, or an empty string if it is missing.
+pub(crate) fn variant_name(ecu: &sovd_interfaces::components::ecu::get::Response) -> &str {
+    ecu.variant
+        .get(sovd_interfaces::components::ecu::variant::NAME)
+        .map_or("", String::as_str)
+}
+
 /// Reads the SOVD component of the ECU at `ecu_endpoint`.
 ///
 /// # Errors

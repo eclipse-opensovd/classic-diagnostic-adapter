@@ -13,16 +13,55 @@
 
 //! Response bodies checked against the shape of the ISO 17978-3 examples.
 
+use std::time::Duration;
+
 use cda_interfaces::HashMap;
 use http::{Method, StatusCode};
 use serde_json::Value;
 
-use crate::util::{
-    ecusim::{self, DtcMinimal},
-    endpoints::COMPONENTS_FLXC1000_BASE,
-    http::{QueryParams, response_to_json, send_authenticated_cda_request},
-    test_env::TestEnv,
+use crate::{
+    sovd,
+    util::{
+        ecusim::{self, DtcMinimal},
+        endpoints::COMPONENTS_FLXC1000_BASE,
+        http::{
+            QueryParams, Response, extract_field_from_json, response_to_json,
+            send_authenticated_cda_request,
+        },
+        locks,
+        test_env::TestEnv,
+    },
 };
+
+/// Attributes of Table 53 the CDA may report for a component, plus its extensions.
+const CAPABILITY_ATTRIBUTES: [&str; 18] = [
+    "id",
+    "name",
+    "translation_id",
+    "variant",
+    "configurations",
+    "bulk-data",
+    "data",
+    "data-lists",
+    "faults",
+    "operations",
+    "updates",
+    "modes",
+    "subcomponents",
+    "locks",
+    "logs",
+    "belongs-to",
+    "communication-logs",
+    "cyclic-subscriptions",
+];
+const CAPABILITY_EXTENSIONS: [&str; 6] = [
+    "x-single-ecu-jobs",
+    "sdgs",
+    "last_seen",
+    "genericservice",
+    "x-sovd2uds-bulk-data",
+    "x-sovd2uds-download",
+];
 
 /// Status keys of a fault (Table 61 Note, ISO 14229-1 Annex D.2.3).
 const FAULT_STATUS_KEYS: [&str; 9] = [
@@ -36,6 +75,157 @@ const FAULT_STATUS_KEYS: [&str; 9] = [
     "warningIndicatorRequested",
     "mask",
 ];
+
+async fn put_restart(
+    test_env: &TestEnv,
+    endpoint: &str,
+    reset_type: &str,
+    expected: StatusCode,
+) -> Response {
+    let body = serde_json::json!({ "parameters": { "ResetType": reset_type } });
+    send_authenticated_cda_request(
+        test_env,
+        endpoint,
+        expected,
+        Method::PUT,
+        Some(&body.to_string()),
+        None,
+    )
+    .await
+    .expect("Failed to send restart request")
+}
+/// Table 53: only standard attributes (and the documented extensions) are reported,
+/// collection links are strings, and `variant` is a map of strings.
+#[tokio::test]
+async fn test_capability_document_matches_standard() {
+    let test_env = TestEnv::builder().await.unwrap();
+
+    let ecu = sovd::get_ecu_component(
+        test_env.default_config(),
+        COMPONENTS_FLXC1000_BASE,
+        StatusCode::OK,
+        None,
+    )
+    .await
+    .unwrap();
+    let ecu = ecu
+        .as_object()
+        .expect("Capability document is not an object");
+
+    for (key, value) in ecu {
+        assert!(
+            CAPABILITY_ATTRIBUTES.contains(&key.as_str())
+                || CAPABILITY_EXTENSIONS.contains(&key.as_str()),
+            "Unexpected attribute '{key}' in capability document"
+        );
+        if !matches!(key.as_str(), "variant" | "sdgs") {
+            assert!(
+                value.is_string(),
+                "Attribute '{key}' is not a string: {value}"
+            );
+        }
+    }
+    for collection in ["locks", "operations", "faults", "modes", "data"] {
+        assert!(
+            ecu.get(collection).is_some(),
+            "Missing '{collection}' link in capability document"
+        );
+    }
+
+    let variant = ecu
+        .get("variant")
+        .and_then(Value::as_object)
+        .expect("Missing 'variant' map");
+    assert!(variant.values().all(Value::is_string), "{variant:?}");
+    assert_eq!(variant.get("logical_address"), Some(&Value::from("0x1000")));
+    assert!(variant.contains_key("name"));
+    assert!(
+        !variant.contains_key("state"),
+        "Entity state belongs to the status resource"
+    );
+}
+
+/// Section 7.19.2 status and section 7.19.4 restart, mapped to `ECUReset` (section 8.7).
+#[tokio::test]
+async fn test_entity_status_and_restart() {
+    let test_env = TestEnv::builder().await.unwrap();
+    let status_endpoint = format!("{COMPONENTS_FLXC1000_BASE}/status");
+    let restart_endpoint = format!("{status_endpoint}/restart");
+
+    let status = response_to_json(
+        &send_authenticated_cda_request(
+            &test_env,
+            &status_endpoint,
+            StatusCode::OK,
+            Method::GET,
+            None,
+            None,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status.get("status"), Some(&Value::from("ready")));
+    assert_eq!(status.get("x-sovd2uds-state"), Some(&Value::from("Online")));
+    assert!(
+        status
+            .get("restart")
+            .and_then(Value::as_str)
+            .is_some_and(|href| href.ends_with("/components/flxc1000/status/restart")),
+        "Missing restart link: {status}"
+    );
+
+    // Restarting needs write access, i.e. a lock.
+    put_restart(
+        &test_env,
+        &restart_endpoint,
+        "hardreset",
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let ecu_lock = locks::create_lock(
+        Duration::from_secs(60),
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        StatusCode::CREATED,
+        &test_env,
+    )
+    .await;
+    let lock_id =
+        extract_field_from_json::<String>(&response_to_json(&ecu_lock).unwrap(), "id").unwrap();
+
+    let response = put_restart(
+        &test_env,
+        &restart_endpoint,
+        "hardreset",
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert!(
+        response
+            .header(http::header::LOCATION)
+            .and_then(|location| location.to_str().ok())
+            .is_some_and(|location| location.ends_with("/components/flxc1000/status")),
+        "Missing Location header pointing at the status resource"
+    );
+
+    put_restart(
+        &test_env,
+        &restart_endpoint,
+        "notareset",
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    locks::lock_operation(
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        Some(&lock_id),
+        &test_env,
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+    )
+    .await;
+}
 
 /// Table 61: DTC status keys follow ISO 14229-1, the filter accepts them with `1` and `true`.
 #[tokio::test]
