@@ -22,6 +22,7 @@ use axum_extra::extract::WithRejection;
 use cda_interfaces::{
     BinaryEncoding, DiagComm, DiagServiceError, DynamicPlugin, SchemaProvider, UdsEcu,
     diagservices::{DiagServiceJsonResponse, DiagServiceResponseType},
+    mdd_chunks::{EmbeddedFiles, EmbeddedFilesProvider},
 };
 use cda_plugin_security::{Secured, SecurityPlugin};
 use http::{HeaderMap, StatusCode};
@@ -52,7 +53,7 @@ pub(crate) mod x_sovd2uds_bulk_data;
 pub(crate) mod x_sovd2uds_download;
 
 // [[ dimpl~sovd-api-component-sdgsd, GET /components/{ecu} SDG handler ]]
-pub(crate) async fn get<T: UdsEcu + Clone>(
+pub(crate) async fn get<T: UdsEcu + EmbeddedFilesProvider + Clone>(
     State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::components::ComponentQuery>,
@@ -133,7 +134,7 @@ pub(crate) async fn get<T: UdsEcu + Clone>(
             faults: link(true, "faults"),
             modes: link(true, "modes"),
             sdgs,
-            bulk_data: link(true, "bulk-data"),
+            bulk_data: link(available.bulk_data, "bulk-data"),
             x_sovd2uds_bulk_data: format!("{base_path}/x-sovd2uds-bulk-data"),
             x_sovd2uds_download: format!("{base_path}/x-sovd2uds-download"),
             genericservice: format!("{base_path}/genericservice"),
@@ -165,12 +166,13 @@ fn variant_map(
 struct AvailableCollections {
     data: bool,
     single_ecu_jobs: bool,
+    bulk_data: bool,
 }
 
 impl AvailableCollections {
     /// Looks the collections up without a security plugin: the capability document
     /// describes what the ECU provides, not what the caller may access.
-    async fn query<T: UdsEcu>(uds: &T, ecu_name: &str) -> Self {
+    async fn query<T: UdsEcu + EmbeddedFilesProvider>(uds: &T, ecu_name: &str) -> Self {
         let unrestricted: DynamicPlugin = Box::new(());
         Self {
             data: uds
@@ -181,6 +183,10 @@ impl AvailableCollections {
                 .get_components_single_ecu_jobs_info(ecu_name)
                 .await
                 .is_ok_and(|items| !items.is_empty()),
+            bulk_data: match uds.embedded_files(ecu_name).await {
+                Ok(files) => !files.list().await.is_empty(),
+                Err(_) => false,
+            },
         }
     }
 }
@@ -952,5 +958,68 @@ mod tests {
             }
             other => panic!("expected Raw, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod available_collections_tests {
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use cda_interfaces::{
+        DiagServiceError, HashMap,
+        mdd_chunks::{ChunkMetaData, ChunkType},
+        mock::{MockEmbeddedFiles, MockUdsEcu},
+    };
+
+    use super::AvailableCollections;
+
+    fn uds_with_embedded_files(result: Result<MockEmbeddedFiles, DiagServiceError>) -> MockUdsEcu {
+        let mut uds = MockUdsEcu::new();
+        uds.expect_get_components_data_info()
+            .returning(|_, _| Ok(Vec::new()));
+        uds.expect_get_components_single_ecu_jobs_info()
+            .returning(|_| Ok(Vec::new()));
+        let result = result.map(Arc::new);
+        uds.expect_embedded_file_store()
+            .returning(move |_| result.clone());
+        uds
+    }
+
+    fn one_file() -> MockEmbeddedFiles {
+        MockEmbeddedFiles::new(
+            [(
+                "file-1".to_owned(),
+                (
+                    ChunkMetaData {
+                        type_: ChunkType::EmbeddedFile,
+                        name: "hello.txt".to_owned(),
+                        uncompressed_size: 5,
+                        content_type: Some("text/plain".to_owned()),
+                    },
+                    Bytes::from_static(b"hello"),
+                ),
+            )]
+            .into_iter()
+            .collect::<HashMap<_, _>>(),
+        )
+    }
+
+    #[tokio::test]
+    async fn bulk_data_is_available_with_embedded_files() {
+        let uds = uds_with_embedded_files(Ok(one_file()));
+        assert!(AvailableCollections::query(&uds, "ECU1").await.bulk_data);
+    }
+
+    #[tokio::test]
+    async fn bulk_data_is_unavailable_without_embedded_files() {
+        let uds = uds_with_embedded_files(Ok(MockEmbeddedFiles::new(HashMap::default())));
+        assert!(!AvailableCollections::query(&uds, "ECU1").await.bulk_data);
+    }
+
+    #[tokio::test]
+    async fn bulk_data_is_unavailable_when_lookup_fails() {
+        let uds = uds_with_embedded_files(Err(DiagServiceError::NotFound("ECU1".to_owned())));
+        assert!(!AvailableCollections::query(&uds, "ECU1").await.bulk_data);
     }
 }
