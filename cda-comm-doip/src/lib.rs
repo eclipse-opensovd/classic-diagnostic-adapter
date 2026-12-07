@@ -120,7 +120,7 @@ impl Drop for DiscoveryGuard {
 /// `Msg` carries the raw UDS payload and its `DoIP` logical addresses. All other
 /// variants are ISO 13400-2 protocol-level events that must be handled before
 /// any UDS data is forwarded to the caller.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum DiagnosticResponse {
     /// A UDS payload received from an ECU, carried verbatim before classification.
     Msg {
@@ -142,6 +142,39 @@ enum DiagnosticResponse {
     TesterPresentNRC { source_address: u16, nrc: u8 },
     /// Generic `DoIP` negative acknowledgment, carrying the `GenericNack` struct with the NACK code.
     GenericNack(GenericNack), // todo #22 -> we need the address of the ECU that sent the nack
+}
+
+/// Logs UDS payloads redacted, see [`util::tracing::UdsHex`].
+impl std::fmt::Debug for DiagnosticResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Msg {
+                source_address,
+                target_address,
+                data,
+            } => write!(
+                f,
+                "Msg {{ source_address: {source_address:#06x}, target_address: \
+                 {target_address:#06x}, data: {} }}",
+                util::tracing::UdsHex::new(data)
+            ),
+            Self::Ack((address, previous)) => write!(
+                f,
+                "Ack {{ address: {address:#06x}, previous: {} }}",
+                util::tracing::UdsHex::new(previous)
+            ),
+            Self::Nack(nack) => write!(f, "Nack({nack:?})"),
+            Self::AliveCheckResponse => f.write_str("AliveCheckResponse"),
+            Self::TesterPresentNRC {
+                source_address,
+                nrc,
+            } => write!(
+                f,
+                "TesterPresentNRC {{ source_address: {source_address:#06x}, nrc: {nrc:#04x} }}"
+            ),
+            Self::GenericNack(nack) => write!(f, "GenericNack({nack:?})"),
+        }
+    }
 }
 
 impl DiagnosticResponse {
@@ -2248,6 +2281,25 @@ mod tests {
             connectivity_handler: Arc::new(RecordingConnectivityHandler::default()),
             lifecycle: Arc::new(GatewayLifecycle::new(TransportState::Enabled)),
         }
+    }
+
+    #[test]
+    fn diagnostic_response_debug_redacts_uds_payloads() {
+        let seed = DiagnosticResponse::Msg {
+            source_address: 0x1000,
+            target_address: 0x0E00,
+            data: vec![0x67, 0x01, 0xDE, 0xAD, 0xBE, 0xEF],
+        };
+        assert_eq!(
+            format!("{seed:?}"),
+            "Msg { source_address: 0x1000, target_address: 0x0e00, data: 6701..(6 bytes, \
+             redacted) }"
+        );
+        let ack = DiagnosticResponse::Ack((0x1000, vec![0x27, 0x02, 0x01, 0x02, 0x03]));
+        assert_eq!(
+            format!("{ack:?}"),
+            "Ack { address: 0x1000, previous: 2702..(5 bytes, redacted) }"
+        );
     }
 
     #[tokio::test]
