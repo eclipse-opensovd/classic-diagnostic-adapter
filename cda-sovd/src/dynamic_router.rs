@@ -588,6 +588,7 @@ pub struct RouteGroupNotFound {
 /// together with the group.
 #[derive(Clone)]
 pub struct DynamicRouter {
+    api_config: crate::api_config::SovdApiConfig,
     route_groups: RouteGroups,
     finalizers: Arc<RwLock<Vec<RouteFinalizer>>>,
     router: Arc<RwLock<axum::Router>>,
@@ -598,6 +599,12 @@ impl DynamicRouter {
     /// Creates a new [`DynamicRouter`] with default base layers and no route groups.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_api_config(crate::api_config::SovdApiConfig::default())
+    }
+
+    /// Creates a router for the configured SOVD API base path.
+    #[must_use]
+    pub fn with_api_config(api_config: crate::api_config::SovdApiConfig) -> Self {
         configure_openapi_generation();
 
         let route_groups = Arc::new(RwLock::new(IndexMap::new()));
@@ -606,11 +613,18 @@ impl DynamicRouter {
         let initial_router = Self::apply_base_layers(axum::Router::new(), Arc::default());
 
         Self {
+            api_config,
             route_groups,
             finalizers,
             router: Arc::new(RwLock::new(initial_router)),
             next_id: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Returns the API configuration shared by the registered routes.
+    #[must_use]
+    pub fn api_config(&self) -> &crate::api_config::SovdApiConfig {
+        &self.api_config
     }
 
     /// Returns a clone of the current composed router.
@@ -803,6 +817,11 @@ mod tests {
 
     use super::*;
 
+    /// The operations collection of the `sovd2uds` app.
+    const OPERATIONS_PATH: &str = "/vehicle/v15/apps/sovd2uds/operations";
+    /// The data collection of the vehicle.
+    const DATA_PATH: &str = "/vehicle/v15/data";
+
     async fn body_to_string(body: axum::body::Body) -> String {
         let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
@@ -873,16 +892,15 @@ mod tests {
 
     /// Adds the route of the vehicle `/data` collection.
     async fn add_vehicle_data_collection(dr: &DynamicRouter) {
-        dr.add_routes(ApiRouter::new().route(
-            sovd::vehicle::DATA_PATH,
-            axum::routing::get(sovd::vehicle::data_get),
-        ))
+        dr.add_routes(
+            ApiRouter::new().route(DATA_PATH, axum::routing::get(sovd::vehicle::data_get)),
+        )
         .await;
     }
 
     /// Returns `(id, category)` of each item of the vehicle `/data` collection.
     async fn vehicle_data_items(dr: &DynamicRouter) -> Vec<(String, String)> {
-        let body = get_json(dr, sovd::vehicle::DATA_PATH).await;
+        let body = get_json(dr, DATA_PATH).await;
         body.get("items")
             .and_then(serde_json::Value::as_array)
             .unwrap()
@@ -1010,7 +1028,7 @@ mod tests {
     #[tokio::test]
     async fn operations_collection_lists_registered_operations() {
         let dr = DynamicRouter::new();
-        let operations = crate::sovd::apps::sovd2uds::OPERATIONS_PATH;
+        let operations = OPERATIONS_PATH;
         dr.add_routes(ApiRouter::new().route(
             operations,
             axum::routing::get(crate::sovd::apps::sovd2uds::operations_get),
@@ -1150,7 +1168,7 @@ mod tests {
     async fn operation_group_listings_follow_replacement_and_removal() {
         use axum::{Extension, extract::OriginalUri};
 
-        let collection = sovd::apps::sovd2uds::OPERATIONS_PATH;
+        let collection = OPERATIONS_PATH;
         let path = format!("{collection}/example");
         let data_collection = format!("{path}/data");
         let dr = DynamicRouter::new();
@@ -1588,7 +1606,7 @@ mod tests {
                 )
                 // Resources of other collections are not listed.
                 .data(
-                    cda_interfaces::topology::NETWORK_STRUCTURE_ROUTE,
+                    "/vehicle/v15/apps/sovd2uds/data/networkstructure",
                     "sysInfo",
                     routing::get(|| async {}),
                 ),
@@ -1596,7 +1614,7 @@ mod tests {
         .await;
 
         assert_eq!(
-            get_json(&dr, sovd::vehicle::DATA_PATH).await,
+            get_json(&dr, DATA_PATH).await,
             serde_json::json!({ "items": [
                 { "id": "version", "name": "version", "category": "identData" },
                 { "id": "x-vendor-info", "name": "x-vendor-info", "category": "sysInfo" },

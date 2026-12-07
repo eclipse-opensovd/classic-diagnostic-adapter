@@ -972,6 +972,11 @@
 # port = 20002
 # transport = "tcp"
 
+# SOVD API surface settings.
+[sovd_api]
+# Base path under which the SOVD API is served.
+# base_path = "/vehicle/v15"
+
 # Strict-mode validation flags.
 [strict]
 # Exit with an error if any key under `[ecu.<name>]` does not match a

@@ -26,7 +26,7 @@ use crate::{
         endpoints::COMPONENTS_FLXC1000_BASE,
         http::{
             QueryParams, Response, extract_field_from_json, response_to_json,
-            send_authenticated_cda_request,
+            send_authenticated_cda_request, send_request,
         },
         locks,
         test_env::TestEnv,
@@ -76,6 +76,15 @@ const FAULT_STATUS_KEYS: [&str; 9] = [
     "mask",
 ];
 
+async fn get_url(test_env: &TestEnv, path: &str) -> Value {
+    let url = reqwest::Url::parse(&test_env.server_url(path.trim_start_matches('/')))
+        .expect("Invalid URL");
+    let response = send_request(StatusCode::OK, Method::GET, None, None, url)
+        .await
+        .unwrap_or_else(|e| panic!("GET {path} failed: {e:?}"));
+    response_to_json(&response).expect("Failed to parse response")
+}
+
 async fn put_restart(
     test_env: &TestEnv,
     endpoint: &str,
@@ -94,6 +103,48 @@ async fn put_restart(
     .await
     .expect("Failed to send restart request")
 }
+#[tokio::test]
+async fn test_custom_base_path_is_used_for_discovery_and_links() {
+    let mut test_env = TestEnv::builder().await.unwrap();
+    let mut config = test_env.default_config().clone();
+    config.sovd_api.base_path = "/diagnostics/v2".to_owned();
+    test_env.replace_cda(&config).await.unwrap();
+
+    let info = get_url(&test_env, "/diagnostics/version-info").await;
+    assert_eq!(
+        info.pointer("/sovd_info/0/base_uri"),
+        Some(&Value::from("/diagnostics/v2"))
+    );
+    assert_eq!(
+        info.get("sovd_info")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+
+    let root = get_url(&test_env, "/diagnostics/v2").await;
+    for key in ["components", "apps", "functions", "locks", "data"] {
+        assert!(
+            root.get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|link| link.contains("/diagnostics/v2/")),
+            "{key}: {root}"
+        );
+    }
+    let app = get_url(&test_env, "/diagnostics/v2/apps/sovd2uds").await;
+    assert!(
+        app.get("data")
+            .and_then(Value::as_str)
+            .is_some_and(|link| link.contains("/diagnostics/v2/"))
+    );
+
+    let url =
+        reqwest::Url::parse(&test_env.server_url("vehicle/v1/components")).expect("Invalid URL");
+    send_request(StatusCode::NOT_FOUND, Method::GET, None, None, url)
+        .await
+        .expect("Default base path must not be served after an override");
+}
+
 /// Table 53: only standard attributes (and the documented extensions) are reported,
 /// collection links are strings, and `variant` is a map of strings.
 #[tokio::test]

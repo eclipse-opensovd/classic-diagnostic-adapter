@@ -78,6 +78,9 @@ impl StrictConfig {
 pub struct Configuration {
     /// SOVD HTTP server settings.
     pub server: ServerConfig,
+    /// SOVD API surface settings.
+    #[serde(default)]
+    pub sovd_api: cda_sovd::api_config::SovdApiConfig,
     /// `DoIP` (Diagnostics over IP) transport layer settings.
     pub doip: DoipConfig,
     /// Optional CAN bus transport configuration.
@@ -313,6 +316,7 @@ impl Default for Configuration {
             flash_files_path: ".".to_owned(),
             flash_functional_class_default: "flash_download_upload".to_owned(),
             server: ServerConfig::default(),
+            sovd_api: cda_sovd::api_config::SovdApiConfig::default(),
             #[cfg(feature = "health")]
             health: cda_health::config::HealthConfig::default(),
             doip: DoipConfig {
@@ -543,6 +547,7 @@ impl ConfigSanity for Configuration {
         self.validate_flash_functional_class_default()?;
         self.validate_network_reset_rediscovery_timeout()?;
         self.validate_topology();
+        self.sovd_api.validate_sanity()?;
         // Add more checks for Configuration fields here if needed
         Ok(())
     }

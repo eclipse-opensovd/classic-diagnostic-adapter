@@ -729,6 +729,7 @@ where
     let vehicle_route_handle = cda_sovd::add_vehicle_routes::<_, SL>(
         &ws.dynamic_router,
         cda_sovd::VehicleConfig {
+            api_config: config.sovd_api.clone(),
             flash_files_path: config.flash_files_path.clone(),
             flash_functional_class_default: config.flash_functional_class_default.clone(),
             functional_group_config: config.functional_description.clone(),
@@ -748,6 +749,9 @@ where
     // Mounted after activation: a network reset holding the disable lease would otherwise
     // make the startup activation fail with DisableLeaseHeld and abort the CDA.
     let topology_plugin_deps = VehicleTopologyDeps {
+        network_structure_path: config
+            .sovd_api
+            .path(cda_interfaces::topology::NETWORK_STRUCTURE_PATH),
         network_reset: topology.reset_handle(topology_source),
         communication_disable: Arc::clone(&communication_disable),
         clear_resumes_transport: matches!(

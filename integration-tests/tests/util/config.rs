@@ -186,6 +186,7 @@ fn base_test_config(
     ecu: HashMap<String, EcuConfig>,
 ) -> Result<Configuration, TestingError> {
     Ok(Configuration {
+        sovd_api: cda_sovd::api_config::SovdApiConfig::default(),
         server: ServerConfig {
             transport: ServerTransport::Tcp {
                 address: host.clone(),

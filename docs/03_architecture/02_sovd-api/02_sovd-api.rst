@@ -1674,11 +1674,14 @@ Version Endpoint
             ]
         }
 
-    **Version segments**
+    The endpoint is also available under the parent of the configured API base path, for example
+    ``/vehicle/version-info`` for the default base path.
 
-    The SOVD routes are currently mounted under ``/vehicle/v15``, which is reported in ``sovd_info``
-    with ``version`` ``1.1.0``. The standard's ``v1`` version identifier and configurable base URI
-    are tracked in `issue #181 <https://github.com/eclipse-opensovd/classic-diagnostic-adapter/issues/181>`_.
+    **API base path**
+
+    SOVD routes are mounted under the single ``[sovd_api] base_path``, defaulting to ``/vehicle/v15``.
+    The path can be changed for deployments that need a different prefix. ``sovd_info`` contains one
+    entry for the configured path with ``version`` ``1.1.0``.
 
     **Optional Vendor-Specific Endpoints: /data/version, /apps/sovd2uds/data/version**
 
