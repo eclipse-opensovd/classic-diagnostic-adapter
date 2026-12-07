@@ -63,7 +63,7 @@ impl<S: EcuGateway, T: EcuManager> UdsSecurity for UdsManager<S, T> {
 
         match response.response_type() {
             DiagServiceResponseType::Positive => {
-                tracing::info!(
+                tracing::debug!(
                     ecu_name = %ecu_name,
                     security_access = %default_security_access,
                     "ECU security access reset to default"

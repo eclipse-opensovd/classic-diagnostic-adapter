@@ -190,6 +190,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
     /// Allows passing a `Box::new(())` to skip security checks;
     /// this is used internally when we don't want to run the check again.
     #[tracing::instrument(
+        level = "trace",
         skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
@@ -388,7 +389,7 @@ fn lookup_request_seed_service_base<S: SecurityPlugin>(
         })?;
 
     let request_seed_service = request_seed_service.try_into()?;
-    tracing::debug!(
+    tracing::trace!(
         "Found request_seed_service: {request_seed_service:?}, sub function id {level_sub_func:?}"
     );
 
@@ -409,6 +410,7 @@ pub(in crate::diag_kernel) fn is_service_visible<S: SecurityPlugin>(
 /// Allows passing a `Box::new(())` to skip security checks;
 /// this is used internally when we don't want to run the check again.
 #[tracing::instrument(
+        level = "trace",
     skip_all,
     fields(
         dlt_context = dlt_ctx!("CORE"),

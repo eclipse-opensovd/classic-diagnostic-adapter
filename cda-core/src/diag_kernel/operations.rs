@@ -18,7 +18,7 @@ use cda_database::datatypes::{
     PhysicalType,
 };
 use cda_interfaces::{
-    BinaryEncoding, DiagServiceError, decode_hex_with_optional_prefix, util::tracing::print_hex,
+    BinaryEncoding, DiagServiceError, decode_hex_with_optional_prefix, util::tracing::SensitiveHex,
 };
 
 use crate::diag_kernel::{
@@ -210,7 +210,7 @@ fn compu_lookup(
                 // Value has no matching compu-method scale; fall back to raw numeric representation
                 // so parsing can continue rather than aborting the whole response.
                 tracing::debug!(
-                    value = print_hex(data, 20),
+                    value = %SensitiveHex::truncated(data, 20),
                     "compu_lookup: value outside defined scales, using raw value"
                 );
                 DiagDataValue::new(diag_type, data)

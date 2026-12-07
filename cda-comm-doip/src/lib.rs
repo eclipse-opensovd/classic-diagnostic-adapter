@@ -417,7 +417,9 @@ pub(crate) struct DoipTransportConfig {
 pub(crate) struct GatewayDoipConfig {
     /// IP address of the gateway ECU.
     pub(crate) gateway_ip: String,
-    /// Name of the gateway ECU.
+    /// Name of the gateway in logs: its logical address. ECUs sharing the logical
+    /// address of the gateway are told apart only by variant detection, so no ECU name
+    /// identifies the gateway.
     pub(crate) name: String,
     /// UDS address of the tester.
     pub(crate) tester_address: [u8; 2],
@@ -1032,10 +1034,10 @@ impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
                 async move {
                     let mut ecu = ecu_mtx.lock().await;
                     let lock_acquired = start.elapsed();
-                    tracing::debug!(
+                    tracing::trace!(
                         ecu_name = %transmission_params.ecu_name,
                         locked_after = ?lock_acquired,
-                        message_data = %util::tracing::print_hex(&doip_message.message, 8),
+                        message_data = %util::tracing::UdsHex::new(&doip_message.message),
                         "Sending Message to ECU"
                     );
 
@@ -1099,7 +1101,7 @@ impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
                         .saturating_sub(lock_acquired)
                         .saturating_sub(send_and_ackd_after)
                         .saturating_sub(receiver_flushed);
-                    tracing::debug!(
+                    tracing::trace!(
                         ecu_name = %transmission_params.ecu_name,
                         total_duration = ?start.elapsed(),
                         lock_duration = ?lock_acquired,
@@ -1166,7 +1168,7 @@ impl<T: EcuAddresses + DoipComParams> FunctionalTransport for DoipDiagGateway<T>
         tracing::debug!(
             gateway_address = %transmission_params.gateway_address,
             expected_ecus = expected_count,
-            message_data = %util::tracing::print_hex(&doip_message.message, 8),
+            message_data = %util::tracing::UdsHex::new(&doip_message.message),
             "Sending functional request to gateway"
         );
 
@@ -1512,8 +1514,8 @@ async fn wait_for_ack_or_response_until_timeout(
                 if let DiagnosticResponse::Ack((_, previous)) = &response {
                     tracing::warn!(
                         ecu_name = %ecu_name,
-                        previous = %util::tracing::print_hex(previous, 8),
-                        sent = %util::tracing::print_hex(&sent_message.message, 8),
+                        previous = %util::tracing::UdsHex::new(previous),
+                        sent = %util::tracing::UdsHex::new(&sent_message.message),
                         "ACK previous message does not match sent message"
                     );
                 } else {
@@ -1534,11 +1536,11 @@ async fn wait_for_ack_or_response_until_timeout(
 
             return match response {
                 DiagnosticResponse::Ack((_, _)) => {
-                    tracing::debug!(ecu_name = %ecu_name, "Received ACK");
+                    tracing::trace!(ecu_name = %ecu_name, "Received ACK");
                     Ok(None)
                 }
                 response => {
-                    tracing::debug!(
+                    tracing::trace!(
                         ecu_name = %ecu_name,
                         "Received diagnostic response before ACK, treating as implicit ACK"
                     );
@@ -1646,7 +1648,7 @@ async fn read_ecu_responses(
                 }
             }
             () = response_sender.closed() => {
-                tracing::debug!(
+                tracing::trace!(
                     ecu_name = %ecu_name,
                     "Response sender closed, aborting loop"
                 );
@@ -1812,7 +1814,7 @@ pub(crate) async fn bind_vir_socket(
     loop {
         match create_udp_vir_source_socket(tester_ip, vir_source_port, gateway_port) {
             Ok((socket, vir_port)) => {
-                tracing::info!(tester_ip, vir_port, gateway_port, "Bound VIR socket");
+                tracing::debug!(tester_ip, vir_port, gateway_port, "Bound VIR socket");
                 return Ok((socket, vir_port));
             }
             Err(error) if attempt < attempts => {

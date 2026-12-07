@@ -84,7 +84,6 @@ impl<S: SecurityPlugin> PayloadEncoder for EcuManager<S> {
     }
 
     #[tracing::instrument(
-        target = "create_uds_payload",
         skip(self, diag_service, security_plugin, data),
         fields(
             ecu_name = self.ecu_name,
@@ -94,7 +93,6 @@ impl<S: SecurityPlugin> PayloadEncoder for EcuManager<S> {
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
-        err
     )]
     async fn create_uds_payload(
         &self,
@@ -164,7 +162,10 @@ impl<S: SecurityPlugin> PayloadEncoder for EcuManager<S> {
             self.lookup_state_transition_by_diagcomm_for_active(&(mapped_dc.into()));
         let span = tracing::Span::current();
         if !span.is_disabled() {
-            span.record("output", util::tracing::print_hex(&uds, 10));
+            span.record(
+                "output",
+                tracing::field::display(util::tracing::UdsHex::new(&uds)),
+            );
         }
         Ok(ServicePayload {
             data: uds,

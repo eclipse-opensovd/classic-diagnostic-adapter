@@ -867,9 +867,8 @@ impl DiagnosticDatabase {
     /// Returns [`DiagServiceError::ParameterConversionError`] if a complex parameter value cannot
     /// be deserialized into the target type `T`.
     #[tracing::instrument(
-        skip(self),
+        skip_all,
         fields(
-            protocol = ?protocol,
             param_name = %com_param.name,
             dlt_context = dlt_ctx!("DB"),
         )
@@ -880,7 +879,7 @@ impl DiagnosticDatabase {
         com_param: &ComParamConfig<T>,
     ) -> Result<T, DiagServiceError> {
         if com_param.precedence == ComParamPrecedence::Config {
-            tracing::info!(
+            tracing::debug!(
                 param_name = %com_param.name,
                 "Using config value (precedence = Config), DB lookup skipped"
             );

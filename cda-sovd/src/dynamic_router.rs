@@ -29,7 +29,7 @@ use futures::future::BoxFuture;
 use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
-use crate::{create_trace_layer, sovd};
+use crate::{request_log, sovd};
 
 mod openapi_document;
 
@@ -557,19 +557,21 @@ impl DynamicRouter {
         operation_resources: &OperationResources,
         bulk_data_categories: &BulkDataCategories,
     ) -> axum::Router {
-        create_trace_layer(
+        // The request log is the outermost layer, so that it also logs the responses of
+        // the timeout and the method not allowed handler.
+        request_log::layer(
             router
                 .layer(axum::Extension(data_resources.clone()))
                 .layer(axum::Extension(operation_resources.clone()))
-                .layer(axum::Extension(bulk_data_categories.clone())),
+                .layer(axum::Extension(bulk_data_categories.clone()))
+                .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+                    http::StatusCode::REQUEST_TIMEOUT,
+                    std::time::Duration::from_secs(30),
+                ))
+                .layer(middleware::from_fn(
+                    sovd::error::sovd_method_not_allowed_handler,
+                )),
         )
-        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
-            http::StatusCode::REQUEST_TIMEOUT,
-            std::time::Duration::from_secs(30),
-        ))
-        .layer(middleware::from_fn(
-            sovd::error::sovd_method_not_allowed_handler,
-        ))
     }
 }
 
@@ -610,6 +612,37 @@ mod tests {
         match paths.paths.get(path)? {
             ReferenceOr::Item(item) => item.get.as_ref()?.description.clone(),
             ReferenceOr::Reference { .. } => None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn responses_of_timeout_and_method_not_allowed_get_a_request_id() {
+        let dr = DynamicRouter::new();
+        dr.add_routes(ApiRouter::new().route(
+            "/slow",
+            axum::routing::get(|| async {
+                cda_interfaces::util::tokio_ext::sleep_for(std::time::Duration::from_secs(60))
+                    .await;
+            }),
+        ))
+        .await;
+
+        for (method, status) in [
+            ("GET", StatusCode::REQUEST_TIMEOUT),
+            ("POST", StatusCode::METHOD_NOT_ALLOWED),
+        ] {
+            let resp = dr
+                .get_router()
+                .await
+                .oneshot(request(method, "/slow"))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), status);
+            assert!(
+                resp.headers()
+                    .contains_key(crate::request_log::REQUEST_ID_HEADER),
+                "Missing request id for {method}"
+            );
         }
     }
 

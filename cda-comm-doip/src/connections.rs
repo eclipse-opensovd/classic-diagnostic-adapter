@@ -16,7 +16,7 @@ use std::{sync::Arc, time::Duration};
 use cda_interfaces::{
     DataParseError, DiagServiceError, DoipComParams, EcuAddresses, EcuConnectivityHandler, HashMap,
     HashMapExtensions, VariantDetectionRequest, VariantDetectionSender, dlt_ctx,
-    is_tester_present_nrc,
+    is_tester_present_nrc, topology::logical_address_hex,
 };
 use doip_definitions::payload::{ActivationType, DoipPayload, RoutingActivationRequest};
 use thiserror::Error;
@@ -121,14 +121,10 @@ impl From<EcuError> for DiagServiceError {
 /// Connects the gateway and registers its connection and route. Returns the
 /// names of the ECUs behind it; reporting them connected is up to the caller.
 #[tracing::instrument(
-    skip(transport, state, connectivity_handler, variant_detection, control),
+    skip_all,
     fields(
-        tester_ip = transport.tester_ip.clone(),
-        port = transport.port,
-        tls_port = transport.tls_port,
-        gateway_ecu = %discovered_gateway.ecu_name,
+        gateway = %logical_address_hex(discovered_gateway.logical_address),
         gateway_ip = %discovered_gateway.ip,
-        logical_address = %format!("{:#06x}", discovered_gateway.logical_address),
         dlt_context = dlt_ctx!("DOIP")
     )
 )]
@@ -183,6 +179,7 @@ where
                 .push(name.clone());
         }
     }
+    ecu_names_for_gateway.sort_unstable();
     let activity =
         EcuActivityReporter::new(Arc::clone(&connectivity_handler), ecu_names_by_address);
 
@@ -203,7 +200,7 @@ where
         connection: GatewayConnectionConfig {
             doip: GatewayDoipConfig {
                 gateway_ip: discovered_gateway.ip.clone(),
-                name: discovered_gateway.ecu_name.clone(),
+                name: logical_address_hex(discovered_gateway.logical_address),
                 tester_address: gateway_ecu.tester_address().to_be_bytes(),
                 protocol_version: discovered_gateway.doip_protocol_version,
                 transport: transport.clone(),
@@ -252,7 +249,7 @@ where
         state.connection_tasks.push(task);
     }
 
-    tracing::info!("Connected to gateway");
+    tracing::info!(ecus = %ecu_names_for_gateway.join(","), "Connected to gateway");
     // Register the connection and its route in one step, before the ECUs are
     // announced as online: the announcement triggers variant detection, which
     // must already find the route to the gateway.
@@ -273,7 +270,7 @@ where
     Ok(ecu_names_for_gateway)
 }
 
-#[tracing::instrument(skip(sender, receiver),
+#[tracing::instrument(skip_all,
     fields(
         ecu_count = ecus.len(),
         dlt_context = dlt_ctx!("DOIP")
@@ -310,7 +307,7 @@ fn create_ecu_receiver_map(
     skip_all,
     fields(
         gateway_ip = %gateway.connection.doip.gateway_ip,
-        gateway_name = %gateway.connection.doip.name,
+        gateway = %gateway.connection.doip.name,
         ecu_count = gateway.ecus.len(),
         dlt_context = dlt_ctx!("DOIP"),
     )
@@ -550,7 +547,7 @@ pub(crate) async fn try_read(
                 DoipPayload::DiagnosticMessageNack(nack) => Ok(DiagnosticResponse::Nack(nack)),
                 DoipPayload::GenericNack(nack) => Ok(DiagnosticResponse::GenericNack(nack)),
                 DoipPayload::DiagnosticMessageAck(ack) => {
-                    tracing::debug!("Received diagnostic message ack");
+                    tracing::trace!("Received diagnostic message ack");
                     Ok(DiagnosticResponse::Ack((
                         u16::from_be_bytes(ack.source_address),
                         ack.previous_message,

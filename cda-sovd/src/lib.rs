@@ -23,7 +23,6 @@ use cda_interfaces::{
     FunctionalDescriptionConfig, SchemaProvider, UdsEcu,
     communication_control::{CommunicationAccess, DoipConnect},
     datatypes::ComponentsConfig,
-    dlt_ctx,
     http_protection::registry::HttpRouteMatcher,
     mdd_chunks::EmbeddedFilesProvider,
 };
@@ -38,7 +37,7 @@ use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
 use tower::{Layer, ServiceExt as TowerServiceExt};
-use tower_http::{normalize_path::NormalizePathLayer, trace::TraceLayer};
+use tower_http::normalize_path::NormalizePathLayer;
 use tracing::Instrument as _;
 
 /// Public API surface re-exported from the crate-internal `sovd` module.
@@ -48,6 +47,7 @@ pub use crate::sovd::{
 };
 pub mod dynamic_router;
 mod openapi;
+mod request_log;
 pub(crate) mod sovd;
 
 // Consts for HTTP
@@ -524,58 +524,6 @@ fn rewrite_request_uri<B>(mut req: Request<B>) -> Request<B> {
     };
     *req.uri_mut() = new_uri;
     req
-}
-
-fn create_trace_layer<S>(route: axum::Router<S>) -> axum::Router<S>
-where
-    S: Clone + Send + Sync + 'static,
-{
-    route.layer(
-        TraceLayer::new_for_http()
-            .make_span_with(|request: &axum::http::Request<_>| {
-                tracing::info_span!(
-                        "request",
-                    method = %request.method(),
-                        path = %request.uri(),
-                        status_code = tracing::field::Empty,
-                        latency = tracing::field::Empty,
-                        error = tracing::field::Empty,
-                        dlt_context = dlt_ctx!("SOVD"),
-                )
-            })
-            .on_request(|request: &axum::http::Request<_>, _span: &tracing::Span| {
-                tracing::debug!(
-                    method = %request.method(),
-                    path = %request.uri(),
-                    "Request received"
-                );
-            })
-            .on_response(
-                |response: &axum::http::Response<_>,
-                 latency: std::time::Duration,
-                 span: &tracing::Span| {
-                    span.record("status_code", response.status().as_u16());
-                    span.record("latency", tracing::field::debug(latency));
-                },
-            )
-            .on_failure(
-                |error: tower_http::classify::ServerErrorsFailureClass,
-                 latency: std::time::Duration,
-                 span: &tracing::Span| {
-                    span.record("latency", tracing::field::debug(latency));
-                    if let tower_http::classify::ServerErrorsFailureClass::StatusCode(status) =
-                        error
-                    {
-                        span.record("status_code", status.as_u16());
-                        if status == http::StatusCode::BAD_GATEWAY {
-                            return; // Ignore 502 errors
-                        }
-                    }
-                    span.record("error", error.to_string());
-                    tracing::error!("HTTP request failed");
-                },
-            ),
-    )
 }
 
 #[cfg(test)]

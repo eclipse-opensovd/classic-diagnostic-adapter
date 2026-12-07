@@ -254,7 +254,7 @@ impl SecurityPluginInitializer for DefaultSecurityPlugin {
             .extract::<TypedHeader<Authorization<Bearer>>>()
             .await
             .map_err(|e| {
-                tracing::warn!(error = %e, "Failed to extract token");
+                tracing::debug!(error = %e, "Failed to extract token");
                 AuthError::NoTokenProvided
             })?;
         // Decode the user data

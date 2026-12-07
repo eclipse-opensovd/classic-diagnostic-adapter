@@ -110,10 +110,7 @@ pub(crate) type LoadedEcuMap<S> = HashMap<String, (EcuManager<S>, EcuMetadata)>;
 ///
 /// # Errors
 /// Returns [`AppError`] if any database file fails to parse or initialize.
-#[tracing::instrument(
-    skip(config, mdd_paths, db_health_provider),
-    fields(database_count = mdd_paths.len())
-)]
+#[tracing::instrument(skip_all)]
 pub async fn load_databases<S: SecurityPlugin>(
     config: &Configuration,
     mdd_paths: &[PathBuf],
@@ -151,6 +148,12 @@ pub async fn load_databases<S: SecurityPlugin>(
             };
 
         let mdd_path = path.to_str().unwrap_or_default().to_owned();
+        tracing::info!(
+            ecu = %ecu_name,
+            revision = %ecu_manager.revision(),
+            file = %path.file_name().unwrap_or_default().display(),
+            "Loaded MDD"
+        );
         insert_or_update_ecu(
             &mut loaded_ecus,
             &ecu_name,
