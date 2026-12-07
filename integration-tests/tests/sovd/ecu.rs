@@ -90,7 +90,8 @@ async fn test_tmcc3000_ecu_online() {
 }
 
 /// The `bulk-data` collection of a component is an alias of `x-sovd2uds-bulk-data`:
-/// both list the same categories and the same embedded files.
+/// both list the same categories and the same embedded files. The deprecated alias is
+/// always linked, `bulk-data` only if the MDD embeds files.
 #[tokio::test]
 async fn test_component_bulk_data_alias() {
     let test_env = TestEnv::builder().await.unwrap();
@@ -99,14 +100,12 @@ async fn test_component_bulk_data_alias() {
     let component = get_ecu_component(&test_env.config, ecu, StatusCode::OK, None)
         .await
         .expect("FLXC1000 component should be reachable");
-    for link in ["bulk-data", "x-sovd2uds-bulk-data"] {
-        let href: String = extract_field_from_json(&component, link)
-            .unwrap_or_else(|e| panic!("capability document should link {link}: {e:?}"));
-        assert!(
-            href.ends_with(&format!("{ecu}/{link}")),
-            "{link} link: {href}"
-        );
-    }
+    let deprecated_href: String = extract_field_from_json(&component, "x-sovd2uds-bulk-data")
+        .unwrap_or_else(|e| panic!("capability document should link x-sovd2uds-bulk-data: {e:?}"));
+    assert!(
+        deprecated_href.ends_with(&format!("{ecu}/x-sovd2uds-bulk-data")),
+        "x-sovd2uds-bulk-data link: {deprecated_href}"
+    );
 
     let mut listings = Vec::new();
     for collection in ["bulk-data", "x-sovd2uds-bulk-data"] {
@@ -141,6 +140,23 @@ async fn test_component_bulk_data_alias() {
         listings.get(1),
         "bulk-data and x-sovd2uds-bulk-data should list the same resources"
     );
+
+    // `bulk-data` is only linked if the MDD embeds files (ISO 17978-3 Table 53 C1).
+    let has_embedded_files = listings
+        .get(1)
+        .and_then(|ids| ids.get(1))
+        .is_some_and(|files| !files.is_empty());
+    assert_eq!(
+        component.get("bulk-data").is_some(),
+        has_embedded_files,
+        "bulk-data link must be present exactly if the MDD embeds files"
+    );
+    if let Ok(href) = extract_field_from_json::<String>(&component, "bulk-data") {
+        assert!(
+            href.ends_with(&format!("{ecu}/bulk-data")),
+            "bulk-data link: {href}"
+        );
+    }
 }
 
 /// [[ itest~sovd-api-ecu-status-restart, ECU status and restart over HTTP, itest ]]
