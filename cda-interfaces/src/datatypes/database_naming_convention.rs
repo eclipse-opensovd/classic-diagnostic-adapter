@@ -382,12 +382,12 @@ impl DatabaseNamingConvention {
         short_name
     }
 
-    /// Trims affixes from a routine control service name to derive the base routine name.
+    /// Trims routine-control subfunction affixes from a service name.
+    /// General short-name affixes such as `_read` and `_write` are not routine
+    /// subfunction affixes and must remain part of the routine name.
     #[must_use]
     pub fn trim_routine_name(&self, name: &str) -> String {
-        let name_trimmed =
-            self.trim_service_name_affixes(service_ids::ROUTINE_CONTROL, name.to_owned());
-        self.trim_short_name_affixes(&name_trimmed)
+        self.trim_service_name_affixes(service_ids::ROUTINE_CONTROL, name.to_owned())
     }
 
     /// Derives a service lookup name from a base name and a [`DiagCommAction`].
@@ -661,6 +661,25 @@ mod tests {
         assert_eq!(conv.trim_short_name_affixes("pre_data"), "data");
         // No match
         assert_eq!(conv.trim_short_name_affixes("x_data"), "x_data");
+    }
+
+    #[test]
+    fn test_trim_routine_name_preserves_read_and_write_affixes() {
+        let conv = DatabaseNamingConvention::default();
+        assert_eq!(
+            conv.trim_routine_name("Routine_part_write"),
+            "Routine_part_write"
+        );
+        assert_eq!(
+            conv.trim_routine_name("Routine_part_read"),
+            "Routine_part_read"
+        );
+    }
+
+    #[test]
+    fn test_trim_routine_name_trims_routine_subfunctions() {
+        let conv = DatabaseNamingConvention::default();
+        assert_eq!(conv.trim_routine_name("Routine_part_start"), "Routine_part");
     }
 
     #[test]
