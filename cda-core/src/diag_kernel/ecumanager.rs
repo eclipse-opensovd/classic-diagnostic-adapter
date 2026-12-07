@@ -147,6 +147,7 @@ pub struct EcuManager<S: SecurityPlugin> {
     pub(in crate::diag_kernel) rc_94_completion_timeout: Duration,
     pub(in crate::diag_kernel) rc_94_repeat_request_time: Duration,
     pub(in crate::diag_kernel) timeout_default: Duration,
+    pub(in crate::diag_kernel) request_permit_timeout: Duration,
     pub(in crate::diag_kernel) embedded_files: Arc<cda_database::EmbeddedFileStore>,
 
     security_plugin_phantom: std::marker::PhantomData<S>,
@@ -794,6 +795,8 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 .find_com_param(data_protocol_ref, &com_params.uds.rc_94_repeat_request_time)?,
             timeout_default: database
                 .find_com_param(data_protocol_ref, &com_params.uds.timeout_default)?,
+            request_permit_timeout: database
+                .find_com_param(data_protocol_ref, &com_params.uds.request_permit_timeout)?,
             embedded_files,
             security_plugin_phantom: std::marker::PhantomData::<S>,
             diag_database: database, // note: initialize this field last as it moves database
@@ -895,6 +898,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             rc_94_completion_timeout: com_params.uds.rc_94_completion_timeout.value,
             rc_94_repeat_request_time: com_params.uds.rc_94_repeat_request_time.value,
             timeout_default: com_params.uds.timeout_default.value,
+            request_permit_timeout: com_params.uds.request_permit_timeout.value,
             embedded_files,
             security_plugin_phantom: std::marker::PhantomData::<S>,
         })
