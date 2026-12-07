@@ -24,8 +24,8 @@ use sovd_interfaces::{
 
 use crate::{
     sovd::{
-        COMPONENTS_FLXC1000_BASE, COMPONENTS_FLXC1000_DATA, ECU_FLXC1000, ecu_status,
-        force_variant_detection, runtimefiles,
+        COMPONENTS_FLXC1000_BASE, COMPONENTS_FLXC1000_DATA, ECU_FLXC1000, force_variant_detection,
+        runtimefiles,
     },
     util::{
         endpoints::APPS_SOVD2UDS_DATA_VERSION,
@@ -340,10 +340,9 @@ async fn ecu_variant_state(
     test_env: &TestEnv,
     ecu_endpoint: &str,
 ) -> sovd_interfaces::components::ecu::State {
-    ecu_status(test_env, ecu_endpoint)
+    crate::sovd::ecu_entity_status(test_env, ecu_endpoint)
         .await
-        .expect("Failed to get ecu component")
-        .variant
+        .expect("Failed to get ecu entity status")
         .state
 }
 

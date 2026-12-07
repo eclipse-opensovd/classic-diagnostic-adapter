@@ -145,6 +145,22 @@ pub(crate) async fn get<T: UdsEcu + Clone>(
         .into_response()
 }
 
+fn variant_map(
+    name: &str,
+    logical_address: u16,
+    is_base_variant: bool,
+) -> sovd_interfaces::components::ecu::Variant {
+    use sovd_interfaces::components::ecu::variant;
+    [
+        (variant::NAME, name.to_owned()),
+        (variant::LOGICAL_ADDRESS, format!("0x{logical_address:02x}")),
+        (variant::IS_BASE_VARIANT, is_base_variant.to_string()),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
+}
+
 /// Collections whose presence depends on the diagnostic description of the ECU.
 struct AvailableCollections {
     data: bool,
@@ -176,12 +192,7 @@ pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
             res.example(sovd_interfaces::components::ecu::Ecu {
                 id: "my_ecu".to_string(),
                 name: "My ECU".to_string(),
-                variant: sovd_interfaces::components::ecu::Variant {
-                    name: "Variant Name".to_owned(),
-                    is_base_variant: false,
-                    state: sovd_interfaces::components::ecu::State::Online,
-                    logical_address: "0x42".to_owned(),
-                },
+                variant: variant_map("Variant Name", 0x42, false),
                 last_seen: Some("2026-10-09T08:15:00Z".to_owned()),
                 locks: Some(format!("{EXAMPLE_BASE}/locks")),
                 operations: Some(format!("{EXAMPLE_BASE}/operations")),
@@ -266,12 +277,12 @@ async fn get_variant<T: UdsEcu>(
 ) -> Result<sovd_interfaces::components::ecu::Variant, DiagServiceError> {
     let status = uds.get_ecu_state(ecu_name).await?;
     let logical_address = uds.get_logical_address(ecu_name).await?;
-    Ok(sovd_interfaces::components::ecu::Variant {
-        name: status.name().unwrap_or("Unknown").to_owned(),
-        is_base_variant: status.is_base_variant(),
-        state: status.into_sovd(),
-        logical_address: format!("0x{logical_address:02x}"),
-    })
+    // The connection state is entity status, reported by `{entity}/status` (section 7.19.2).
+    Ok(variant_map(
+        status.name().unwrap_or("Unknown"),
+        logical_address,
+        status.is_base_variant(),
+    ))
 }
 
 impl IntoSovd for cda_interfaces::datatypes::ComplexComParamValue {
