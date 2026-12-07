@@ -326,7 +326,7 @@ fn docs_functionalgroups(op: TransformOperation) -> TransformOperation {
         .response_with::<200, Json<sovd_interfaces::ResourceResponse>, _>(|res| {
             res.example(sovd_interfaces::ResourceResponse {
                 items: vec![sovd_interfaces::Resource {
-                    href: "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a"
+                    href: "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a"
                         .into(),
                     id: "group_a".into(),
                     name: "Group_A".into(),
@@ -383,16 +383,16 @@ fn docs_functional_group(op: TransformOperation) -> TransformOperation {
             res.example(sovd_interfaces::functions::functional_groups::FunctionalGroup {
                 id: "group_a".into(),
                 locks:
-                "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a/locks"
+                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/locks"
                     .into(),
                 operations:
-                "http://localhost:20002/vehicle/v15/functions/\
+                "http://localhost:20002/sovd/v1/functions/\
                         functionalgroups/group_a/operations".into(),
                 data:
-                "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a/data"
+                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/data"
                     .into(),
                 modes:
-                "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a/modes"
+                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/modes"
                     .into(),
                 schema: None,
             })

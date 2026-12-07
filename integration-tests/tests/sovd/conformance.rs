@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use cda_interfaces::HashMap;
 use http::{Method, StatusCode};
+use opensovd_cda_lib::cda_version;
 use serde_json::Value;
 
 use crate::{
@@ -104,6 +105,52 @@ async fn put_restart(
     .expect("Failed to send restart request")
 }
 #[tokio::test]
+async fn test_version_info_matches_standard() {
+    let test_env = TestEnv::builder().await.unwrap();
+
+    for path in ["/version-info", "/sovd/version-info"] {
+        let json = get_url(&test_env, path).await;
+        let sovd_info = json
+            .get("sovd_info")
+            .and_then(Value::as_array)
+            .expect("Missing 'sovd_info' array");
+        let base_uris: Vec<&str> = sovd_info
+            .iter()
+            .map(|info| {
+                assert_eq!(info.get("version"), Some(&Value::from("1.1.0")));
+                let vendor_info = info.get("vendor_info").expect("Missing 'vendor_info'");
+                assert_eq!(
+                    vendor_info.get("name"),
+                    Some(&Value::from("Eclipse OpenSOVD Classic Diagnostic Adapter"))
+                );
+                assert_eq!(
+                    vendor_info.get("version"),
+                    Some(&Value::from(cda_version()))
+                );
+                info.get("base_uri")
+                    .and_then(Value::as_str)
+                    .expect("Missing 'base_uri'")
+            })
+            .collect();
+        assert_eq!(base_uris, ["/sovd/v1"], "{path}");
+    }
+}
+
+/// The default base path serves the API without the former version alias.
+#[tokio::test]
+async fn test_only_configured_base_path_is_served() {
+    let test_env = TestEnv::builder().await.unwrap();
+
+    let v1 = get_url(&test_env, "/sovd/v1/components").await;
+    assert!(v1.get("items").is_some());
+    let url =
+        reqwest::Url::parse(&test_env.server_url("vehicle/v15/components")).expect("Invalid URL");
+    send_request(StatusCode::NOT_FOUND, Method::GET, None, None, url)
+        .await
+        .expect("Former base path must not be served");
+}
+
+#[tokio::test]
 async fn test_custom_base_path_is_used_for_discovery_and_links() {
     let mut test_env = TestEnv::builder().await.unwrap();
     let mut config = test_env.default_config().clone();
@@ -138,8 +185,28 @@ async fn test_custom_base_path_is_used_for_discovery_and_links() {
             .is_some_and(|link| link.contains("/diagnostics/v2/"))
     );
 
-    let url =
-        reqwest::Url::parse(&test_env.server_url("vehicle/v1/components")).expect("Invalid URL");
+    let url = reqwest::Url::parse(&test_env.server_url("sovd/v1/components")).expect("Invalid URL");
+    send_request(StatusCode::NOT_FOUND, Method::GET, None, None, url)
+        .await
+        .expect("Default base path must not be served after an override");
+}
+
+#[tokio::test]
+async fn test_legacy_base_path_can_be_configured() {
+    let mut test_env = TestEnv::builder().await.unwrap();
+    let mut config = test_env.default_config().clone();
+    config.sovd_api.base_path = "/vehicle/v15".to_owned();
+    test_env.replace_cda(&config).await.unwrap();
+
+    let info = get_url(&test_env, "/vehicle/version-info").await;
+    assert_eq!(
+        info.pointer("/sovd_info/0/base_uri"),
+        Some(&Value::from("/vehicle/v15"))
+    );
+    let components = get_url(&test_env, "/vehicle/v15/components").await;
+    assert!(components.get("items").is_some());
+
+    let url = reqwest::Url::parse(&test_env.server_url("sovd/v1/components")).expect("Invalid URL");
     send_request(StatusCode::NOT_FOUND, Method::GET, None, None, url)
         .await
         .expect("Default base path must not be served after an override");

@@ -89,8 +89,7 @@ pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
             res.example(EntityStatusResponse {
                 status: EntityStatus::Ready,
                 restart: Some(
-                    "http://localhost:20002/vehicle/v15/components/my_ecu/status/restart"
-                        .to_owned(),
+                    "http://localhost:20002/sovd/v1/components/my_ecu/status/restart".to_owned(),
                 ),
                 state: sovd_interfaces::components::ecu::State::Online,
                 schema: None,
@@ -276,7 +275,7 @@ mod tests {
 
     const ECU: &str = "TestECU";
     const HOST: &str = "localhost:20002";
-    const STATUS_PATH: &str = "/vehicle/v15/components/TestECU/status";
+    const STATUS_PATH: &str = "/sovd/v1/components/TestECU/status";
 
     fn uds_with(connectivity: Connectivity, reset_services: Vec<String>) -> MockUdsEcu {
         let mut uds = MockUdsEcu::new();

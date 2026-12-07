@@ -499,7 +499,7 @@ mod tests {
                 http_protections: &self.http_restriction_manager,
                 update_retry_after: Duration::from_secs(1),
                 api_config: cda_sovd::api_config::SovdApiConfig {
-                    base_path: "/vehicle/v15".to_owned(),
+                    base_path: "/sovd/v1".to_owned(),
                 },
                 post_update_mode: PostUpdateCommunicationMode::Enabled,
                 mdd_decompress: false,

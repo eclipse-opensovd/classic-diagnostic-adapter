@@ -424,6 +424,8 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB, VTPB>
     /// Each route is a path prefix matched at segment boundaries, not an exact path (see
     /// [`HttpRouteMatcher`]): `/x-vendor/version` also exempts `/x-vendor/version/history`,
     /// but not `/x-vendor/version-info`.
+    /// For routes under the SOVD API, the prefix must include the configured
+    /// `sovd_api.base_path`.
     ///
     /// Repeated calls extend the list. The routes are validated when the CDA starts; an
     /// empty or relative prefix, or a route without methods, aborts the startup.
@@ -433,7 +435,7 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB, VTPB>
     ///
     /// let setup = Setup::<MySecurityPlugin, MySecurityLoader>::new()
     ///     .with_always_accessible_routes([HttpRouteMatcher::new(
-    ///         "/vehicle/v15/apps/sovd2uds/x-vendor/version",
+    ///         "/sovd/v1/apps/sovd2uds/x-vendor/version",
     ///         vec![HttpMethod::GET],
     ///     )]);
     /// ```
@@ -1056,10 +1058,8 @@ mod tests {
             update_plugin_fn(|_infra: CdaRuntime<DefaultSecurityPluginData>| async {
                 Ok(NoOpPlugin)
             });
-        let version = HttpRouteMatcher::new(
-            "/vehicle/v15/apps/sovd2uds/data/version",
-            vec![HttpMethod::GET],
-        );
+        let version =
+            HttpRouteMatcher::new("/sovd/v1/apps/sovd2uds/data/version", vec![HttpMethod::GET]);
         let health = HttpRouteMatcher::new("/health/vendor", vec![HttpMethod::GET]);
 
         let s = TestSetup::new()

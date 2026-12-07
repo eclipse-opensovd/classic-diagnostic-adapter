@@ -192,7 +192,7 @@ impl AvailableCollections {
 }
 
 pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
-    const EXAMPLE_BASE: &str = "http://localhost:20002/vehicle/v15/components/my_ecu";
+    const EXAMPLE_BASE: &str = "http://localhost:20002/sovd/v1/components/my_ecu";
     op.description("Get ECU details")
         .response_with::<200, Json<sovd_interfaces::components::ecu::Ecu>, _>(|res| {
             res.example(sovd_interfaces::components::ecu::Ecu {

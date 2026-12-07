@@ -185,7 +185,7 @@ where
         // Swapped only now. The routes installed above already hold their own
         // clone of the new `uds_manager`, so the old one can be shut down. Doing
         // this before `replace_routes` would leave the still-installed old
-        // routes, among them update-exempt ones like `POST /vehicle/v15/locks`,
+        // routes, among them update-exempt ones like `POST {base_path}/locks`,
         // holding an already shut-down component.
         self.diagnostic_gateway.replace(new_gateway).await;
         self.uds_manager.replace(new_uds).await;

@@ -48,7 +48,7 @@ It handles the communication to the ECUs, by using the communication parameters 
 3. Wait a few seconds for DoIP discovery, then confirm the CDA found your ECUs:
 
    ```shell
-   curl http://localhost:20002/vehicle/v15/components | jq
+   curl http://localhost:20002/sovd/v1/components | jq
    ```
 
 4. Browse the full API interactively at **<http://localhost:20002/swagger-ui>**.
@@ -99,8 +99,8 @@ lowercased to form the component path segment:
 
 | ODX `DiagLayerContainer` short name | SOVD path |
 |--------------------------------------|-----------|
-| `FLXC1000` | `/vehicle/v15/components/flxc1000` |
-| `FSNR2000` | `/vehicle/v15/components/fsnr2000` |
+| `FLXC1000` | `/sovd/v1/components/flxc1000` |
+| `FSNR2000` | `/sovd/v1/components/fsnr2000` |
 
 Every component path exposes a fixed set of sub-resources (data, operations,
 configurations, faults, modes, locks).
@@ -154,8 +154,8 @@ the configured protocol name are included. The matching name is lowercased:
 
 | ODX functional group short name | Protocol config | SOVD path |
 |---------------------------------|-----------------|-----------|
-| `FGL_UDS_Ethernet_DoIP_DOBT` | `UDS_Ethernet_DoIP_DOBT` | `/vehicle/v15/functions/fgl_uds_ethernet_doip_dobt` |
-| `FGL_UDS_Ethernet_DoIP` | `UDS_Ethernet_DoIP` | `/vehicle/v15/functions/fgl_uds_ethernet_doip` |
+| `FGL_UDS_Ethernet_DoIP_DOBT` | `UDS_Ethernet_DoIP_DOBT` | `/sovd/v1/functions/fgl_uds_ethernet_doip_dobt` |
+| `FGL_UDS_Ethernet_DoIP` | `UDS_Ethernet_DoIP` | `/sovd/v1/functions/fgl_uds_ethernet_doip` |
 
 ### Affix stripping
 
@@ -181,7 +181,7 @@ Reading the VIN from ECU `FLXC1000`:
 
 ```plain
 # SOVD request
-GET /vehicle/v15/components/flxc1000/data/VINDataIdentifier
+GET /sovd/v1/components/flxc1000/data/VINDataIdentifier
 
 # CDA looks up DiagService whose DiagComm short name matches "VINDataIdentifier_Read"
 # and whose request SID is 0x22 (ReadDataByIdentifier), DID = 0xF190

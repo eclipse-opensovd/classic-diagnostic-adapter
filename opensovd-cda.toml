@@ -975,7 +975,7 @@
 # SOVD API surface settings.
 [sovd_api]
 # Base path under which the SOVD API is served.
-# base_path = "/vehicle/v15"
+# base_path = "/sovd/v1"
 
 # Strict-mode validation flags.
 [strict]

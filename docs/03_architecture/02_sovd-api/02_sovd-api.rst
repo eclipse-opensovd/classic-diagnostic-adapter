@@ -1675,13 +1675,13 @@ Version Endpoint
         }
 
     The endpoint is also available under the parent of the configured API base path, for example
-    ``/vehicle/version-info`` for the default base path.
+    ``/sovd/version-info`` for the default base path.
 
     **API base path**
 
-    SOVD routes are mounted under the single ``[sovd_api] base_path``, defaulting to ``/vehicle/v15``.
-    The path can be changed for deployments that need a different prefix. ``sovd_info`` contains one
-    entry for the configured path with ``version`` ``1.1.0``.
+    SOVD routes are mounted under the single ``[sovd_api] base_path``, defaulting to ``/sovd/v1``.
+    Deployments that need the former path can set ``base_path = "/vehicle/v15"`` under ``[sovd_api]``.
+    ``sovd_info`` contains one entry for the configured path with ``version`` ``1.1.0``.
 
     **Optional Vendor-Specific Endpoints: /data/version, /apps/sovd2uds/data/version**
 

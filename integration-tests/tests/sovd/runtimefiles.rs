@@ -1287,7 +1287,7 @@ pub(crate) async fn execute_mode(
 /// Waiting for `completed` alone is not enough. The update task publishes that
 /// status, then re-enables communication, and only then drops the protection.
 /// Until it does, every non-exempt route answers `409 Update in progress`,
-/// including `DELETE /vehicle/v15/locks/{id}`, so a test returning inside that
+/// including `DELETE /sovd/v1/locks/{id}`, so a test returning inside that
 /// window cannot release its own vehicle lock.
 ///
 /// The execution resource stays readable throughout, being on the exempt list.

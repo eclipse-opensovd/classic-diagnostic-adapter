@@ -17,7 +17,7 @@ use cda_interfaces::config::{ConfigSanity, ConfigSanityError};
 use serde::{Deserialize, Serialize};
 
 /// Default base path for the SOVD API.
-pub const DEFAULT_BASE_PATH: &str = "/vehicle/v15";
+pub const DEFAULT_BASE_PATH: &str = "/sovd/v1";
 
 /// SOVD API surface settings.
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema, PartialEq, Eq)]
@@ -44,6 +44,14 @@ impl SovdApiConfig {
     #[must_use]
     pub fn path(&self, suffix: &str) -> String {
         format!("{}{suffix}", self.base_path)
+    }
+
+    /// Returns the parent of the API base path, if it is not the root.
+    #[must_use]
+    pub fn parent_path(&self) -> Option<&str> {
+        self.base_path
+            .rsplit_once('/')
+            .and_then(|(parent, _)| (!parent.is_empty()).then_some(parent))
     }
 }
 
@@ -77,11 +85,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_base_path_matches_gateway() {
+        assert_eq!(SovdApiConfig::default().base_path, "/sovd/v1");
+    }
+
+    #[test]
     fn paths_use_the_configured_base() {
         let config = SovdApiConfig {
             base_path: "/custom/v2".to_owned(),
         };
         assert_eq!(config.path("/components"), "/custom/v2/components");
+    }
+
+    #[test]
+    fn parent_path_omits_the_root() {
+        for (base_path, expected) in [
+            ("/sovd/v1", Some("/sovd")),
+            ("/vehicle/v1", Some("/vehicle")),
+            ("/custom/nested/v2", Some("/custom/nested")),
+            ("/diag", None),
+        ] {
+            let config = SovdApiConfig {
+                base_path: base_path.to_owned(),
+            };
+            assert_eq!(config.parent_path(), expected, "{base_path}");
+        }
+    }
+
+    #[test]
+    fn update_exemptions_do_not_duplicate_root_version_info() {
+        let config = SovdApiConfig {
+            base_path: "/diag".to_owned(),
+        };
+        let routes = crate::routes_accessible_during_update(&config);
+        assert_eq!(
+            routes
+                .iter()
+                .filter(|route| route.prefix == "/version-info")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -115,6 +158,13 @@ mod tests {
     #[test]
     fn sanity_rejects_malformed_paths() {
         assert!(SovdApiConfig::default().validate_sanity().is_ok());
+        assert!(
+            SovdApiConfig {
+                base_path: "/vehicle/v15".to_owned(),
+            }
+            .validate_sanity()
+            .is_ok()
+        );
         for bad in [
             "",
             "/",

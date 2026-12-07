@@ -88,7 +88,7 @@ async fn lock_unlock() -> Result<(), TestingError> {
                 create_lock(default_timeout(), endpoint, StatusCode::CREATED, &test_env).await;
             let create_first_json = response_to_json(&create_first)?;
             let lock_id = extract_field_from_json::<String>(&create_first_json, "id")?;
-            let expected_location = format!("/vehicle/v15/{endpoint}/{lock_id}");
+            let expected_location = format!("/sovd/v1/{endpoint}/{lock_id}");
             assert_eq!(
                 create_first
                     .header(http::header::LOCATION)

@@ -208,14 +208,14 @@ Diagnostic Database Update Plugin
 
     While an execution is running, requests to other routes are rejected with ``409 Conflict`` and a
     ``Retry-After`` header. Exempt are the health and version endpoints (``/version-info``,
-    ``/vehicle/v15/data/version`` and ``/vehicle/v15/apps/sovd2uds/data/version``), authorization,
+    ``/sovd/v1/data/version`` and ``/sovd/v1/apps/sovd2uds/data/version``), authorization,
     reading and acquiring locks, and the execution list and status endpoints. Applications embedding
     CDA can exempt further routes they register themselves, e.g. vendor-specific version or health
     endpoints, via ``Setup::with_always_accessible_routes``. These routes are exempt from every
     protection that denies all non-exempt routes, not only from the update protection. A route is
-    a path prefix matched at segment boundaries, not an exact path: ``/vehicle/v15/apps/sovd2uds/x-vendor/version``
-    also exempts ``/vehicle/v15/apps/sovd2uds/x-vendor/version/history`` but not
-    ``/vehicle/v15/apps/sovd2uds/x-vendor/version-info``.
+    a path prefix matched at segment boundaries, not an exact path: ``/sovd/v1/apps/sovd2uds/x-vendor/version``
+    also exempts ``/sovd/v1/apps/sovd2uds/x-vendor/version/history`` but not
+    ``/sovd/v1/apps/sovd2uds/x-vendor/version-info``.
 
     After applying, or rolling back the diagnostic database, the new database must be active immediately, without
     requiring a restart of the CDA, and the old state must be available as a backup until the next update is applied,
