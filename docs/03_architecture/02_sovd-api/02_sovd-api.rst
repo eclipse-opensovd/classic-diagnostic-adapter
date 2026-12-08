@@ -613,6 +613,7 @@ Operations
 .. arch:: Synchronous and Asynchronous Operations
     :id: arch~sovd-api-operations-handling
     :links: dimpl~sovd-api-ecu-restart, testset~sovd-api-ecu-status-restart
+    :decisions: adr~008-iso17978-deviations
     :status: draft
 
     Operations in the CDA are Routines (31\ :sub:`16`), Reset (11\ :sub:`16`), and an extension to configure
@@ -624,7 +625,7 @@ Operations
     ``{"parameters": {"ResetType": "<reset service>"}}`` selects one of the reset services of the ECU. The
     CDA answers ``202 Accepted`` with a ``Location`` header pointing at ``/status``, ``400`` for an unknown
     reset type, and ``502 Bad Gateway`` with the error code ``error-response`` when the ECU refuses the reset
-    with a negative response. This deliberate deviation from Table 285 is recorded in ADR-008.
+    with a negative response. This deliberate deviation from Table 285 is recorded in :need:`adr~008-iso17978-deviations`.
 
     For compatibility with SOVD version 1.0 and earlier, the deprecated operations ``/operations/ecureset``
     and ``/operations/reset`` to reset an ECU must be supported. They share the reset service resolution with
@@ -876,11 +877,12 @@ Authentication -- SID 29\ :sub:`16`
 .. arch:: Authentication Endpoints
     :id: arch~sovd-api-authentication-modes
     :links: testset~sovd-api-authentication-modes
+    :decisions: adr~007-uds-authentication-mode
     :status: draft
 
     .. note::
        This is technically a deviation from Table 343 in the ISO API. The table in the ISO is misleading, since 8.3.2
-       and 8.3.3 describe them separately. See :doc:`/04_adr/07_uds_authentication_mode`.
+       and 8.3.3 describe them separately. See :need:`adr~007-uds-authentication-mode`.
 
     The endpoints are available under ``/components/{ecu-name}/modes/authentication``. They are not provided
     for functional groups, since authentication procedures are ECU specific. ``GET /modes`` lists the mode

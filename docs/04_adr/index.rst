@@ -13,6 +13,13 @@
 Architecture Decision Records
 *****************************
 
+Each ADR is a sphinx-needs item of type ``adr`` (see :doc:`/01_about/04_traceability`).
+
+.. needtable::
+   :types: adr
+   :columns: id, title, status, date
+   :style: table
+
 .. toctree::
    :maxdepth: 2
 
@@ -21,7 +28,7 @@ Architecture Decision Records
    03_mmap_strategy
    04_wal_format
    05_error_handling_library
-   06_deferred_initialization.rst
+   06_deferred_initialization
    07_uds_authentication_mode
    08_iso17978_deviations
    09_logging_guidelines
