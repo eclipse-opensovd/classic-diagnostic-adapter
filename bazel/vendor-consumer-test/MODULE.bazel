@@ -12,7 +12,7 @@
 module(name = "fancy-cda")
 
 # CDA is used as a plain source repository, not as a Bazel module: CDA does not
-# ship crate-universe lockfiles, and rules_rust refuses a crate universe without
+# ship a cda_crates lockfile, and rules_rust refuses a crate universe without
 # one in a non-root module. Its MODULE.bazel is therefore not evaluated, and the
 # repositories its BUILD files refer to are declared below.
 local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "local_repository")
@@ -104,13 +104,17 @@ can_crate_universe.spec(
     package = "tokio-socketcan-isotp",
     tag = "v0.6.0",
 )
-can_crate_universe.spec(
-    package = "sd-notify",
-    version = "=0.5.0",
-)
 can_crate_universe.annotation(
     crate = "tokio",
     override_target_lib = "@cda_crates//:tokio",
 )
 can_crate_universe.from_specs(name = "can_crates")
 use_repo(can_crate_universe, "can_crates")
+
+systemd_crate_universe = use_extension("//:systemd_crate_extension.bzl", "crate")
+systemd_crate_universe.spec(
+    package = "sd-notify",
+    version = "=0.5.0",
+)
+systemd_crate_universe.from_specs(name = "systemd_crates")
+use_repo(systemd_crate_universe, "systemd_crates")

@@ -71,7 +71,7 @@ impl<S: EcuGateway, T: EcuManager> UdsQuery for UdsManager<S, T> {
             let sdgs = match self.get_sdgs(&ecu, None).await {
                 Ok(sdgs) => sdgs,
                 Err(e) => {
-                    tracing::warn!("Unable to fetch Sdgs for {ecu}: {e}");
+                    tracing::debug!(ecu_name = %ecu, error = %e, "No SDGs to match, skipping ECU");
                     continue;
                 }
             };

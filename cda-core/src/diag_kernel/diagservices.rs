@@ -279,7 +279,7 @@ impl DiagServiceResponseStruct {
             .map(|data| DiagServiceJsonResponse { data, errors });
         let end = std::time::Instant::now();
 
-        tracing::debug!(
+        tracing::trace!(
             mapping_duration = ?{end.saturating_duration_since(start)},
             "JSON mapping completed");
         mapped_data

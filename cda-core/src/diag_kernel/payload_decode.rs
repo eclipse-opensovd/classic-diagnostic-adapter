@@ -98,16 +98,14 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
     /// Will return `Err` in cases where the payload doesn't match the expected UDS response, or if
     /// elements of the response cannot be correctly mapped from the raw data.
     #[tracing::instrument(
-        target = "convert_from_uds",
-        skip(self, diag_service, payload),
+        skip_all,
         fields(
             ecu_name = self.ecu_name,
             service = diag_service.name,
-            input = util::tracing::print_hex(&payload.data, 10),
+            input = %util::tracing::UdsHex::new(&payload.data),
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
-        err
     )]
     #[allow(
         clippy::too_many_lines,
@@ -271,11 +269,17 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             Ok(resp)
         } else {
             // Returning a response here, because even valid databases may not define a
-            // response for a service.
-            tracing::warn!("No matching response found for SID: {sid}");
+            // response for a service, especially not every negative response.
             let response_type = if *response_first_byte == service_ids::NEGATIVE_RESPONSE {
                 DiagServiceResponseType::Negative
             } else {
+                // Negative responses are usually undefined and already logged with their NRC
+                // by the transport, so only a positive one is worth noting.
+                tracing::debug!(
+                    service = %diag_service.name,
+                    sid = %format_args!("{sid:#04x}"),
+                    "No response defined in the database, returning the raw response"
+                );
                 DiagServiceResponseType::Positive
             };
             Ok(DiagServiceResponseStruct {
@@ -291,16 +295,14 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
     }
 
     #[tracing::instrument(
-        target = "convert_request_from_uds",
-        skip(self, diag_service, payload),
+        skip_all,
         fields(
             ecu_name = self.ecu_name,
             service = diag_service.name,
-            input = util::tracing::print_hex(&payload.data, 10),
+            input = %util::tracing::UdsHex::new(&payload.data),
             output = tracing::field::Empty,
             dlt_context = dlt_ctx!("CORE"),
         ),
-        err
     )]
     async fn convert_request_from_uds(
         &self,
@@ -517,7 +519,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         )
     }
 
-    #[tracing::instrument(level = "debug", skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )
@@ -1014,7 +1016,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         Ok(())
     }
 
-    #[tracing::instrument(level = "debug", skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )

@@ -897,6 +897,10 @@
 
 # Logging, file output, and tracing backend settings.
 [logging]
+# Whether data that may contain customer data is logged, like the payload of UDS
+# messages (e.g. the VIN) and the bodies of HTTP requests and responses at DEBUG.
+# For development only. Seeds, keys and tokens are never logged.
+# log_sensitive_data = false
 # strftime-compatible format string for log timestamps.
 # timestamp_format = "%T%.3f"
 
@@ -928,6 +932,10 @@
 # enabled = false
 # OTLP collector endpoint URL (e.g. `http://localhost:4317`).
 # endpoint = "http://localhost:4317"
+# Which spans and events are exported, in `RUST_LOG` syntax (e.g.
+# `debug,cda_comm_doip=info`). Independent of the terminal, log file and DLT
+# output, which use `RUST_LOG`.
+# filter = "debug"
 
 # tokio-console runtime tracing configuration.
 [logging.tokio_tracing]

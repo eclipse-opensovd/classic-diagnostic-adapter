@@ -403,7 +403,11 @@ where
             _otel: None,
         }
     };
-    tracing::info!("Starting CDA - version {}", cda_version());
+    tracing::info!(
+        version = cda_version(),
+        opensovd_cda_version = env!("CARGO_PKG_VERSION"),
+        "Starting CDA"
+    );
     // Emitted here rather than in `validate_sanity`, which runs before tracing is set up.
     config
         .database
@@ -740,6 +744,7 @@ pub struct TracingGuards {
 /// # Errors
 /// Returns [`TracingSetupError`] if subscriber or exporter initialization fails.
 pub fn setup_tracing(config: &Configuration) -> Result<TracingGuards, TracingSetupError> {
+    cda_interfaces::util::tracing::set_log_sensitive_data(config.logging.log_sensitive_data);
     let tracing = cda_tracing::new();
     let mut layers = vec![];
     layers.push(cda_tracing::new_term_subscriber(&config.logging)?);
@@ -753,7 +758,7 @@ pub fn setup_tracing(config: &Configuration) -> Result<TracingGuards, TracingSet
             config.logging.otel.endpoint
         );
         let (guard, metrics_layer, otel_layer) =
-            cda_tracing::new_otel_subscriber(&config.logging.otel)?;
+            cda_tracing::new_otel_subscriber(&config.logging.otel, "opensovd-cda", cda_version())?;
         layers.push(metrics_layer);
         layers.push(otel_layer);
         Some(guard)

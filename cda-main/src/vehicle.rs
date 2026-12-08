@@ -170,10 +170,7 @@ pub async fn load_vehicle_data<S: SecurityPlugin>(
     reason = "Type alias does not allow specifying hasher. Hasher is set globally"
 )]
 #[tracing::instrument(skip_all,
-    fields(
-        database_count = databases.len(),
-        dlt_context = dlt_ctx!("MAIN"),
-    )
+    fields(dlt_context = dlt_ctx!("MAIN"))
 )]
 #[allow(
     clippy::too_many_arguments,
@@ -329,10 +326,7 @@ pub(crate) fn finish_vehicle_components<S: SecurityPlugin>(
         doip_health_provider,
         topology_state
     ),
-    fields(
-        database_count = databases.len(),
-        dlt_context = dlt_ctx!("MAIN"),
-    )
+    fields(dlt_context = dlt_ctx!("MAIN"))
 )]
 /// # Errors
 /// Returns [`AppError`] if the initialization of any configured transport

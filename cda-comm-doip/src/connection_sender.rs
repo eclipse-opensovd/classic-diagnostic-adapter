@@ -49,7 +49,7 @@ where
         parent: None,
         "doip_gateway_sender",
         gateway_ip = %gateway_connection.gateway_doip_config.gateway_ip,
-        gateway_name = %gateway_connection.gateway_doip_config.name,
+        gateway = %gateway_connection.gateway_doip_config.name,
         dlt_context = dlt_ctx!("DOIP"),
     );
     span.follows_from(tracing::Span::current());
@@ -131,7 +131,7 @@ where
                         };
 
                         let send_after = start.elapsed().saturating_sub(lock_after);
-                        tracing::debug!(
+                        tracing::trace!(
                             total_duration = ?start.elapsed(),
                             lock_duration = ?lock_after,
                             send_duration = ?send_after,
@@ -167,7 +167,7 @@ where
                         if let Err(e) = alive_response {
                             tracing::error!(
                                 error = ?e,
-                                gateway_name = %conn_gateway_name,
+                                gateway = %conn_gateway_name,
                                 gateway_ip = %conn_gateway_ip,
                                 "Failed to send alive check request, resetting connection"
                             );
@@ -213,10 +213,10 @@ where
             let reader = reader_mtx.get_reader();
             match try_read(Duration::from_secs(1), reader).await {
                 Some(Ok(DiagnosticResponse::AliveCheckResponse)) => {
-                    tracing::debug!("Alive check OK");
+                    tracing::trace!("Alive check OK");
                 }
                 Some(Ok(DiagnosticResponse::Ack(_))) => {
-                    tracing::debug!("Received ACK");
+                    tracing::trace!("Received ACK");
                     Box::pin(handle_alive_request_response(conn)).await;
                 }
                 Some(Ok(DiagnosticResponse::GenericNack(_))) => {

@@ -24,3 +24,4 @@ Architecture Decision Records
    06_deferred_initialization.rst
    07_uds_authentication_mode
    08_iso17978_deviations
+   09_logging_guidelines

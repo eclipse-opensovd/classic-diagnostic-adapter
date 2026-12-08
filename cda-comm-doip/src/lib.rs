@@ -120,7 +120,7 @@ impl Drop for DiscoveryGuard {
 /// `Msg` carries the raw UDS payload and its `DoIP` logical addresses. All other
 /// variants are ISO 13400-2 protocol-level events that must be handled before
 /// any UDS data is forwarded to the caller.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum DiagnosticResponse {
     /// A UDS payload received from an ECU, carried verbatim before classification.
     Msg {
@@ -142,6 +142,39 @@ enum DiagnosticResponse {
     TesterPresentNRC { source_address: u16, nrc: u8 },
     /// Generic `DoIP` negative acknowledgment, carrying the `GenericNack` struct with the NACK code.
     GenericNack(GenericNack), // todo #22 -> we need the address of the ECU that sent the nack
+}
+
+/// Logs UDS payloads redacted, see [`util::tracing::UdsHex`].
+impl std::fmt::Debug for DiagnosticResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Msg {
+                source_address,
+                target_address,
+                data,
+            } => write!(
+                f,
+                "Msg {{ source_address: {source_address:#06x}, target_address: \
+                 {target_address:#06x}, data: {} }}",
+                util::tracing::UdsHex::new(data)
+            ),
+            Self::Ack((address, previous)) => write!(
+                f,
+                "Ack {{ address: {address:#06x}, previous: {} }}",
+                util::tracing::UdsHex::new(previous)
+            ),
+            Self::Nack(nack) => write!(f, "Nack({nack:?})"),
+            Self::AliveCheckResponse => f.write_str("AliveCheckResponse"),
+            Self::TesterPresentNRC {
+                source_address,
+                nrc,
+            } => write!(
+                f,
+                "TesterPresentNRC {{ source_address: {source_address:#06x}, nrc: {nrc:#04x} }}"
+            ),
+            Self::GenericNack(nack) => write!(f, "GenericNack({nack:?})"),
+        }
+    }
 }
 
 impl DiagnosticResponse {
@@ -417,7 +450,9 @@ pub(crate) struct DoipTransportConfig {
 pub(crate) struct GatewayDoipConfig {
     /// IP address of the gateway ECU.
     pub(crate) gateway_ip: String,
-    /// Name of the gateway ECU.
+    /// Name of the gateway in logs: its logical address. ECUs sharing the logical
+    /// address of the gateway are told apart only by variant detection, so no ECU name
+    /// identifies the gateway.
     pub(crate) name: String,
     /// UDS address of the tester.
     pub(crate) tester_address: [u8; 2],
@@ -1032,10 +1067,10 @@ impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
                 async move {
                     let mut ecu = ecu_mtx.lock().await;
                     let lock_acquired = start.elapsed();
-                    tracing::debug!(
+                    tracing::trace!(
                         ecu_name = %transmission_params.ecu_name,
                         locked_after = ?lock_acquired,
-                        message_data = %util::tracing::print_hex(&doip_message.message, 8),
+                        message_data = %util::tracing::UdsHex::new(&doip_message.message),
                         "Sending Message to ECU"
                     );
 
@@ -1099,7 +1134,7 @@ impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
                         .saturating_sub(lock_acquired)
                         .saturating_sub(send_and_ackd_after)
                         .saturating_sub(receiver_flushed);
-                    tracing::debug!(
+                    tracing::trace!(
                         ecu_name = %transmission_params.ecu_name,
                         total_duration = ?start.elapsed(),
                         lock_duration = ?lock_acquired,
@@ -1166,7 +1201,7 @@ impl<T: EcuAddresses + DoipComParams> FunctionalTransport for DoipDiagGateway<T>
         tracing::debug!(
             gateway_address = %transmission_params.gateway_address,
             expected_ecus = expected_count,
-            message_data = %util::tracing::print_hex(&doip_message.message, 8),
+            message_data = %util::tracing::UdsHex::new(&doip_message.message),
             "Sending functional request to gateway"
         );
 
@@ -1512,8 +1547,8 @@ async fn wait_for_ack_or_response_until_timeout(
                 if let DiagnosticResponse::Ack((_, previous)) = &response {
                     tracing::warn!(
                         ecu_name = %ecu_name,
-                        previous = %util::tracing::print_hex(previous, 8),
-                        sent = %util::tracing::print_hex(&sent_message.message, 8),
+                        previous = %util::tracing::UdsHex::new(previous),
+                        sent = %util::tracing::UdsHex::new(&sent_message.message),
                         "ACK previous message does not match sent message"
                     );
                 } else {
@@ -1534,11 +1569,11 @@ async fn wait_for_ack_or_response_until_timeout(
 
             return match response {
                 DiagnosticResponse::Ack((_, _)) => {
-                    tracing::debug!(ecu_name = %ecu_name, "Received ACK");
+                    tracing::trace!(ecu_name = %ecu_name, "Received ACK");
                     Ok(None)
                 }
                 response => {
-                    tracing::debug!(
+                    tracing::trace!(
                         ecu_name = %ecu_name,
                         "Received diagnostic response before ACK, treating as implicit ACK"
                     );
@@ -1646,7 +1681,7 @@ async fn read_ecu_responses(
                 }
             }
             () = response_sender.closed() => {
-                tracing::debug!(
+                tracing::trace!(
                     ecu_name = %ecu_name,
                     "Response sender closed, aborting loop"
                 );
@@ -1812,7 +1847,7 @@ pub(crate) async fn bind_vir_socket(
     loop {
         match create_udp_vir_source_socket(tester_ip, vir_source_port, gateway_port) {
             Ok((socket, vir_port)) => {
-                tracing::info!(tester_ip, vir_port, gateway_port, "Bound VIR socket");
+                tracing::debug!(tester_ip, vir_port, gateway_port, "Bound VIR socket");
                 return Ok((socket, vir_port));
             }
             Err(error) if attempt < attempts => {
@@ -2246,6 +2281,25 @@ mod tests {
             connectivity_handler: Arc::new(RecordingConnectivityHandler::default()),
             lifecycle: Arc::new(GatewayLifecycle::new(TransportState::Enabled)),
         }
+    }
+
+    #[test]
+    fn diagnostic_response_debug_redacts_uds_payloads() {
+        let seed = DiagnosticResponse::Msg {
+            source_address: 0x1000,
+            target_address: 0x0E00,
+            data: vec![0x67, 0x01, 0xDE, 0xAD, 0xBE, 0xEF],
+        };
+        assert_eq!(
+            format!("{seed:?}"),
+            "Msg { source_address: 0x1000, target_address: 0x0e00, data: 6701..(6 bytes, \
+             redacted) }"
+        );
+        let ack = DiagnosticResponse::Ack((0x1000, vec![0x27, 0x02, 0x01, 0x02, 0x03]));
+        assert_eq!(
+            format!("{ack:?}"),
+            "Ack { address: 0x1000, previous: 2702..(5 bytes, redacted) }"
+        );
     }
 
     #[tokio::test]

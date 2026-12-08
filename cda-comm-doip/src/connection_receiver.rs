@@ -37,8 +37,8 @@ pub(super) async fn handle_send_pending(
 ) -> Result<(), ()> {
     let request_received = std::time::Instant::now();
     if send_pending_result.is_ok() {
-        tracing::debug!(
-            gateway_name = %gateway_name,
+        tracing::trace!(
+            gateway = %gateway_name,
             gateway_ip = %gateway_ip,
             "Received tx request, unlocking connection"
         );
@@ -46,8 +46,8 @@ pub(super) async fn handle_send_pending(
         if send_pending {
             match send_pending_rx.changed().await {
                 Ok(()) => {
-                    tracing::debug!(
-                        gateway_name = %gateway_name,
+                    tracing::trace!(
+                        gateway = %gateway_name,
                         gateway_ip = %gateway_ip,
                         request_duration = ?request_received.elapsed(),
                         "Send done, continue rx await"
@@ -55,7 +55,7 @@ pub(super) async fn handle_send_pending(
                 }
                 Err(e) => {
                     tracing::warn!(
-                        gateway_name = %gateway_name,
+                        gateway = %gateway_name,
                         gateway_ip = %gateway_ip,
                         error = ?e,
                         "Send pending receiver closed"
@@ -67,7 +67,7 @@ pub(super) async fn handle_send_pending(
         Ok(())
     } else {
         tracing::warn!(
-            gateway_name = %gateway_name,
+            gateway = %gateway_name,
             gateway_ip = %gateway_ip,
             "Send pending receiver closed"
         );
@@ -87,8 +87,8 @@ pub(super) fn handle_diagnostic_message_ack(
     source_address: u16,
     response: DiagnosticResponse,
 ) {
-    tracing::debug!(
-        gateway_name = %gateway_name,
+    tracing::trace!(
+        gateway = %gateway_name,
         gateway_ip = %gateway_ip,
         source_address = %source_address,
         "Received ACK"
@@ -171,8 +171,8 @@ async fn handle_ok_response(
             source_address: addr,
             ..
         } => {
-            tracing::debug!(
-                gateway_name = %gateway_name,
+            tracing::trace!(
+                gateway = %gateway_name,
                 ecu_address = %addr,
                 "Received message from ECU"
             );
@@ -224,7 +224,7 @@ async fn handle_connection_error(
                 .await
             {
                 tracing::error!(
-                    gateway_name = %gateway_name,
+                    gateway = %gateway_name,
                     gateway_ip = %gateway_ip,
                     error = ?e,
                     "Failed to send connection reset request"
@@ -234,7 +234,7 @@ async fn handle_connection_error(
         _ => {
             // for POC purposes we just log the error and do not reset the connection
             tracing::error!(
-                gateway_name = %gateway_name,
+                gateway = %gateway_name,
                 gateway_ip = %gateway_ip,
                 error = ?err,
                 "Error reading response, either due to timeout or decoding issue"
@@ -251,7 +251,7 @@ async fn handle_connection_error(
     skip_all,
     fields(
         gateway_ip = %gateway_conn.gateway_doip_config.gateway_ip,
-        gateway_name = %gateway_conn.gateway_doip_config.name,
+        gateway = %gateway_conn.gateway_doip_config.name,
         active_ecus = outtx.len(),
         dlt_context = dlt_ctx!("DOIP"),
     )
@@ -281,7 +281,7 @@ where
         parent: None,
         "doip_gateway_receiver",
         gateway_ip = %gateway_id.ip,
-        gateway_name = %gateway_id.name,
+        gateway = %gateway_id.name,
         dlt_context = dlt_ctx!("DOIP"),
     );
     span.follows_from(tracing::Span::current());

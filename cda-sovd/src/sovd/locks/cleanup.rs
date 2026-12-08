@@ -116,6 +116,9 @@ impl Locks {
                     Err(()) => reservation.finish(),
                 }
             };
+            for lock in &removed {
+                tracing::info!(lock_id = %lock.id, scope = %lock.scope, "Lock expired");
+            }
             let events: Vec<_> = removed
                 .iter()
                 .map(|lock| LockLifecycleEvent::Expired {
@@ -225,7 +228,7 @@ pub(super) async fn reset_ecu_session_and_security<T: UdsEcu>(
 
     match uds.reset_ecu_session(ecu_name).await {
         Ok(ResetOutcome::Completed) => {
-            tracing::info!("ECU session reset for ECU {ecu_name} during {context}");
+            tracing::debug!("ECU session reset for ECU {ecu_name} during {context}");
         }
         Ok(ResetOutcome::Deferred) => tracing::info!(
             "ECU session reset for ECU {ecu_name} during {context} deferred until communication \
@@ -238,7 +241,7 @@ pub(super) async fn reset_ecu_session_and_security<T: UdsEcu>(
 
     match uds.reset_ecu_security_access(ecu_name).await {
         Ok(ResetOutcome::Completed) => {
-            tracing::info!("ECU security access reset for ECU {ecu_name} during {context}");
+            tracing::debug!("ECU security access reset for ECU {ecu_name} during {context}");
         }
         Ok(ResetOutcome::Deferred) => tracing::info!(
             "ECU security access reset for ECU {ecu_name} during {context} deferred until \
