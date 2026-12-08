@@ -13,18 +13,15 @@
 
 //! Reconnecting to persisted gateways without a full VIR discovery.
 
-use std::sync::Arc;
-
 use cda_interfaces::{
-    DiagServiceError, EcuAddresses, HashMap, HashSet,
+    DiagServiceError, HashMap, HashSet,
     topology::{KnownGateway, logical_address_hex},
 };
 use doip_definitions::header::ProtocolVersion;
-use tokio::sync::RwLock;
 
 use crate::{
     DiscoveredGateway, bind_vir_socket, config::VirSourcePort, error::DoipGatewaySetupError,
-    vir_vam,
+    gateway_session::EcuAddressing, vir_vam,
 };
 
 /// Gateways to connect to directly, and gateways that need a VIR search.
@@ -107,17 +104,16 @@ pub(crate) fn plan_reconnect(
 /// `DoIP` port; vehicle announcements answering a VIR are sent to its source port.
 /// Only if `vir_source_port` is the `DoIP` port (legacy behavior) the socket shares
 /// that port with the VAM listener.
-pub(crate) async fn fallback_identification<T, F>(
+pub(crate) async fn fallback_identification<F>(
     tester_ip: &str,
     vir_source_port: VirSourcePort,
     netmask: u32,
     gateway_port: u16,
-    ecus: &Arc<HashMap<String, RwLock<T>>>,
+    ecus: &[EcuAddressing],
     wanted: &HashSet<u16>,
     shutdown: futures::future::Shared<F>,
 ) -> Result<Vec<DiscoveredGateway>, DiagServiceError>
 where
-    T: EcuAddresses,
     F: Future<Output = ()> + Send + 'static,
 {
     let (mut socket, _) = bind_vir_socket(tester_ip, vir_source_port, gateway_port)

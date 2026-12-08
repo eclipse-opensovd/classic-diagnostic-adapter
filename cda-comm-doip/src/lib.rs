@@ -195,10 +195,10 @@ impl DiagnosticResponse {
     }
 }
 
-pub(crate) struct DoipGatewayState<T: EcuAddresses + DoipComParams> {
+pub(crate) struct DoipGatewayState<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> {
     pub(crate) doip_connections: Arc<RwLock<Vec<Arc<DoipConnection>>>>,
     pub(crate) logical_address_to_connection: Arc<RwLock<HashMap<u16, usize>>>,
-    pub(crate) ecus: Arc<HashMap<String, RwLock<T>>>,
+    pub(crate) ecu_data: cda_interfaces::Reloadable<cda_interfaces::ecu_data::EcuData<T, C>>,
     /// `None` until the first successful `start()` binds it. No UDP socket is
     /// created at construction time, only when an authorized activation runs.
     pub(crate) socket: Arc<Mutex<Option<DoIPUdpSocket>>>,
@@ -213,7 +213,7 @@ pub(crate) struct DoipGatewayState<T: EcuAddresses + DoipComParams> {
     pub(crate) session: Arc<RwLock<Option<Arc<GatewaySession>>>>,
 }
 
-impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> DoipGatewayState<T, C> {
     /// Whether the gateway `logical_address` has a connection.
     pub(crate) async fn has_connection(&self, logical_address: u16) -> bool {
         self.logical_address_to_connection
@@ -333,12 +333,12 @@ impl Drop for ConnectionTasks {
     }
 }
 
-impl<T: EcuAddresses + DoipComParams> Clone for DoipGatewayState<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> Clone for DoipGatewayState<T, C> {
     fn clone(&self) -> Self {
         Self {
             doip_connections: Arc::clone(&self.doip_connections),
             logical_address_to_connection: Arc::clone(&self.logical_address_to_connection),
-            ecus: Arc::clone(&self.ecus),
+            ecu_data: self.ecu_data.clone(),
             socket: Arc::clone(&self.socket),
             netmask: self.netmask,
             topology: Arc::clone(&self.topology),
@@ -348,11 +348,10 @@ impl<T: EcuAddresses + DoipComParams> Clone for DoipGatewayState<T> {
 }
 
 /// [[ dimpl~deferred-doip-transport, Deferred diagnostic transport activation, dimpl ]]
-pub struct DoipDiagGateway<T: EcuAddresses + DoipComParams> {
-    state: DoipGatewayState<T>,
+pub struct DoipDiagGateway<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> {
+    state: DoipGatewayState<T, C>,
     config: DoipConfig,
     variant_detection: VariantDetectionSender,
-    connectivity_handler: Arc<dyn EcuConnectivityHandler>,
     lifecycle: Arc<GatewayLifecycle<DoipGatewayOperation>>,
 }
 
@@ -543,11 +542,19 @@ struct DoipEcu {
 
 struct DoipConnection {
     ecus: HashMap<u16, Arc<Mutex<DoipEcu>>>,
+    /// Lowercase names of the ECUs routed through this gateway, with their
+    /// logical functional address, copied from the ECU data at connect time.
+    ///
+    /// Routing lookups made on behalf of the UDS layer (`route_status`, the
+    /// functional fallback of a send) use this instead of the shared ECU data:
+    /// the caller already holds its read guard, and a second read would wait
+    /// behind a queued update writer that waits for the first one.
+    routed_ecus: HashMap<String, u16>,
     ip: String,
     activity: EcuActivityReporter,
 }
 
-impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> DoipDiagGateway<T, C> {
     /// Create a new `DoipDiagGateway` instance.
     ///
     /// Purely in-memory. No UDP socket is created or bound, no packet is sent
@@ -556,25 +563,23 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
     /// # Errors
     /// Returns an error if the configured tester address or subnet mask is invalid.
     #[tracing::instrument(
-        skip(doip_config, ecus, variant_detection, connectivity_handler),
+        skip(doip_config, ecu_data, variant_detection),
         fields(
             tester_ip = doip_config.tester_address,
             gateway_port = doip_config.gateway_port,
-            ecu_count = ecus.len(),
             dlt_context = dlt_ctx!("DOIP")
         )
     )]
     pub async fn new(
         doip_config: &DoipConfig,
-        ecus: Arc<HashMap<String, RwLock<T>>>,
+        ecu_data: cda_interfaces::Reloadable<cda_interfaces::ecu_data::EcuData<T, C>>,
         variant_detection: VariantDetectionSender,
-        connectivity_handler: Arc<dyn EcuConnectivityHandler>,
     ) -> Result<Self, DoipGatewaySetupError> {
         Ok(Self {
             state: DoipGatewayState {
                 doip_connections: Arc::new(RwLock::new(Vec::new())),
                 logical_address_to_connection: Arc::new(RwLock::new(HashMap::new())),
-                ecus,
+                ecu_data,
                 socket: Arc::new(Mutex::new(None)),
                 netmask: create_netmask(&doip_config.tester_address, &doip_config.tester_subnet)?,
                 topology: TopologyState::new(DiscoveryStrategy::Vir),
@@ -582,7 +587,6 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
             },
             config: doip_config.clone(),
             variant_detection,
-            connectivity_handler,
             lifecycle: Arc::new(GatewayLifecycle::new(TransportState::Disabled)),
         })
     }
@@ -662,14 +666,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         // Set before anything connects, so every connect and the VAM listener of
         // this start work on the same session. Also with discovery disabled: a
         // direct connect registers in it.
-        let session = Arc::new(GatewaySession::new(
-            transport_config,
-            Arc::clone(&connection_tasks),
-            cancel.clone(),
-            self.variant_detection.clone(),
-            Arc::clone(&self.connectivity_handler),
-            config.discovery,
-        ));
+        let session = self.create_session(transport_config, &connection_tasks, &cancel);
         *self.state.session.write().await = Some(Arc::clone(&session));
 
         if !config.discovery.listens_for_vams() && !rediscovery {
@@ -721,15 +718,16 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
                     // Already logged by `bind_discovery_vir_socket`; no full discovery.
                     drop(socket_guard);
                     discovery.finish(false);
-                    return self
-                        .finish_start(operation, listens_for_vams, vam_socket, &session, shutdown)
-                        .await;
+                    self.finish_start(operation, listens_for_vams, vam_socket, &session, shutdown);
+                    return Ok(());
                 };
-                let gateways = vir_vam::get_vehicle_identification::<T, _>(
+                let ecus =
+                    gateway_session::ecu_addressing(self.state.ecu_data.read().await.ecus()).await;
+                let gateways = vir_vam::get_vehicle_identification(
                     socket,
                     self.state.netmask,
                     config.gateway_port,
-                    &self.state.ecus,
+                    &ecus,
                     shutdown.clone(),
                 )
                 .await
@@ -785,21 +783,38 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
             }
         }
 
-        self.finish_start(operation, listens_for_vams, vam_socket, &session, shutdown)
-            .await
+        self.finish_start(operation, listens_for_vams, vam_socket, &session, shutdown);
+        Ok(())
+    }
+
+    fn create_session(
+        &self,
+        transport_config: DoipTransportConfig,
+        connection_tasks: &Arc<ConnectionTasks>,
+        cancel: &CancellationToken,
+    ) -> Arc<GatewaySession> {
+        Arc::new(GatewaySession::new(
+            transport_config,
+            Arc::clone(connection_tasks),
+            cancel.clone(),
+            self.variant_detection.clone(),
+            // Resolved per callback, so a session that outlives an update
+            // reports to the coordinator of the current load.
+            self.state.ecu_data.connectivity_handler(),
+            self.config.discovery,
+        ))
     }
 
     /// Starts the spontaneous VAM listener on `vam_socket`, unless
     /// `vam_handling_mode` disables it or no VAM socket could be bound.
-    async fn finish_start<F>(
+    fn finish_start<F>(
         &self,
         operation: &mut DoipGatewayOperation,
         listens_for_vams: bool,
         vam_socket: Option<Arc<Mutex<Option<DoIPUdpSocket>>>>,
         session: &Arc<GatewaySession>,
         shutdown: futures::future::Shared<F>,
-    ) -> Result<(), DoipGatewaySetupError>
-    where
+    ) where
         F: Future<Output = ()> + Send + 'static,
     {
         if !listens_for_vams {
@@ -813,19 +828,18 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
                 Arc::clone(session),
                 self.variant_detection.clone(),
                 shutdown,
-            )
-            .await;
+            );
             operation.vam_listener = Some(listener);
         }
         // Otherwise already logged by `vam_listener_socket`.
-        Ok(())
     }
 
     /// Names of the database ECUs that are their own gateway, keyed by logical
     /// address (several for duplicate ECUs).
     async fn db_gateways(&self) -> HashMap<u16, Vec<String>> {
         let mut by_address: HashMap<u16, Vec<String>> = HashMap::new();
-        for (name, ecu) in self.state.ecus.iter() {
+        let data = self.state.ecu_data.read().await;
+        for (name, ecu) in data.ecus() {
             let ecu = ecu.read().await;
             if is_physical_gateway(ecu.logical_address(), ecu.logical_gateway_address()) {
                 by_address
@@ -844,7 +858,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
     /// recorded). Then the discovery is marked complete, unless the session was
     /// cancelled meanwhile: a start that was stopped did not search everything.
     async fn finish_initial_discovery(
-        state: &DoipGatewayState<T>,
+        state: &DoipGatewayState<T, C>,
         session: &GatewaySession,
         discovery: DiscoveryGuard,
         connects: Vec<(DiscoveredGateway, gateway_session::PendingConnect)>,
@@ -879,7 +893,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
     /// [[ dimpl~doip-persisted-reconnect, Reconnect to persisted gateways with VIR fallback, dimpl ]]
     /// [[ dimpl~doip-reconnect-discovery-mode, The persisted reconnect follows doip.discovery, dimpl ]]
     async fn finish_reconnect(
-        state: &DoipGatewayState<T>,
+        state: &DoipGatewayState<T, C>,
         session: &Arc<GatewaySession>,
         discovery: DiscoveryGuard,
         connects: Vec<(DiscoveredGateway, gateway_session::PendingConnect)>,
@@ -924,7 +938,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
     /// ephemeral socket (see [`reconnect::fallback_identification`]). A failure
     /// is logged and finds nothing; a cancelled session searches nothing.
     async fn search_gateways(
-        state: &DoipGatewayState<T>,
+        state: &DoipGatewayState<T, C>,
         session: &GatewaySession,
         wanted: &cda_interfaces::HashSet<u16>,
     ) -> Vec<DiscoveredGateway> {
@@ -940,12 +954,13 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
             .child_token()
             .cancelled_owned()
             .shared();
+        let ecus = gateway_session::ecu_addressing(state.ecu_data.read().await.ecus()).await;
         reconnect::fallback_identification(
             &session.transport_config.tester_ip,
             session.transport_config.vir_source_port,
             state.netmask,
             session.transport_config.port,
-            &state.ecus,
+            &ecus,
             wanted,
             shutdown,
         )
@@ -1001,8 +1016,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         Ok(Arc::clone(conn))
     }
 
-    async fn get_ecu_mtx(
-        &self,
+    fn get_ecu_mtx(
         doip_conn: &DoipConnection,
         message: &ServicePayload,
         transmission_params: &TransmissionParameters,
@@ -1017,11 +1031,10 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         // in that case, lookup the ecu name and check if the functional address
         // matches the given address.
         // this will be the case for tester present.
-        if let Some(ecu) = self
-            .state
-            .ecus
+        if doip_conn
+            .routed_ecus
             .get(&transmission_params.ecu_name.to_lowercase())
-            && ecu.read().await.logical_functional_address() == message.target_address
+            == Some(&message.target_address)
             && let Some(gateway_ecu) = doip_conn.ecus.get(&transmission_params.gateway_address)
         {
             return Ok(Arc::clone(gateway_ecu));
@@ -1033,7 +1046,9 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
     }
 }
 
-impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> PhysicalTransport
+    for DoipDiagGateway<T, C>
+{
     #[tracing::instrument(skip_all,
         fields(dlt_context = dlt_ctx!("DOIP"))
     )]
@@ -1050,9 +1065,7 @@ impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
         let doip_conn = self
             .get_doip_connection(transmission_params.gateway_address)
             .await?;
-        let ecu_mtx = self
-            .get_ecu_mtx(&doip_conn, &message, &transmission_params)
-            .await?;
+        let ecu_mtx = Self::get_ecu_mtx(&doip_conn, &message, &transmission_params)?;
 
         let doip_message = DiagnosticMessage {
             source_address: message.source_address.to_be_bytes(),
@@ -1170,7 +1183,9 @@ impl<T: EcuAddresses + DoipComParams> PhysicalTransport for DoipDiagGateway<T> {
     }
 }
 
-impl<T: EcuAddresses + DoipComParams> FunctionalTransport for DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> FunctionalTransport
+    for DoipDiagGateway<T, C>
+{
     async fn send_functional(
         &self,
         transmission_params: TransmissionParameters,
@@ -1315,7 +1330,9 @@ impl<T: EcuAddresses + DoipComParams> FunctionalTransport for DoipDiagGateway<T>
     }
 }
 
-impl<T: EcuAddresses + DoipComParams> NetworkTopology for DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> NetworkTopology
+    for DoipDiagGateway<T, C>
+{
     async fn get_gateway_network_address(&self, logical_address: u16) -> Option<String> {
         self.state.connection_ip(logical_address).await
     }
@@ -1325,7 +1342,7 @@ impl<T: EcuAddresses + DoipComParams> NetworkTopology for DoipDiagGateway<T> {
 /// timeouts of the ECU. Covers the TLS handshake, which has no timeout of its own.
 const DIRECT_CONNECT_HEADROOM: Duration = Duration::from_secs(5);
 
-impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> DoipDiagGateway<T, C> {
     /// Connects `ecu_name` to `address` without VIR/VAM discovery, then continues
     /// like a discovered gateway: routing activation, TLS upgrade, ECU identification.
     ///
@@ -1344,15 +1361,16 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
                 "Unsupported DoIP protocol version {protocol_version:#04x}"
             ))
         })?;
-        let ecu_lock = self
-            .state
-            .ecus
+        let data = self.state.ecu_data.read().await;
+        let ecu_lock = data
+            .ecus()
             .get(&ecu_name)
             .ok_or_else(|| DiagServiceError::NotFound(format!("ECU {ecu_name} not found")))?;
         let (logical_address, is_gateway) = {
             let ecu = ecu_lock.read().await;
             (ecu.logical_address(), vir_vam::is_gateway(&*ecu))
         };
+        drop(data);
         if !is_gateway {
             return Err(DiagServiceError::InvalidRequest(format!(
                 "ECU '{ecu_name}' is not a gateway, only gateway ECUs can be connected directly"
@@ -1446,15 +1464,24 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
     }
 }
 
-impl<T: EcuAddresses + DoipComParams> TransportProbe for DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> TransportProbe
+    for DoipDiagGateway<T, C>
+{
+    /// Resolved from the connections, not from the shared ECU data: see
+    /// `DoipConnection::routed_ecus`. Every database ECU may be routed over
+    /// `DoIP`, so an ECU without a connection is `Unavailable`, never
+    /// `NotConfigured`.
     async fn route_status(&self, ecu_name: &str) -> RouteStatus {
         let ecu_name = ecu_name.to_lowercase();
-        let Some(ecu_lock) = self.state.ecus.get(&ecu_name) else {
-            return RouteStatus::NotConfigured;
-        };
         // Check if the gateway connection for this ECU is established
-        let gateway_addr = ecu_lock.read().await.logical_gateway_address();
-        if self.get_doip_connection(gateway_addr).await.is_ok() {
+        if self
+            .state
+            .doip_connections
+            .read()
+            .await
+            .iter()
+            .any(|connection| connection.routed_ecus.contains_key(&ecu_name))
+        {
             RouteStatus::Ready
         } else {
             // DoIP addressing is gateway-scoped, so there is
@@ -2062,20 +2089,21 @@ pub fn create_udp_vir_source_socket(
     )))
 }
 
-impl<T: EcuAddresses + DoipComParams> Clone for DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> Clone for DoipDiagGateway<T, C> {
     fn clone(&self) -> Self {
         Self {
             state: self.state.clone(),
             config: self.config.clone(),
             variant_detection: self.variant_detection.clone(),
-            connectivity_handler: Arc::clone(&self.connectivity_handler),
             lifecycle: Arc::clone(&self.lifecycle),
         }
     }
 }
 
 #[async_trait]
-impl<T: EcuAddresses + DoipComParams> cda_interfaces::Shutdown for DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> cda_interfaces::Shutdown
+    for DoipDiagGateway<T, C>
+{
     async fn shutdown(&self) {
         if let Err(error) = self.disable().await {
             tracing::error!(%error, "Failed to disable DoIP communication during shutdown");
@@ -2084,7 +2112,9 @@ impl<T: EcuAddresses + DoipComParams> cda_interfaces::Shutdown for DoipDiagGatew
 }
 
 #[async_trait]
-impl<T: EcuAddresses + DoipComParams> TransportControl for DoipDiagGateway<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> TransportControl
+    for DoipDiagGateway<T, C>
+{
     async fn enable(&self) -> Result<(), CommControlError> {
         let mut operation = self.lifecycle.operation.lock().await;
         if self.lifecycle.coordinator.active().await {
@@ -2205,7 +2235,7 @@ mod tests {
         test_helpers::{
             FakeGateway, OrderRecorder, TestEcu, activity_reporter, connect_control, discovered,
             discovered_at, gateway_with_gateways, no_activity, session_for, session_with,
-            session_with_discovery,
+            session_with_discovery, test_ecu_data,
         },
         wait_for_ack_or_response_until_timeout,
     };
@@ -2237,7 +2267,7 @@ mod tests {
     fn make_gateway(
         broadcast_rx: broadcast::Receiver<Result<DiagnosticResponse, crate::connections::EcuError>>,
         doip_payload_tx: mpsc::Sender<DoipPayload>,
-    ) -> DoipDiagGateway<TestEcu> {
+    ) -> DoipDiagGateway<TestEcu, RecordingConnectivityHandler> {
         let ecu = Arc::new(Mutex::new(DoipEcu {
             sender: doip_payload_tx,
             receiver: broadcast_rx,
@@ -2247,6 +2277,7 @@ mod tests {
         ecus.insert(ECU_ADDR, ecu);
         let conn = Arc::new(DoipConnection {
             ecus,
+            routed_ecus: HashMap::new(),
             ip: "127.0.0.1".to_owned(),
             activity: no_activity(),
         });
@@ -2265,7 +2296,7 @@ mod tests {
         let state = DoipGatewayState {
             doip_connections: Arc::new(RwLock::new(vec![conn])),
             logical_address_to_connection: Arc::new(RwLock::new(addr_map)),
-            ecus: Arc::new(HashMap::new()),
+            ecu_data: test_ecu_data(HashMap::new()),
             socket: Arc::new(Mutex::new(Some(udp_socket))),
             netmask: 0,
             topology: cda_interfaces::topology::TopologyState::new(
@@ -2278,7 +2309,6 @@ mod tests {
             state,
             config: DoipConfig::default(),
             variant_detection: VariantDetectionSender::new(mpsc::channel(1).0),
-            connectivity_handler: Arc::new(RecordingConnectivityHandler::default()),
             lifecycle: Arc::new(GatewayLifecycle::new(TransportState::Enabled)),
         }
     }
@@ -2358,11 +2388,10 @@ mod tests {
     /// [[ test~deferred-doip-passive-construction, Gateway construction does not bind its discovery socket, test ]]
     #[tokio::test]
     async fn new_never_binds_the_doip_socket() {
-        let gateway = DoipDiagGateway::<TestEcu>::new(
+        let gateway = DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
             &DoipConfig::default(),
-            Arc::new(HashMap::new()),
+            test_ecu_data(HashMap::new()),
             VariantDetectionSender::new(mpsc::channel(1).0),
-            Arc::new(RecordingConnectivityHandler::default()),
         )
         .await
         .unwrap();
@@ -2379,25 +2408,128 @@ mod tests {
 
     const DIRECT_ECU_ADDR: u16 = 0x1234;
 
+    /// Functional address of the test ECUs, see `TestEcu`.
+    const DIRECT_FUNCTIONAL_ADDR: u16 = 0xE400;
+
+    /// The routing lookups the router and the UDS layer make while holding the
+    /// ECU data read guard must not read it again: behind a queued update
+    /// writer that second read would wait for the first guard, which waits for
+    /// the lookup.
+    #[tokio::test]
+    async fn routing_lookups_do_not_wait_behind_a_queued_update() {
+        use cda_interfaces::{
+            ReloadComponent as _, ReloadableOwner, RouteStatus, TransportProbe as _,
+            ecu_data::EcuData,
+        };
+
+        let data = || {
+            EcuData::new(
+                HashMap::from_iter([(
+                    "ecu_a".to_owned(),
+                    RwLock::new(TestEcu::new(DIRECT_ECU_ADDR, DIRECT_ECU_ADDR)),
+                )]),
+                &cda_interfaces::FunctionalDescriptionConfig::default(),
+                cda_interfaces::datatypes::FaultConfig::default(),
+                Arc::new(RecordingConnectivityHandler::default()),
+            )
+        };
+        let owner = Arc::new(ReloadableOwner::new(data()));
+        let mut gateway = make_connected_direct_gateway(false).await;
+        gateway.state.ecu_data = owner.reader();
+
+        // The caller's guard, e.g. a UDS send or the variant detection start.
+        let held = gateway.state.ecu_data.read().await;
+        let update = tokio::spawn({
+            let owner = Arc::clone(&owner);
+            async move { owner.apply(data()).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !update.is_finished(),
+            "the update is queued behind the guard"
+        );
+
+        let lookups = async {
+            let status = gateway.route_status("ECU_A").await;
+            let functional = DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::get_ecu_mtx(
+                &gateway
+                    .get_doip_connection(DIRECT_ECU_ADDR)
+                    .await
+                    .expect("connected"),
+                &ServicePayload {
+                    data: vec![0x3E, 0x80],
+                    source_address: 0x0E00,
+                    target_address: DIRECT_FUNCTIONAL_ADDR,
+                    new_session: None,
+                    new_security: None,
+                },
+                &TransmissionParameters {
+                    gateway_address: DIRECT_ECU_ADDR,
+                    timeout_ack: Duration::from_millis(10),
+                    ecu_name: "ecu_a".to_owned(),
+                    repeat_request_count_transmission: 0,
+                },
+            );
+            (status, functional.is_ok())
+        };
+        let (status, functional) = tokio::time::timeout(Duration::from_secs(1), lookups)
+            .await
+            .expect("routing lookups must not wait for the queued update");
+        assert_eq!(status, RouteStatus::Ready);
+        assert!(
+            functional,
+            "the functional address resolves to the gateway channel"
+        );
+        assert_eq!(
+            gateway.route_status("ecu_b").await,
+            RouteStatus::Unavailable
+        );
+
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(1), update)
+            .await
+            .expect("the update completes once the guard is dropped")
+            .expect("update task");
+    }
+
+    #[tokio::test]
+    async fn a_gateway_can_only_be_claimed_once() {
+        let gateway = direct_gateway(&DoipConfig::default()).await;
+        let session = gateway.create_session(
+            gateway.transport_config(),
+            &Arc::new(ConnectionTasks::new()),
+            &CancellationToken::new(),
+        );
+        let claim = session
+            .try_acquire_connect_guard(DIRECT_ECU_ADDR)
+            .expect("first claim");
+        assert!(session.try_acquire_connect_guard(DIRECT_ECU_ADDR).is_none());
+        drop(claim);
+        assert!(session.try_acquire_connect_guard(DIRECT_ECU_ADDR).is_some());
+    }
+
     /// Gateway with the gateway ECU `ecu_a`, configured by `config`.
-    async fn direct_gateway(config: &DoipConfig) -> DoipDiagGateway<TestEcu> {
+    async fn direct_gateway(
+        config: &DoipConfig,
+    ) -> DoipDiagGateway<TestEcu, RecordingConnectivityHandler> {
         let mut ecus = HashMap::new();
         ecus.insert(
             "ecu_a".to_owned(),
             RwLock::new(TestEcu::new(DIRECT_ECU_ADDR, DIRECT_ECU_ADDR)),
         );
-        DoipDiagGateway::<TestEcu>::new(
+        DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
             config,
-            Arc::new(ecus),
+            test_ecu_data(ecus),
             VariantDetectionSender::new(mpsc::channel(1).0),
-            Arc::new(RecordingConnectivityHandler::default()),
         )
         .await
         .unwrap()
     }
 
     /// Gateway with one known ECU `ecu_a` that is already connected on `10.0.0.5`.
-    async fn make_connected_direct_gateway(enabled: bool) -> DoipDiagGateway<TestEcu> {
+    async fn make_connected_direct_gateway(
+        enabled: bool,
+    ) -> DoipDiagGateway<TestEcu, RecordingConnectivityHandler> {
         let gateway = direct_gateway(&DoipConfig::default()).await;
 
         let (doip_tx, _doip_rx) = mpsc::channel(1);
@@ -2417,6 +2549,7 @@ mod tests {
             .await
             .push(Arc::new(DoipConnection {
                 ecus: conn_ecus,
+                routed_ecus: HashMap::from_iter([("ecu_a".to_owned(), DIRECT_FUNCTIONAL_ADDR)]),
                 ip: "10.0.0.5".to_owned(),
                 activity: no_activity(),
             }));
@@ -2434,7 +2567,9 @@ mod tests {
 
     /// Makes the lifecycle look like it is enabled, with a session of its own,
     /// returns the token that disabling communication would cancel.
-    async fn mark_enabled(gateway: &DoipDiagGateway<TestEcu>) -> CancellationToken {
+    async fn mark_enabled(
+        gateway: &DoipDiagGateway<TestEcu, RecordingConnectivityHandler>,
+    ) -> CancellationToken {
         let cancel = CancellationToken::new();
         let connection_tasks = Arc::new(ConnectionTasks::new());
         let mut operation = gateway.lifecycle.operation.lock().await;
@@ -2445,14 +2580,16 @@ mod tests {
             connection_tasks,
             cancel.clone(),
             gateway.variant_detection.clone(),
-            Arc::clone(&gateway.connectivity_handler),
+            gateway.state.ecu_data.connectivity_handler(),
             gateway.config.discovery,
         )));
         cancel
     }
 
     /// Whether a connect of the direct ECU is in flight in the current session.
-    async fn is_connecting(gateway: &DoipDiagGateway<TestEcu>) -> bool {
+    async fn is_connecting(
+        gateway: &DoipDiagGateway<TestEcu, RecordingConnectivityHandler>,
+    ) -> bool {
         gateway
             .state
             .session
@@ -2464,7 +2601,9 @@ mod tests {
 
     /// Enabled gateway with the gateway ECU `ecu_a` that is not connected yet.
     /// Connecting it goes to `port` on localhost.
-    async fn make_unconnected_direct_gateway(port: u16) -> DoipDiagGateway<TestEcu> {
+    async fn make_unconnected_direct_gateway(
+        port: u16,
+    ) -> DoipDiagGateway<TestEcu, RecordingConnectivityHandler> {
         let gateway = direct_gateway(&DoipConfig {
             gateway_port: port,
             ..DoipConfig::default()
@@ -2568,11 +2707,10 @@ mod tests {
             "ecu_b".to_owned(),
             RwLock::new(TestEcu::new(0x5678, DIRECT_ECU_ADDR)),
         );
-        let gateway = DoipDiagGateway::<TestEcu>::new(
+        let gateway = DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
             &DoipConfig::default(),
-            Arc::new(ecus),
+            test_ecu_data(ecus),
             VariantDetectionSender::new(mpsc::channel(1).0),
-            Arc::new(RecordingConnectivityHandler::default()),
         )
         .await
         .unwrap();
@@ -2600,16 +2738,18 @@ mod tests {
 
     async fn enabled_gateway_with_discovery(
         discovery: DiscoveryMode,
-    ) -> (DoipDiagGateway<TestEcu>, Duration) {
-        let gateway = DoipDiagGateway::<TestEcu>::new(
+    ) -> (
+        DoipDiagGateway<TestEcu, RecordingConnectivityHandler>,
+        Duration,
+    ) {
+        let gateway = DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
             &DoipConfig {
                 discovery,
                 gateway_port: 0,
                 ..DoipConfig::default()
             },
-            Arc::new(HashMap::new()),
+            test_ecu_data(HashMap::new()),
             VariantDetectionSender::new(mpsc::channel(1).0),
-            Arc::new(RecordingConnectivityHandler::default()),
         )
         .await
         .unwrap();
@@ -2869,7 +3009,10 @@ mod tests {
         let recorder = OrderRecorder::new(&gateway.state.topology);
         let session = session_with(&fake, Arc::clone(&recorder) as _, DiscoveryMode::VamOnly);
         *gateway.state.session.write().await = Some(Arc::clone(&session));
-        let names = crate::gateway_session::ecu_names_by_gateway(&gateway.state.ecus).await;
+        let names = crate::gateway_session::ecu_names_by_gateway(
+            gateway.state.ecu_data.read().await.ecus(),
+        )
+        .await;
         let announce = |name: &'static str, logical_address: u16| {
             crate::vir_vam::handle_announcement(
                 &gateway.state,
@@ -3073,16 +3216,15 @@ mod tests {
 
     #[tokio::test]
     async fn enable_fails_clearly_if_the_tester_address_is_not_assigned() {
-        let gateway = DoipDiagGateway::<TestEcu>::new(
+        let gateway = DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
             &DoipConfig {
                 // TEST-NET-1 (RFC 5737) is never assigned to a host interface.
                 tester_address: "192.0.2.1".to_owned(),
                 discovery: DiscoveryMode::Disabled,
                 ..DoipConfig::default()
             },
-            Arc::new(HashMap::new()),
+            test_ecu_data(HashMap::new()),
             VariantDetectionSender::new(mpsc::channel(1).0),
-            Arc::new(RecordingConnectivityHandler::default()),
         )
         .await
         .expect("construction must not check the network");
@@ -3146,21 +3288,21 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn repeated_vams_do_not_retrigger_variant_detection_within_debounce() {
-        let gateway = DoipDiagGateway::<TestEcu>::new(
+        let gateway = DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
             &DoipConfig::default(),
-            Arc::new(HashMap::new()),
+            test_ecu_data(HashMap::new()),
             VariantDetectionSender::new(mpsc::channel(1).0),
-            Arc::new(RecordingConnectivityHandler::default()),
         )
         .await
         .unwrap();
+        let coordinator = Arc::clone(gateway.state.ecu_data.read().await.state_coordinator());
         let new_session = || {
             GatewaySession::new(
                 gateway.transport_config(),
                 Arc::new(ConnectionTasks::new()),
                 CancellationToken::new(),
                 gateway.variant_detection.clone(),
-                Arc::clone(&gateway.connectivity_handler),
+                Arc::clone(&coordinator) as Arc<dyn cda_interfaces::EcuConnectivityHandler>,
                 gateway.config.discovery,
             )
         };
@@ -3209,15 +3351,14 @@ mod tests {
         // Hold the fixed VIR source port exclusively.
         let occupied = UdpSocket::bind("0.0.0.0:0").unwrap();
         let port = occupied.local_addr().unwrap().port();
-        let gateway = DoipDiagGateway::<TestEcu>::new(
+        let gateway = DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
             &DoipConfig {
                 gateway_port: 0,
                 vir_source_port: crate::config::VirSourcePort::Port(port),
                 ..DoipConfig::default()
             },
-            Arc::new(HashMap::new()),
+            test_ecu_data(HashMap::new()),
             VariantDetectionSender::new(mpsc::channel(1).0),
-            Arc::new(RecordingConnectivityHandler::default()),
         )
         .await
         .unwrap();
@@ -3313,7 +3454,7 @@ mod tests {
         discovery: DiscoveryMode,
         strategy: cda_interfaces::topology::DiscoveryStrategy,
         fake: &FakeGateway,
-    ) -> DoipDiagGateway<TestEcu> {
+    ) -> DoipDiagGateway<TestEcu, RecordingConnectivityHandler> {
         // The announcer must know the port before the transport binds it, and the
         // socket stays locked during the whole VIR round. So a free port is picked
         // and released; ephemeral ports are handed out in sequence or at random,
@@ -3348,7 +3489,7 @@ mod tests {
     }
 
     async fn settled_outcome(
-        gateway: &DoipDiagGateway<TestEcu>,
+        gateway: &DoipDiagGateway<TestEcu, RecordingConnectivityHandler>,
     ) -> cda_interfaces::topology::DiscoveryOutcome {
         tokio::time::timeout(Duration::from_secs(5), gateway.state.topology.settled())
             .await
@@ -3357,7 +3498,9 @@ mod tests {
             .expect("the discovery must be finished")
     }
 
-    async fn has_vam_listener(gateway: &DoipDiagGateway<TestEcu>) -> bool {
+    async fn has_vam_listener(
+        gateway: &DoipDiagGateway<TestEcu, RecordingConnectivityHandler>,
+    ) -> bool {
         gateway
             .lifecycle
             .operation

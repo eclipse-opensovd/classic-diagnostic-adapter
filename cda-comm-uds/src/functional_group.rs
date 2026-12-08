@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use cda_interfaces::{
     DiagComm, DiagServiceError, DynamicPlugin, EcuGateway, EcuManager, EcuSecurity, HashMap,
     HashMapExtensions, PayloadDecoder, ServicePayload, TransmissionParameters, UdsFunctionalGroup,
-    UdsTransport,
+    communication_control::CommunicationGuard,
     datatypes::{ComponentDataInfo, ComponentOperationsInfo, RoutineSubfunctions},
     diagservices::{DiagServiceResponse, DiagServiceResponseType, UdsPayloadData},
     dlt_ctx,
@@ -53,6 +53,8 @@ impl<S: EcuGateway, T: UdsEcuDb + PayloadDecoder + EcuSecurity> UdsManager<S, T>
         functional_group_name: &str,
         request_lock_keys: Vec<String>,
         security_plugin: Option<&DynamicPlugin>,
+        functional_description: &tokio::sync::RwLock<T>,
+        data: &crate::VehicleEcuData<T>,
     ) -> HashMap<String, Result<<T as PayloadDecoder>::Response, DiagServiceError>> {
         // Inspect the subfunction byte for `suppressPosRspMsgIndicationBit` (bit 7).
         // When set, ECUs are not expected to send a positive response.
@@ -75,6 +77,7 @@ impl<S: EcuGateway, T: UdsEcuDb + PayloadDecoder + EcuSecurity> UdsManager<S, T>
         if let Some(security_plugin) = security_plugin
             && let Err(error) = self
                 .authorize_functional_send(
+                    functional_description,
                     security_plugin,
                     functional_group_name,
                     &expected_ecus,
@@ -95,7 +98,7 @@ impl<S: EcuGateway, T: UdsEcuDb + PayloadDecoder + EcuSecurity> UdsManager<S, T>
 
         // Send functional request via gateway
         match self
-            .gateway
+            .gateway()
             .send_functional(
                 transmission_params,
                 payload,
@@ -108,13 +111,6 @@ impl<S: EcuGateway, T: UdsEcuDb + PayloadDecoder + EcuSecurity> UdsManager<S, T>
             Ok(uds_responses) => {
                 let mut result_map = HashMap::new();
 
-                let Some(fgl_ecu) = self.ecus.get(&*self.functional_description_database) else {
-                    tracing::error!(
-                        "Functional description database ECU not found: {}",
-                        self.functional_description_database
-                    );
-                    return HashMap::new();
-                };
                 for (ecu_name, uds_result) in uds_responses {
                     match uds_result {
                         Ok(msg) => {
@@ -122,9 +118,11 @@ impl<S: EcuGateway, T: UdsEcuDb + PayloadDecoder + EcuSecurity> UdsManager<S, T>
                             // a pending NRC (the gateway returns the first frame of each
                             // ECU), one that does not answer this request, and also one
                             // to a request with a suppressed positive response.
-                            self.state_coordinator.handle_ecu_responded(&ecu_name).await;
+                            data.state_coordinator()
+                                .handle_ecu_responded(&ecu_name)
+                                .await;
                             // Process the response using the ECU's convert_from_uds
-                            let ecu_read = fgl_ecu.read().await;
+                            let ecu_read = functional_description.read().await;
                             let response = ecu_read
                                 .convert_from_uds(
                                     &service,
@@ -137,7 +135,7 @@ impl<S: EcuGateway, T: UdsEcuDb + PayloadDecoder + EcuSecurity> UdsManager<S, T>
                         }
                         Err(e) => {
                             if is_not_tester_present && e.demotes_connectivity() {
-                                self.state_coordinator
+                                data.state_coordinator()
                                     .handle_ecu_disconnected(&ecu_name)
                                     .await;
                             }
@@ -153,7 +151,7 @@ impl<S: EcuGateway, T: UdsEcuDb + PayloadDecoder + EcuSecurity> UdsManager<S, T>
                 let mut result_map = HashMap::new();
                 for (_, ecu_name) in expected_ecus {
                     if is_not_tester_present && e.demotes_connectivity() {
-                        self.state_coordinator
+                        data.state_coordinator()
                             .handle_ecu_disconnected(&ecu_name)
                             .await;
                     }
@@ -171,6 +169,7 @@ impl<S: EcuGateway, T: UdsEcuDb + EcuSecurity> UdsManager<S, T> {
     /// The functional description database ECU acts as bridge to the concrete plugin type.
     async fn authorize_functional_send(
         &self,
+        bridge: &tokio::sync::RwLock<T>,
         security_plugin: &DynamicPlugin,
         functional_group_name: &str,
         expected_ecus: &HashMap<u16, String>,
@@ -179,15 +178,6 @@ impl<S: EcuGateway, T: UdsEcuDb + EcuSecurity> UdsManager<S, T> {
         if crate::transport::is_void_plugin(security_plugin) {
             return Ok(());
         }
-        let bridge = self
-            .ecus
-            .get(&*self.functional_description_database)
-            .ok_or_else(|| {
-                DiagServiceError::NotFound(format!(
-                    "Functional description database {} not found",
-                    self.functional_description_database
-                ))
-            })?;
         let mut ecus: Vec<String> = expected_ecus.values().cloned().collect();
         ecus.sort_unstable();
         let target = UdsRequestTarget::FunctionalGroup {
@@ -207,118 +197,69 @@ impl<S: EcuGateway, T: UdsEcuDb + EcuSecurity> UdsManager<S, T> {
     }
 }
 
-#[async_trait]
-impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
-    async fn get_functional_group_data_info(
-        &self,
-        security_plugin: &DynamicPlugin,
-        functional_group_name: &str,
-    ) -> Result<Vec<ComponentDataInfo>, DiagServiceError> {
-        self.uds_ecu_db(&self.functional_description_database)?
-            .read()
-            .await
-            .get_functional_group_data_info(security_plugin, functional_group_name)
-    }
+/// Per-ECU results of a functional request.
+type FunctionalResults<R> = HashMap<String, Result<R, DiagServiceError>>;
 
-    async fn get_functional_group_operations_info(
-        &self,
-        security_plugin: &DynamicPlugin,
-        functional_group_name: &str,
-    ) -> Result<Vec<ComponentOperationsInfo>, DiagServiceError> {
-        self.uds_ecu_db(&self.functional_description_database)?
-            .read()
-            .await
-            .get_functional_group_operations_info(security_plugin, functional_group_name)
-    }
+/// A functional request resolved against one vehicle-data snapshot.
+struct FunctionalGroupRequest<'a> {
+    functional_group: &'a str,
+    service: DiagComm,
+    security_plugin: &'a DynamicPlugin,
+    payload: Option<UdsPayloadData>,
+    map_to_json: bool,
+}
 
-    async fn get_functional_group_routine_subfunctions(
-        &self,
-        security_plugin: &DynamicPlugin,
-        functional_group_name: &str,
-        service_name: &str,
-    ) -> Result<RoutineSubfunctions, DiagServiceError> {
-        self.uds_ecu_db(&self.functional_description_database)?
-            .read()
-            .await
-            .get_functional_group_routine_subfunctions(
-                security_plugin,
-                functional_group_name,
-                service_name,
-            )
-    }
-
-    async fn ecu_functional_groups(&self, ecu_name: &str) -> Result<Vec<String>, DiagServiceError> {
-        let groups = self.uds_ecu_db(ecu_name)?.read().await.functional_groups();
-        Ok(groups)
-    }
-
-    async fn ecus_for_functional_group(
+impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
+    /// Checks the group before taking the communication guard, so an empty or
+    /// unknown group neither requests activation nor reports an error. On
+    /// failure returns the result map to hand back as is.
+    fn functional_group_guard(
         &self,
         functional_group: &str,
-        gateway_only: bool,
-    ) -> Vec<String> {
-        let mut ecu_names = Vec::new();
-        for (name, ecu) in self.ecus.iter() {
-            let ecu_guard = ecu.read().await;
-            if gateway_only && ecu_guard.logical_address() != ecu_guard.logical_gateway_address() {
-                continue; // skip non gateway ECUs
-            }
-            if !ecu_guard.is_physical_ecu() {
-                continue; // skip functional description database
-            }
-            if !ecu_guard
-                .functional_groups()
-                .contains(&functional_group.to_owned())
-            {
-                continue; // skip ECUs not in the functional group
-            }
-            ecu_names.push(name.clone());
-        }
-        ecu_names
-    }
-
-    #[tracing::instrument(skip_all,
-        fields(
-            functional_group = %functional_group,
-            service_name = %service.name,
-            dlt_context = dlt_ctx!("UDS")
-        )
-    )]
-    async fn send_functional_group(
-        &self,
-        functional_group: &str,
-        service: DiagComm,
-        security_plugin: &DynamicPlugin,
-        payload: Option<UdsPayloadData>,
-        map_to_json: bool,
-    ) -> HashMap<String, Result<Self::Response, DiagServiceError>> {
-        let ecu_list = self
-            .ecus_for_functional_group(functional_group, false)
-            .await;
-
+        ecu_list: &[String],
+    ) -> Result<CommunicationGuard, FunctionalResults<<T as PayloadDecoder>::Response>> {
         if ecu_list.is_empty() {
             tracing::warn!(
                 functional_group = %functional_group,
                 "No ECUs found in functional group"
             );
-            return HashMap::new();
+            return Err(HashMap::new());
         }
+        self.acquire_communication_guard().map_err(|error| {
+            ecu_list
+                .iter()
+                .map(|ecu_name| (ecu_name.clone(), Err(error.clone())))
+                .collect()
+        })
+    }
 
-        let _guard = match self.require_communication_ready() {
-            Ok(guard) => guard,
-            Err(error) => {
-                let mut result_map = HashMap::new();
-                for ecu_name in ecu_list {
-                    result_map.insert(ecu_name, Err(error.clone()));
-                }
-                return result_map;
-            }
-        };
-
-        let Some(globals_ecu) = self.ecus.get(&*self.functional_description_database) else {
+    /// Sends `request` to the ECUs of `ecu_list`, all resolved from `data`.
+    ///
+    /// Does not read the vehicle data again, so a caller that looked up the
+    /// service in `data` sends it against the same load.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Body moved unchanged out of `send_functional_group`, which `async_trait` kept \
+                  out of this lint"
+    )]
+    async fn send_functional_group_resolved(
+        &self,
+        _communication_guard: &CommunicationGuard,
+        data: &crate::VehicleEcuData<T>,
+        ecu_list: Vec<String>,
+        request: FunctionalGroupRequest<'_>,
+    ) -> FunctionalResults<<T as PayloadDecoder>::Response> {
+        let FunctionalGroupRequest {
+            functional_group,
+            service,
+            security_plugin,
+            payload,
+            map_to_json,
+        } = request;
+        let Some(globals_ecu) = data.ecus().get(data.functional_description_database()) else {
             tracing::warn!(
                 functional_group = %functional_group,
-                description_database = %self.functional_description_database,
+                description_database = %data.functional_description_database(),
                 "Functional description database not found for functional group request"
             );
             return HashMap::new();
@@ -343,16 +284,15 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
             }
         };
 
-        let result_map: Arc<
-            Mutex<HashMap<String, Result<<T as PayloadDecoder>::Response, DiagServiceError>>>,
-        > = Arc::new(Mutex::new(HashMap::new()));
+        let result_map: Arc<Mutex<FunctionalResults<<T as PayloadDecoder>::Response>>> =
+            Arc::new(Mutex::new(HashMap::new()));
 
         // Group ECUs by their gateway address
         let mut ecus_by_gateway: HashMap<u16, PerGatewayInfo> = HashMap::new();
         let mut ecu_infos_by_gateway = HashMap::<u16, HashMap<u16, PendingEcuInfo>>::new();
 
         for ecu_name in &ecu_list {
-            if let Some(ecu) = self.ecus.get(ecu_name) {
+            if let Some(ecu) = data.ecus().get(ecu_name) {
                 let ecu_lock = ecu.read().await;
                 if !ecu_lock.is_physical_ecu() {
                     continue;
@@ -373,6 +313,7 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
                 let logical_addr = ecu_lock.logical_address();
                 let func_addr = ecu_lock.logical_functional_address();
                 let request_lock_key = ecu_lock.request_lock_key();
+                // `ecu_send_params` re-locks this ECU; a queued writer would deadlock it.
                 drop(ecu_lock);
                 if gateway_addr == logical_addr {
                     let (uds_params, transmission_params) = Self::ecu_send_params(ecu).await;
@@ -448,8 +389,9 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
             service_payload.source_address = gw_infos.source_address;
             service_payload.target_address = gw_infos.functional_address;
             let result_map = Arc::clone(&result_map);
-            let manager = self.clone();
+            let manager = self;
             let fg_name = functional_group.to_owned();
+            let functional_description = globals_ecu;
             let fut = async move {
                 let gateway_results = manager
                     .send_functional_to_gateway(
@@ -462,6 +404,8 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
                         &fg_name,
                         gw_infos.request_lock_keys,
                         Some(security_plugin),
+                        functional_description,
+                        data,
                     )
                     .await;
 
@@ -477,6 +421,109 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
         drop(lock);
         result_map
     }
+}
+
+#[async_trait]
+impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
+    async fn get_functional_group_data_info(
+        &self,
+        security_plugin: &DynamicPlugin,
+        functional_group_name: &str,
+    ) -> Result<Vec<ComponentDataInfo>, DiagServiceError> {
+        let data = self.ecu_data.read().await;
+        Self::functional_db_lookup(&data)?
+            .read()
+            .await
+            .get_functional_group_data_info(security_plugin, functional_group_name)
+    }
+
+    async fn get_functional_group_operations_info(
+        &self,
+        security_plugin: &DynamicPlugin,
+        functional_group_name: &str,
+    ) -> Result<Vec<ComponentOperationsInfo>, DiagServiceError> {
+        let data = self.ecu_data.read().await;
+        Self::functional_db_lookup(&data)?
+            .read()
+            .await
+            .get_functional_group_operations_info(security_plugin, functional_group_name)
+    }
+
+    async fn get_functional_group_routine_subfunctions(
+        &self,
+        security_plugin: &DynamicPlugin,
+        functional_group_name: &str,
+        service_name: &str,
+    ) -> Result<RoutineSubfunctions, DiagServiceError> {
+        let data = self.ecu_data.read().await;
+        Self::functional_db_lookup(&data)?
+            .read()
+            .await
+            .get_functional_group_routine_subfunctions(
+                security_plugin,
+                functional_group_name,
+                service_name,
+            )
+    }
+
+    async fn ecu_functional_groups(&self, ecu_name: &str) -> Result<Vec<String>, DiagServiceError> {
+        let data = self.ecu_data.read().await;
+        let groups = Self::db_lookup(&data, ecu_name)?
+            .read()
+            .await
+            .functional_groups();
+        Ok(groups)
+    }
+
+    async fn ecus_for_functional_group(
+        &self,
+        functional_group: &str,
+        gateway_only: bool,
+    ) -> Vec<String> {
+        self.ecu_data
+            .read()
+            .await
+            .ecus_for_functional_group(functional_group, gateway_only)
+            .await
+    }
+
+    #[tracing::instrument(skip_all,
+        fields(
+            functional_group = %functional_group,
+            service_name = %service.name,
+            dlt_context = dlt_ctx!("UDS")
+        )
+    )]
+    async fn send_functional_group(
+        &self,
+        functional_group: &str,
+        service: DiagComm,
+        security_plugin: &DynamicPlugin,
+        payload: Option<UdsPayloadData>,
+        map_to_json: bool,
+    ) -> HashMap<String, Result<Self::Response, DiagServiceError>> {
+        let data = self.ecu_data.read().await;
+        let ecu_list = data
+            .ecus_for_functional_group(functional_group, false)
+            .await;
+        let communication_guard = match self.functional_group_guard(functional_group, &ecu_list) {
+            Ok(guard) => guard,
+            Err(result_map) => return result_map,
+        };
+        self.send_functional_group_resolved(
+            &communication_guard,
+            &data,
+            ecu_list,
+            FunctionalGroupRequest {
+                functional_group,
+                service,
+                security_plugin,
+                payload,
+                map_to_json,
+            },
+        )
+        .await
+    }
 
     async fn set_ecu_state(
         &self,
@@ -487,15 +534,20 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
         params: Option<UdsPayloadData>,
         map_to_json: bool,
     ) -> Result<Self::Response, DiagServiceError> {
-        let ecu = self.uds_ecu_variant_detection_concluded(ecu_name).await?;
+        let communication_guard = self.acquire_communication_guard()?;
+        let data = self.ecu_data.read().await;
+        let ecu = self
+            .uds_ecu_variant_detection_concluded(&data, ecu_name)
+            .await?;
         let service = ecu
             .read()
             .await
             .lookup_service_by_sid_and_name(sid, service_name, None)?;
 
         let response = self
-            .send(
-                ecu_name,
+            .send_service(
+                &communication_guard,
+                &ecu,
                 service.clone(),
                 security_plugin,
                 params,
@@ -525,30 +577,55 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
         mode_expiration: Option<Duration>,
         map_to_json: bool,
     ) -> Result<HashMap<String, Result<Self::Response, DiagServiceError>>, DiagServiceError> {
-        let func_group = self.uds_ecu_db(&self.functional_description_database)?;
-        let service = func_group.read().await.lookup_service_by_sid_and_name(
-            sid,
-            service_name,
-            Some(group_name),
-        )?;
+        // One read for the lookup, the send and the state update, so the service
+        // is never sent against, or recorded in, a different load.
+        let data = self.ecu_data.read().await;
+        let service = Self::functional_db_lookup(&data)?
+            .read()
+            .await
+            .lookup_service_by_sid_and_name(sid, service_name, Some(group_name))?;
+        let ecu_list = data.ecus_for_functional_group(group_name, false).await;
+        let communication_guard = match self.functional_group_guard(group_name, &ecu_list) {
+            Ok(guard) => guard,
+            Err(result_map) => return Ok(result_map),
+        };
 
         let response = self
-            .send_functional_group(group_name, service, security_plugin, params, map_to_json)
+            .send_functional_group_resolved(
+                &communication_guard,
+                &data,
+                ecu_list,
+                FunctionalGroupRequest {
+                    functional_group: group_name,
+                    service,
+                    security_plugin,
+                    payload: params,
+                    map_to_json,
+                },
+            )
             .await;
 
+        let mut accepted = Vec::new();
         for (ecu, response) in &response {
             if let Ok(response) = response
                 && response.response_type() == DiagServiceResponseType::Positive
-                && let Some(ecu_manager) = self.ecus.get(ecu)
+                && let Ok(ecu_manager) = Self::db_lookup(&data, ecu)
             {
                 ecu_manager
                     .write()
                     .await
                     .set_service_state(sid, service_name.to_owned())
                     .await;
-                self.start_reset_task(ecu, mode_expiration, ResetType::Session)
-                    .await;
+                accepted.push(ecu);
             }
+        }
+        // Released before the reset tasks are replaced: removing one awaits the
+        // aborted task, which may itself be waiting for the vehicle data.
+        drop(communication_guard);
+        drop(data);
+        for ecu in accepted {
+            self.start_reset_task(ecu, mode_expiration, ResetType::Session)
+                .await;
         }
 
         Ok(response)
@@ -566,20 +643,18 @@ mod tests {
     };
 
     use cda_interfaces::{
-        DiagCommType, DiagServiceError, EcuAddresses, EcuRuntimeState, FunctionalTransport,
-        HashMap, HashMapExtensions, NetworkTopology, PhysicalTransport, ServicePayload,
-        TransmissionParameters, TransportResponse,
+        DiagCommType, DiagServiceError, EcuAddresses, FunctionalTransport, HashMap,
+        NetworkTopology, PhysicalTransport, ServicePayload, TransmissionParameters,
+        TransportResponse,
+        communication_control::CommunicationAccess,
         datatypes::FaultConfig,
         request_authorization::{RequestLockContext, RequestLockProvider, UdsRequestTarget},
     };
     use cda_plugin_communication_management::lifecycle::enabled_communication_access_for_test;
-    use tokio::sync::{Mutex, RwLock, Semaphore, mpsc};
+    use tokio::sync::{RwLock, Semaphore, mpsc};
 
     use super::*;
-    use crate::{
-        ListenerState, VariantDetectionState, state_coordinator::EcuStateCoordinator,
-        test_helpers::TestEcuDb,
-    };
+    use crate::test_helpers::{TestEcuDb, build_uds_manager_with_lock_provider};
 
     const GATEWAY_KEY: &str = "a-gateway";
     const CHILD_KEY: &str = "z-child";
@@ -644,43 +719,25 @@ mod tests {
     }
 
     fn manager() -> UdsManager<RecordingGateway, TestEcuDb> {
-        manager_with(
-            TestEcuDb::new(),
-            Arc::new(cda_interfaces::request_authorization::NoRequestLockProvider),
-        )
+        manager_with(Arc::new(
+            cda_interfaces::request_authorization::NoRequestLockProvider,
+        ))
     }
 
     fn manager_with(
-        functional_ecu: TestEcuDb,
         request_lock_provider: Arc<dyn RequestLockProvider>,
     ) -> UdsManager<RecordingGateway, TestEcuDb> {
-        let ecus = Arc::new(HashMap::from_iter([(
-            "functional".to_owned(),
-            RwLock::new(functional_ecu),
-        )]));
-        UdsManager {
-            ecus,
-            gateway: RecordingGateway {
+        build_uds_manager_with_lock_provider(
+            RecordingGateway {
                 functional_sends: Arc::new(AtomicUsize::new(0)),
                 functional_responses: Vec::new(),
             },
-            data_transfers: Arc::new(Mutex::new(HashMap::new())),
-            ecu_semaphores: Arc::new(Mutex::new(HashMap::new())),
-            tester_present_tasks: Arc::new(RwLock::new(HashMap::new())),
-            session_reset_tasks: Arc::new(RwLock::new(HashMap::new())),
-            security_reset_tasks: Arc::new(RwLock::new(HashMap::new())),
-            authentication_reset_tasks: Arc::new(RwLock::new(HashMap::new())),
-            state_coordinator: EcuStateCoordinator::new(HashMap::<String, EcuRuntimeState>::new()),
-            functional_description_database: Arc::from("functional"),
-            fault_config: Arc::new(FaultConfig::default()),
+            HashMap::from_iter([("functional".to_owned(), RwLock::new(TestEcuDb::new()))]),
+            FaultConfig::default(),
+            enabled_communication_access_for_test() as Arc<dyn CommunicationAccess>,
             request_lock_provider,
-            communication_access: enabled_communication_access_for_test(),
-            communication_retry_after: Duration::from_secs(1),
-            variant_detection: VariantDetectionState {
-                listener: Arc::new(Mutex::new(ListenerState::Closed)),
-                activity: cda_interfaces::VariantDetectionActivity::new(),
-            },
-        }
+        )
+        .manager
     }
 
     fn transmission_params() -> TransmissionParameters {
@@ -725,6 +782,8 @@ mod tests {
                 "group",
                 vec![GATEWAY_KEY.to_owned(), CHILD_KEY.to_owned()],
                 None,
+                &RwLock::new(TestEcuDb::new()),
+                &*manager.ecu_data.read().await,
             )
             .await;
     }
@@ -800,15 +859,24 @@ mod tests {
         request: Vec<u8>,
         responses: &[(&str, Vec<u8>)],
     ) -> (bool, bool) {
-        let mut manager = manager();
-        manager.gateway.functional_responses = responses
-            .iter()
-            .map(|(ecu_name, data)| ((*ecu_name).to_owned(), Ok(response(data.clone()))))
-            .collect();
-        manager.state_coordinator = EcuStateCoordinator::new(HashMap::from_iter([
-            ("gateway".to_owned(), EcuRuntimeState::new()),
-            ("child".to_owned(), EcuRuntimeState::new()),
-        ]));
+        let manager = build_uds_manager_with_lock_provider(
+            RecordingGateway {
+                functional_sends: Arc::new(AtomicUsize::new(0)),
+                functional_responses: responses
+                    .iter()
+                    .map(|(ecu_name, data)| ((*ecu_name).to_owned(), Ok(response(data.clone()))))
+                    .collect(),
+            },
+            HashMap::from_iter(
+                ["functional", "gateway", "child"]
+                    .map(|name| (name.to_owned(), RwLock::new(TestEcuDb::new()))),
+            ),
+            FaultConfig::default(),
+            enabled_communication_access_for_test(),
+            Arc::new(cda_interfaces::request_authorization::NoRequestLockProvider),
+        )
+        .manager;
+        let data = manager.ecu_data.read().await;
 
         let results = manager
             .send_functional_to_gateway(
@@ -824,13 +892,14 @@ mod tests {
                 "group",
                 vec![GATEWAY_KEY.to_owned(), CHILD_KEY.to_owned()],
                 None,
+                data.ecu("functional").expect("functional ECU"),
+                &data,
             )
             .await;
 
         assert_eq!(results.len(), responses.len());
         let seen = |ecu_name: &str| {
-            manager
-                .state_coordinator
+            data.state_coordinator()
                 .get_handle(ecu_name)
                 .expect("handle exists")
                 .state
@@ -903,6 +972,8 @@ mod tests {
                 "group",
                 vec![GATEWAY_KEY.to_owned(), CHILD_KEY.to_owned()],
                 None,
+                &RwLock::new(TestEcuDb::new()),
+                &*manager.ecu_data.read().await,
             )
             .await;
 
@@ -931,6 +1002,7 @@ mod tests {
 
     async fn send_authorized(
         manager: &UdsManager<RecordingGateway, TestEcuDb>,
+        functional_ecu: TestEcuDb,
     ) -> HashMap<String, Result<<TestEcuDb as PayloadDecoder>::Response, DiagServiceError>> {
         let plugin: DynamicPlugin = Box::new("caller".to_owned());
         manager
@@ -944,6 +1016,8 @@ mod tests {
                 "Group",
                 vec![GATEWAY_KEY.to_owned(), CHILD_KEY.to_owned()],
                 Some(&plugin),
+                &RwLock::new(functional_ecu),
+                &*manager.ecu_data.read().await,
             )
             .await
     }
@@ -957,7 +1031,11 @@ mod tests {
             claims: serde_json::Map::new(),
             metadata: serde_json::Map::new(),
         };
-        let manager = manager_with(
+        let manager = manager_with(Arc::new(FixedLock(Some(lock))));
+        let sends = Arc::clone(&manager.gateway.functional_sends);
+
+        send_authorized(
+            &manager,
             TestEcuDb::new().with_request_send_policy(Arc::new(move |context| {
                 recorder.lock().unwrap().push((
                     context.target.clone(),
@@ -966,11 +1044,8 @@ mod tests {
                 ));
                 Ok(())
             })),
-            Arc::new(FixedLock(Some(lock))),
-        );
-        let sends = Arc::clone(&manager.gateway.functional_sends);
-
-        send_authorized(&manager).await;
+        )
+        .await;
 
         assert_eq!(sends.load(Ordering::SeqCst), 1);
         let seen = seen.lock().unwrap();
@@ -990,15 +1065,18 @@ mod tests {
 
     #[tokio::test]
     async fn denied_functional_send_emits_no_frame_and_fails_every_ecu() {
-        let manager = manager_with(
+        let manager = manager_with(Arc::new(
+            cda_interfaces::request_authorization::NoRequestLockProvider,
+        ));
+        let sends = Arc::clone(&manager.gateway.functional_sends);
+
+        let results = send_authorized(
+            &manager,
             TestEcuDb::new().with_request_send_policy(Arc::new(|_| {
                 Err(DiagServiceError::request_not_allowed("denied"))
             })),
-            Arc::new(cda_interfaces::request_authorization::NoRequestLockProvider),
-        );
-        let sends = Arc::clone(&manager.gateway.functional_sends);
-
-        let results = send_authorized(&manager).await;
+        )
+        .await;
 
         assert_eq!(sends.load(Ordering::SeqCst), 0, "no frame may be emitted");
         let mut ecus: Vec<_> = results.keys().cloned().collect();
@@ -1009,5 +1087,152 @@ mod tests {
                 .values()
                 .all(|result| matches!(result, Err(DiagServiceError::RequestNotAllowed { .. })))
         );
+    }
+
+    fn functional_group_data(ecus: Vec<(&str, TestEcuDb)>) -> crate::VehicleEcuData<TestEcuDb> {
+        crate::VehicleEcuData::new(
+            ecus.into_iter()
+                .map(|(name, ecu)| (name.to_owned(), RwLock::new(ecu)))
+                .collect(),
+            &cda_interfaces::FunctionalDescriptionConfig::default(),
+            FaultConfig::default(),
+            Arc::new(crate::state_coordinator::EcuStateCoordinator::new(
+                HashMap::new(),
+            )),
+        )
+    }
+
+    async fn sorted_members(
+        data: &crate::VehicleEcuData<TestEcuDb>,
+        group: &str,
+        gateway_only: bool,
+    ) -> Vec<String> {
+        let mut members = data.ecus_for_functional_group(group, gateway_only).await;
+        members.sort();
+        members
+    }
+
+    #[tokio::test]
+    async fn functional_group_members_match_ignoring_case() {
+        let data = functional_group_data(vec![
+            ("upper", TestEcuDb::new().with_functional_groups(&["DOORS"])),
+            ("mixed", TestEcuDb::new().with_functional_groups(&["Doors"])),
+            ("other", TestEcuDb::new().with_functional_groups(&["Seats"])),
+        ]);
+
+        assert_eq!(
+            sorted_members(&data, "doors", false).await,
+            ["mixed", "upper"]
+        );
+        assert_eq!(
+            sorted_members(&data, "lights", false).await,
+            Vec::<String>::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn functional_group_gateway_only_keeps_gateways() {
+        let data = functional_group_data(vec![
+            (
+                "gateway",
+                TestEcuDb::with_identity("gateway", 0x1000)
+                    .with_gateway_address(0x1000)
+                    .with_functional_groups(&["doors"]),
+            ),
+            (
+                "behind",
+                TestEcuDb::with_identity("behind", 0x1001)
+                    .with_gateway_address(0x1000)
+                    .with_functional_groups(&["doors"]),
+            ),
+        ]);
+
+        assert_eq!(sorted_members(&data, "doors", true).await, ["gateway"]);
+        assert_eq!(
+            sorted_members(&data, "doors", false).await,
+            ["behind", "gateway"]
+        );
+    }
+
+    #[tokio::test]
+    async fn functional_group_skips_the_functional_description() {
+        let data = functional_group_data(vec![
+            (
+                "physical",
+                TestEcuDb::new().with_functional_groups(&["doors"]),
+            ),
+            (
+                "description",
+                TestEcuDb::new()
+                    .with_functional_groups(&["doors"])
+                    .into_functional_description(),
+            ),
+        ]);
+
+        assert_eq!(sorted_members(&data, "doors", false).await, ["physical"]);
+    }
+
+    /// Disabled communication that counts activation requests.
+    #[derive(Default)]
+    struct DisabledAccess {
+        activations: AtomicUsize,
+    }
+
+    impl CommunicationAccess for DisabledAccess {
+        fn state(&self) -> cda_interfaces::communication_control::CommunicationState {
+            cda_interfaces::communication_control::CommunicationState::Disabled
+        }
+
+        fn acquire(
+            &self,
+        ) -> Result<
+            cda_interfaces::communication_control::CommunicationGuard,
+            cda_interfaces::communication_control::CommunicationError,
+        > {
+            Err(cda_interfaces::communication_control::CommunicationError::Disabled)
+        }
+
+        fn request_activate(
+            &self,
+            _cause: cda_interfaces::communication_control::ActivationCause,
+        ) -> cda_interfaces::communication_control::CommunicationState {
+            self.activations.fetch_add(1, Ordering::SeqCst);
+            cda_interfaces::communication_control::CommunicationState::Disabled
+        }
+
+        fn variant_detection(&self) -> cda_interfaces::communication_control::VariantDetectionMode {
+            cda_interfaces::communication_control::VariantDetectionMode::Always
+        }
+    }
+
+    /// A group without members has nothing to send: it neither requests
+    /// activation nor reports an error while communication is disabled.
+    #[tokio::test]
+    async fn empty_functional_group_does_not_request_activation() {
+        let access = Arc::new(DisabledAccess::default());
+        let manager = build_uds_manager_with_lock_provider(
+            RecordingGateway {
+                functional_sends: Arc::new(AtomicUsize::new(0)),
+                functional_responses: Vec::new(),
+            },
+            HashMap::from_iter([("ecu".to_owned(), RwLock::new(TestEcuDb::new()))]),
+            FaultConfig::default(),
+            Arc::clone(&access) as Arc<dyn CommunicationAccess>,
+            Arc::new(cda_interfaces::request_authorization::NoRequestLockProvider),
+        )
+        .manager;
+
+        let results = manager
+            .send_functional_group(
+                "unknown",
+                DiagComm::new("read", DiagCommType::Data),
+                &(Box::new(()) as DynamicPlugin),
+                None,
+                false,
+            )
+            .await;
+
+        assert!(results.is_empty());
+        assert_eq!(access.activations.load(Ordering::SeqCst), 0);
     }
 }
