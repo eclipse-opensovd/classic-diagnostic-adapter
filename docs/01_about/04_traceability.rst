@@ -57,6 +57,9 @@ Types
    * - itest
      - Integration Test
      - ``itest~<short-description>``
+   * - adr
+     - Architecture Decision Record
+     - ``adr~<NNN>-<short-description>``
 
 Short description must only contain letters, numbers, and hyphens.
 
@@ -80,6 +83,26 @@ the test set(s) verifying them. Requirements may also link to test sets (allowed
 from the ``arch`` or ``dsgn`` item instead, so verification is readable next to the architecture/design. Same-level links are allowed, but must not form cycles. This is enforced
 by ``check_link_direction`` in ``docs/conf.py``; violations fail the ``-W`` documentation build.
 
+**Architecture decision records**
+
+ADRs in ``docs/04_adr/`` are ``adr`` items. The ID is ``adr~`` followed by the zero-padded ADR number and a short
+description, e.g. ``adr~007-uds-authentication-mode``. The ID is stable: it is not changed when the ADR title changes
+or the ADR is superseded. The decision status is kept in ``:status:`` (``proposed``, ``experimental``, ``accepted``,
+``deprecated``, ``superseded``, ``rejected``) and the date in ``:date:`` (``YYYY-MM-DD``).
+
+ADRs are not part of the ``req -> arch -> dsgn -> impl`` hierarchy. ``arch`` and ``dsgn`` items reference the decisions
+they are based on with the ``:decisions:`` option; the reverse direction (``governs``) is derived automatically. ADRs
+are never linked via ``:links:``, and only ``arch``/``dsgn`` items may use ``:decisions:``. Both rules are enforced
+by ``check_link_direction`` in ``docs/conf.py``.
+
+.. code-block:: rst
+
+    .. arch:: Authentication Endpoints
+        :id: arch~sovd-api-authentication-modes
+        :links: testset~sovd-api-authentication-modes
+        :decisions: adr~007-uds-authentication-mode
+        :status: draft
+
 **Rationale**
 
 Combining design and implementation reduces overhead, and is acceptable when the design is straightforward, and
@@ -98,6 +121,7 @@ Status
 
 The ``:status:`` option tracks the maturity of each documentation item through its lifecycle.
 It applies to all need types (``req``, ``arch``, ``dsgn``, ``impl``, ``dimpl``, ``testset``, ``test``, ``itest``).
+ADRs (``adr``) use their own status values instead, see *Architecture decision records* above.
 
 .. list-table:: Allowed Status Values
    :header-rows: 1

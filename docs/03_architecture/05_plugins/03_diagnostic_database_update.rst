@@ -16,6 +16,7 @@ Diagnostic Database Update Plugin
     :id: arch~plugin-diagnostic-database-update
     :status: draft
     :links: dimpl~communication-control-swappable-gateway
+    :decisions: adr~006-communication-lifecycle-authority
 
     **Endpoints and Security**
 
@@ -149,7 +150,7 @@ Diagnostic Database Update Plugin
     only as replace-only capabilities (``gateway_replacer``, ``uds_manager_replacer``, typed
     ``ReplaceComponent<_>``): an implementation can install a freshly built replacement, but has
     no read access to the live component and therefore cannot drive UDS requests or enable
-    transport directly. See ``docs/04_adr/06_deferred_initialization.rst`` for the rationale.
+    transport directly. See :need:`adr~006-communication-lifecycle-authority` for the rationale.
 
     The ``update_plugin_fn`` helper adapts an async closure without requiring a separate builder
     type:
