@@ -951,6 +951,7 @@ Functional Communication
 
 .. arch:: UDS Functional Communication
     :id: arch~uds-functional-communication
+    :links: testset~uds-functional-communication-can
     :status: draft
 
     The CDA supports functional group communication, where a single UDS request is sent
@@ -1001,6 +1002,34 @@ Functional Communication
     Unlike physical (unicast) communication, the functional communication path does not
     implement UDS-level NRC 0x21/0x78/0x94 handling. NRC responses on the functional path
     are returned as-is to the caller.
+
+    **CAN Transport**
+
+    The transport router hands a functional request to the CAN gateway when the CAN
+    transport is the only one or when the group's ECU is reached over CAN.
+
+    ECUs of a CAN-only database carry no ``DoIP`` addressing and share the fallback logical
+    address, so grouping by gateway address does not apply to them. The UDS layer
+    recognizes them by their request lock key, which is built from their CAN IDs, and puts
+    all of them into one extra group that is sent once. A second online ECU with the same
+    CAN IDs is reported with a resource error.
+
+    The CAN gateway then:
+
+    1. Rejects requests that do not fit into one ISO-TP single frame (7 bytes with classic
+       CAN and normal addressing).
+    2. Resolves the CAN addressing of every expected ECU and the functional ID from one
+       snapshot of the CAN topology. Unknown or undiscovered ECUs are reported as offline.
+    3. Opens one ISO-TP socket per ECU on its physical request/response IDs without sending
+       anything, so that no early response is missed.
+    4. Sends the request once on the functional ID, using the same broadcast socket as the
+       functional tester present.
+    5. Reads the response of every ECU in parallel within the response window (the full
+       timeout, or the short window when the positive response is suppressed). A response
+       pending NRC to the sent service restarts the wait with the full timeout; frames
+       answering another service are ignored.
+    6. Returns one result per ECU. Silence is a timeout error only when a positive response
+       is expected.
 
     .. uml::
         :caption: UDS Functional Communication Flow

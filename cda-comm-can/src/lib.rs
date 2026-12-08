@@ -470,11 +470,12 @@ mod transport_routing_tests {
         assert!(result.expect("DoIP stub accepts the request").is_empty());
     }
 
+    /// [[ test~can-functional-routed-to-can, Functional requests are routed to the CAN gateway, test ]]
     #[tokio::test]
-    async fn send_functional_over_can_is_not_supported_yet() {
-        // CAN-only operation: the request must fail honestly with
-        // RequestNotSupported (see #417), not pretend every ECU is
-        // offline.
+    async fn send_functional_is_routed_to_can_in_can_only_operation() {
+        // CAN-only operation: the router hands the functional request to the
+        // CAN gateway (#417). With no expected ECUs nothing is sent and the
+        // result is empty.
         let gw = DiagnosticTransportRouter::<DoipStub, CanDiagGateway>::new(HashMap::default())
             .with_can(can_gateway_with_discovered_ecu1());
         gw.enable().await.expect("enable test router");
@@ -488,10 +489,11 @@ mod transport_routing_tests {
                 false,
             )
             .await;
-        assert!(matches!(
-            result,
-            Err(DiagServiceError::RequestNotSupported(_))
-        ));
+        assert!(
+            result
+                .expect("CAN gateway handles functional requests")
+                .is_empty()
+        );
     }
 
     #[tokio::test]

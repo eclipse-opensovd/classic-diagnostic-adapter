@@ -174,8 +174,12 @@ pub(crate) fn start_keepalive_broadcast(
     BackgroundTask::new(cancel, task)
 }
 
-/// Opens the ISO-TP socket used for the functional broadcast.
-fn open_broadcast_socket(interface: &str, functional_id: CanId) -> Result<IsoTpSocket, CanError> {
+/// Opens the ISO-TP socket used for the functional broadcast (keep-alive and
+/// functional requests).
+pub(crate) fn open_broadcast_socket(
+    interface: &str,
+    functional_id: CanId,
+) -> Result<IsoTpSocket, CanError> {
     let tx_id = functional_id.to_socket_id()?;
     // Match the dummy RX kind to the broadcast kind so standard and extended
     // buses both work.

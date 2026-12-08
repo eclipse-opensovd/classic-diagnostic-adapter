@@ -311,6 +311,26 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> FunctionalT
         expect_positive_response: bool,
     ) -> Result<HashMap<String, Result<ServicePayload, DiagServiceError>>, DiagServiceError> {
         self.ensure_communication_active().await?;
+        // All ECUs of one group share a transport; the group's ECU decides.
+        let use_can = self.can_gateway.is_some()
+            && (self.doip_gateway.is_none()
+                || matches!(
+                    self.resolve_transport(&transmission_params.ecu_name).await,
+                    Ok(TransportType::Can)
+                ));
+
+        if use_can && let Some(ref can) = self.can_gateway {
+            return can
+                .send_functional(
+                    transmission_params,
+                    message,
+                    expected_ecu_logical_addrs,
+                    timeout,
+                    expect_positive_response,
+                )
+                .await;
+        }
+
         if let Some(ref doip) = self.doip_gateway {
             return doip
                 .send_functional(
@@ -323,15 +343,9 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> FunctionalT
                 .await;
         }
 
-        if self.can_gateway.is_some() {
-            Err(DiagServiceError::RequestNotSupported(
-                "CAN transport does not support functional communication".to_owned(),
-            ))
-        } else {
-            Err(DiagServiceError::EcuOffline(
-                "No transport configured for functional request".to_owned(),
-            ))
-        }
+        Err(DiagServiceError::EcuOffline(
+            "No transport configured for functional request".to_owned(),
+        ))
     }
 }
 

@@ -20,6 +20,7 @@ mod background;
 pub(crate) mod can_id;
 pub(crate) mod connection;
 pub mod error;
+mod functional;
 pub mod keepalive;
 mod probe;
 mod rediscovery;
@@ -587,29 +588,24 @@ impl NetworkTopology for CanDiagGateway {
 }
 
 impl FunctionalTransport for CanDiagGateway {
-    fn send_functional(
+    async fn send_functional(
         &self,
         _transmission_params: cda_interfaces::TransmissionParameters,
-        _message: cda_interfaces::ServicePayload,
-        _expected_ecu_logical_addrs: cda_interfaces::HashMap<u16, String>,
-        _timeout: std::time::Duration,
-        _expect_positive_response: bool,
-    ) -> impl Future<
-        Output = Result<
-            cda_interfaces::HashMap<
-                String,
-                Result<cda_interfaces::ServicePayload, DiagServiceError>,
-            >,
-            DiagServiceError,
-        >,
-    > + Send {
-        // CAN functional addressing is not implemented yet, see #417.
-        // Fail the whole request honestly; the UDS layer maps a gateway-level
-        // error to a per-ECU error result, so clients see WHY it failed
-        // instead of every ECU appearing to be offline.
-        std::future::ready(Err(DiagServiceError::RequestNotSupported(
-            "functional addressing is not implemented for the CAN transport".to_owned(),
-        )))
+        message: cda_interfaces::ServicePayload,
+        expected_ecu_logical_addrs: cda_interfaces::HashMap<u16, String>,
+        timeout: std::time::Duration,
+        expect_positive_response: bool,
+    ) -> Result<
+        cda_interfaces::HashMap<String, Result<cda_interfaces::ServicePayload, DiagServiceError>>,
+        DiagServiceError,
+    > {
+        self.send_functional_can(
+            message,
+            expected_ecu_logical_addrs,
+            timeout,
+            expect_positive_response,
+        )
+        .await
     }
 }
 
