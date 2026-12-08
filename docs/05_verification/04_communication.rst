@@ -38,6 +38,15 @@ Communication
     that later starts do not. The integration tests run with ``vam_handling_mode = Never``, so under
     ``VamOnly`` only the VIR of the reset can connect the gateways.
 
+.. testset:: CAN Functional Communication
+    :id: testset~uds-functional-communication-can
+    :links: test~uds-functional-can-only-ecus-one-send, test~can-functional-routed-to-can, test~can-functional-payload-single-frame, test~can-functional-rejects-long-payload, test~can-functional-response-window, test~can-functional-frame-classification, test~can-functional-collect-answer, test~can-functional-pending-restarts-wait, test~can-functional-silence, test~can-functional-record-results, test~can-functional-no-expected-ecus, test~can-functional-offline-ecus
+    :status: draft
+
+    Verifies functional requests over CAN: one send for all CAN-only ECUs of a group, routing
+    to the CAN gateway, the single-frame limit, the response window, the handling of pending
+    and foreign frames, and the per-ECU results.
+
 .. testset:: DoIP Connection Management
     :id: testset~doip-connection-management
     :links: test~doip-cancelled-connect-writes-nothing, test~doip-cancelled-session-reports-nothing

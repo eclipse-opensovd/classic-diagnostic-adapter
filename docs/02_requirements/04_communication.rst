@@ -1050,6 +1050,25 @@ Functional Communication
     - The functional communication path shall not implement UDS-level NRC 0x21/0x78/0x94
       handling. NRC responses shall be returned as-is to the caller.
 
+    **CAN Transport**
+
+    - ECUs reached over CAN that carry no ``DoIP`` addressing shall be grouped into one
+      request, sent once on the functional CAN ID (``CP_CanFuncReqId``).
+    - An ECU with the same CAN IDs as another online ECU of the group shall be reported with
+      an error instead of being addressed twice.
+    - The request shall fit into one ISO-TP single frame. Longer requests shall be rejected
+      before anything is sent, because a segmented request has no single receiver for the
+      flow control.
+    - The CDA shall listen on the physical response ID of every expected ECU before the
+      request is sent, and collect the responses in parallel.
+    - When the positive response is suppressed, the CDA shall wait only for negative
+      responses, within the same short window as for ``DoIP``.
+    - Unlike the ``DoIP`` path, a response pending NRC (0x78) to the sent service shall
+      restart the wait with the full timeout, so that the final response is returned.
+      Responses to other services shall be ignored.
+    - ECUs that are unknown in the CAN topology or not discovered shall be reported as
+      offline.
+
     .. uml::
         :caption: Functional Communication Flow
 

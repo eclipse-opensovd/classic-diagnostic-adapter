@@ -151,6 +151,18 @@ impl CanEcuConnection {
         })
     }
 
+    /// Opens this ECU's ISO-TP socket without sending anything.
+    ///
+    /// Used for CAN functional requests: the request goes out once on the
+    /// functional ID, and this socket receives this ECU's physical answer
+    /// (and sends the flow control on its request ID if it is segmented).
+    pub(crate) fn open_listener(&self) -> Result<CanExchange, CanError> {
+        Ok(CanExchange {
+            socket: self.open_socket()?,
+            ecu_name: self.addressing.ecu_name.clone(),
+        })
+    }
+
     /// Probes the ECU using the provided request payload.
     ///
     /// Any non-empty response counts as proof that the ECU is alive. This allows
