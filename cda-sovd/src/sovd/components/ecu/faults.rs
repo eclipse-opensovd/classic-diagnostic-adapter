@@ -14,7 +14,7 @@
 use aide::{UseApi, transform::TransformOperation};
 use axum::{
     Json,
-    extract::State,
+    extract::{Request, State},
     http::StatusCode,
     response::{IntoResponse as _, Response},
 };
@@ -41,6 +41,43 @@ use crate::{
         remove_descriptions_recursive,
     },
 };
+
+/// Rewrites the `scope` query parameter name to lower case, so it is
+/// matched case-insensitively (e.g. `Scope=...` is treated as `scope=...`).
+pub(crate) async fn normalize_scope_query_key(mut req: Request) -> Request {
+    let Some(query) = req.uri().query() else {
+        return req;
+    };
+    let Some(normalized) = normalize_scope_key(query) else {
+        return req;
+    };
+    let path_and_query = format!("{}?{normalized}", req.uri().path());
+    match path_and_query.parse() {
+        Ok(uri) => *req.uri_mut() = uri,
+        Err(e) => tracing::warn!(error = %e, "Failed to normalize scope query key"),
+    }
+    req
+}
+
+/// Returns the query with all `scope` keys in lower case, or `None` if
+/// nothing needed to be changed.
+fn normalize_scope_key(query: &str) -> Option<String> {
+    let mut changed = false;
+    let normalized = query
+        .split('&')
+        .map(|pair| {
+            let (key, rest) = pair.split_at(pair.find('=').unwrap_or(pair.len()));
+            if key != "scope" && key.eq_ignore_ascii_case("scope") {
+                changed = true;
+                format!("scope{rest}")
+            } else {
+                pair.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    changed.then_some(normalized)
+}
 
 impl IntoSovd for DtcRecordAndStatus {
     type SovdType = Fault;
@@ -547,6 +584,18 @@ pub(crate) mod id {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn normalize_scope_key_is_case_insensitive() {
+        use super::normalize_scope_key;
+        assert_eq!(
+            normalize_scope_key("Scope=FaultMem&status[confirmedDTC]=1").as_deref(),
+            Some("scope=FaultMem&status[confirmedDTC]=1")
+        );
+        assert_eq!(normalize_scope_key("SCOPE=x").as_deref(), Some("scope=x"));
+        assert_eq!(normalize_scope_key("scope=x&severity=1"), None);
+        assert_eq!(normalize_scope_key("scopes=x"), None);
+    }
+
     use cda_interfaces::{
         HashMap,
         datatypes::{DtcReadInformationFunction, DtcRecord, DtcStatus},

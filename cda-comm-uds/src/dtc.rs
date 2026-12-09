@@ -18,7 +18,7 @@ use cda_interfaces::{
     UdsDtc, UdsTransport,
     datatypes::{
         self, DTC_CODE_BIT_LEN, DtcCode, DtcExtendedInfo, DtcMask, DtcReadInformationFunction,
-        DtcRecordAndStatus, DtcSnapshot, ExtendedDataRecords, ExtendedSnapshots,
+        DtcRecordAndStatus, DtcSnapshot, ExtendedDataRecords, ExtendedSnapshots, FaultConfig,
     },
     diagservices::{DiagServiceResponse, DiagServiceResponseType, UdsPayloadData},
     service_ids, util,
@@ -646,6 +646,18 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
     }
 }
 
+/// Checks case-insensitively whether the requested scope selects the fault
+/// memory of `function`, either by its built-in or by its configured name.
+fn scope_matches(scope: &str, function: DtcReadInformationFunction, config: &FaultConfig) -> bool {
+    let configured_scope = if function.is_user_scope() {
+        &config.user_memory_scope
+    } else {
+        &config.default_scope
+    };
+    scope.eq_ignore_ascii_case(function.default_scope())
+        || scope.eq_ignore_ascii_case(configured_scope)
+}
+
 #[async_trait]
 impl<S: EcuGateway, T: EcuManager> UdsDtc for UdsManager<S, T> {
     async fn ecu_dtc_by_mask(
@@ -670,7 +682,7 @@ impl<S: EcuGateway, T: EcuManager> UdsDtc for UdsManager<S, T> {
             .filter(|(_, lookup)| {
                 scope
                     .as_ref()
-                    .is_none_or(|scope| scope.eq_ignore_ascii_case(lookup.scope.default_scope()))
+                    .is_none_or(|scope| scope_matches(scope, lookup.scope, &self.fault_config))
             })
             .collect();
         if scoped_services.is_empty() {
@@ -880,6 +892,31 @@ impl<S: EcuGateway, T: EcuManager> UdsDtc for UdsManager<S, T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scope_matches_built_in_and_configured_names_case_insensitively() {
+        use super::scope_matches;
+        let config = FaultConfig::default();
+        let fault_mem = DtcReadInformationFunction::FaultMemoryByStatusMask;
+        let user_mem = DtcReadInformationFunction::UserMemoryDtcByStatusMask;
+
+        assert!(scope_matches("faultmem", fault_mem, &config));
+        assert!(scope_matches("FAULTMEM", fault_mem, &config));
+        assert!(!scope_matches("faultmem", user_mem, &config));
+
+        assert!(scope_matches("usermem", user_mem, &config));
+        assert!(scope_matches(
+            &config.user_memory_scope.to_lowercase(),
+            user_mem,
+            &config
+        ));
+        assert!(!scope_matches(
+            &config.user_memory_scope,
+            fault_mem,
+            &config
+        ));
+        assert!(!scope_matches("unknown", user_mem, &config));
+    }
+
     use cda_interfaces::datatypes::DtcMask;
     use serde_json::json;
 

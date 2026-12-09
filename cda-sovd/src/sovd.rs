@@ -1233,7 +1233,8 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
         .api_route(
             "/faults",
             routing::get_with(faults::get, faults::docs_get)
-                .delete_with(faults::delete, faults::docs_delete),
+                .delete_with(faults::delete, faults::docs_delete)
+                .layer(middleware::map_request(faults::normalize_scope_query_key)),
         )
         .api_route(
             "/faults/{id}",
