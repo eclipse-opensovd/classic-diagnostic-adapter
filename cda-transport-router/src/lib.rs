@@ -597,6 +597,7 @@ mod tests {
         enable_calls: Arc<AtomicUsize>,
         disable_calls: Arc<AtomicUsize>,
         shutdown_calls: Arc<AtomicUsize>,
+        functional_calls: Arc<AtomicUsize>,
         state: Arc<RwLock<TransportState>>,
     }
 
@@ -608,6 +609,7 @@ mod tests {
                 enable_calls: Arc::new(AtomicUsize::new(0)),
                 disable_calls: Arc::new(AtomicUsize::new(0)),
                 shutdown_calls: Arc::new(AtomicUsize::new(0)),
+                functional_calls: Arc::new(AtomicUsize::new(0)),
                 state: Arc::new(RwLock::new(TransportState::Disabled)),
             }
         }
@@ -662,6 +664,7 @@ mod tests {
                 DiagServiceError,
             >,
         > {
+            self.functional_calls.fetch_add(1, Ordering::Relaxed);
             std::future::ready(Ok(HashMap::default()))
         }
     }
@@ -879,5 +882,116 @@ mod tests {
         assert_eq!(doip.disable_calls.load(Ordering::Relaxed), 0);
         assert_eq!(can.disable_calls.load(Ordering::Relaxed), 0);
         assert_eq!(router.state().await, TransportState::Enabled);
+    }
+
+    async fn send_functional_for(
+        router: &DiagnosticTransportRouter<FakeGateway, FakeGateway>,
+        ecu_name: &str,
+    ) -> Result<HashMap<String, Result<ServicePayload, DiagServiceError>>, DiagServiceError> {
+        let params = TransmissionParameters {
+            gateway_address: 0x1000,
+            timeout_ack: Duration::from_millis(100),
+            ecu_name: ecu_name.to_owned(),
+            repeat_request_count_transmission: 0,
+        };
+        let payload = ServicePayload {
+            data: vec![0x3E, 0x80],
+            source_address: 0x0E80,
+            target_address: 0x07DF,
+            new_session: None,
+            new_security: None,
+        };
+        router
+            .send_functional(
+                params,
+                payload,
+                HashMap::default(),
+                Duration::from_millis(100),
+                false,
+            )
+            .await
+    }
+
+    /// Without a `DoIP` gateway, functional requests go to the CAN gateway.
+    ///
+    /// [[ test~router-functional-can-only, Functional request in CAN-only operation, test ]]
+    #[tokio::test]
+    async fn functional_request_goes_to_can_when_it_is_the_only_transport() {
+        let can = FakeGateway::new(false);
+        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
+            .with_can(can.clone());
+        router.enable().await.expect("enable router");
+
+        let result = send_functional_for(&router, "ecu_a").await;
+
+        assert!(result.expect("CAN gateway accepts the request").is_empty());
+        assert_eq!(can.functional_calls.load(Ordering::Relaxed), 1);
+    }
+
+    /// With both gateways, a group whose ECU is reached over CAN goes to the
+    /// CAN gateway only.
+    ///
+    /// [[ test~router-functional-can-ecu, Functional request for a CAN ECU with both transports, test ]]
+    #[tokio::test]
+    async fn functional_request_goes_to_can_for_a_can_ecu() {
+        let doip = FakeGateway::new(false);
+        let can = FakeGateway::new(false);
+        let router = DiagnosticTransportRouter::new(HashMap::from_iter([(
+            "ecu_a".to_owned(),
+            TransportType::Can,
+        )]))
+        .with_doip(doip.clone())
+        .with_can(can.clone());
+        router.enable().await.expect("enable router");
+
+        let result = send_functional_for(&router, "ecu_a").await;
+
+        assert!(result.expect("CAN gateway accepts the request").is_empty());
+        assert_eq!(can.functional_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 0);
+    }
+
+    /// With both gateways, a group whose ECU is not reached over CAN stays on
+    /// `DoIP`.
+    ///
+    /// [[ test~router-functional-doip-ecu, Functional request for a non-CAN ECU with both transports, test ]]
+    #[tokio::test]
+    async fn functional_request_goes_to_doip_when_the_ecu_is_not_on_can() {
+        let doip = FakeGateway::new(false);
+        let can = FakeGateway::new(false);
+        let router = DiagnosticTransportRouter::new(HashMap::default())
+            .with_doip(doip.clone())
+            .with_can(can.clone());
+        router.enable().await.expect("enable router");
+
+        let result = send_functional_for(&router, "ecu_a").await;
+
+        assert!(result.expect("DoIP gateway accepts the request").is_empty());
+        assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(can.functional_calls.load(Ordering::Relaxed), 0);
+    }
+
+    /// Functional requests fail without any gateway and while communication
+    /// is disabled.
+    ///
+    /// [[ test~router-functional-unavailable, Functional request without transport or while disabled, test ]]
+    #[tokio::test]
+    async fn functional_request_fails_without_transport_or_while_disabled() {
+        let empty = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default());
+        empty.enable().await.expect("enable router");
+        assert!(matches!(
+            send_functional_for(&empty, "ecu_a").await,
+            Err(DiagServiceError::EcuOffline(_))
+        ));
+
+        let can = FakeGateway::new(false);
+        let disabled =
+            DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
+                .with_can(can.clone());
+        assert!(matches!(
+            send_functional_for(&disabled, "ecu_a").await,
+            Err(DiagServiceError::CommunicationDisabled(_))
+        ));
+        assert_eq!(can.functional_calls.load(Ordering::Relaxed), 0);
     }
 }
