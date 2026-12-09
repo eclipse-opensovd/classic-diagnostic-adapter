@@ -378,8 +378,8 @@ pub(crate) async fn set_interceptor(
 
 /// Install a named inbound interceptor with a full configuration, see `SimpleInterceptorDto`
 /// in the ECU simulator for the supported fields (e.g. `removeAfterNRequest`,
-/// `pendingResponses`, `pendingIntervalMs`, `"response": null` to forward the request to the
-/// regular ECU handler).
+/// `pendingResponses`, `pendingIntervalMs`, `precedingResponses`, `precedingIntervalMs`,
+/// `"response": null` to forward the request to the regular ECU handler).
 pub(crate) async fn set_interceptor_config(
     sim: &EcuSim,
     ecu: &str,
