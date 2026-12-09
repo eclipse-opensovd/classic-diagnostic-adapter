@@ -355,6 +355,11 @@ Request-Response Flow
     layer retries (``CP_RepeatReqCountApp``) are independent of any transport-level
     retries configured by the selected transport.
 
+    The active timeout is a deadline for the attempt: frames of the ECU that do not
+    answer the request (e.g. responses to functional ``TesterPresent`` requests, or late
+    responses to earlier requests) are ignored and do not extend it. Only NRC 0x78 sets
+    a new deadline, ``CP_P6Star`` after its reception.
+
     Each application-layer attempt uses a *fresh* response channel. When an attempt
     is retried (transmission error, receive error, or plain timeout with no response),
     the previous attempt's channel is dropped, which signals the gateway's per-request
