@@ -257,7 +257,12 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
                 })
             })
             .filter_map(|cp_ref| datatypes::resolve_comparam(&cp_ref).ok())
-            .collect())
+            // Layers are ordered from most to least specific, so the first value
+            // found for a comparam must not be overwritten by a parent layer.
+            .fold(ComplexComParamValue::new(), |mut acc, (name, value)| {
+                acc.entry(name).or_insert(value);
+                acc
+            }))
     }
 
     #[tracing::instrument(level = "trace", skip_all,
@@ -1392,5 +1397,69 @@ mod tests {
             ComParamValue::Complex(table_with(&[("inner", "0x123")])),
         );
         assert_eq!(can_id_from_table(&nested, "CP_CanPhysReqId"), None);
+    }
+
+    #[tokio::test]
+    async fn comparams_prefer_most_specific_layer() {
+        use cda_database::datatypes::database_builder::{
+            DataFormatParentRefType, DiagLayerParams, EcuDataBuilder, EcuDataParams,
+        };
+
+        use crate::diag_kernel::test_utils::ecu_manager_builder::{
+            TEST_DIAG_LAYER, new_ecu_manager,
+        };
+
+        let mut b = EcuDataBuilder::new();
+        let protocol_name = Protocol::default().to_string();
+        let protocol = b.create_protocol(&protocol_name, None, None, None);
+        let com_param = b.create_com_param("CP_Test");
+
+        let parent_value = b.create_simple_value("1");
+        let parent_cp_ref = b.create_com_param_ref(
+            Some(parent_value),
+            None,
+            Some(com_param),
+            Some(protocol),
+            None,
+        );
+        let fg_dl = b.create_diag_layer(DiagLayerParams {
+            short_name: "FgLayer",
+            com_param_refs: Some(vec![parent_cp_ref]),
+            ..Default::default()
+        });
+        let fg = b.create_functional_group(fg_dl, None);
+        let fg_pr = b.create_parent_ref(
+            DataFormatParentRefType::FunctionalGroup,
+            Some(DataFormatParentRefType::tag_as_functional_group(fg)),
+        );
+
+        let variant_value = b.create_simple_value("2");
+        let variant_cp_ref = b.create_com_param_ref(
+            Some(variant_value),
+            None,
+            Some(com_param),
+            Some(protocol),
+            None,
+        );
+        let variant_dl = b.create_diag_layer(DiagLayerParams {
+            short_name: TEST_DIAG_LAYER,
+            com_param_refs: Some(vec![variant_cp_ref]),
+            ..Default::default()
+        });
+        let variant = b.create_variant(variant_dl, true, None, Some(vec![fg_pr]));
+        let db = b.finish(EcuDataParams {
+            ecu_name: "TestEcu",
+            revision: "1",
+            version: "1.0.0",
+            variants: Some(vec![variant]),
+            ..Default::default()
+        });
+
+        let ecu_manager = new_ecu_manager(db);
+        let comparams = cda_interfaces::EcuManager::comparams(&ecu_manager).unwrap();
+        let Some(ComParamValue::Simple(value)) = comparams.get("CP_Test") else {
+            panic!("CP_Test missing or not a simple value");
+        };
+        assert_eq!(value.value, "2");
     }
 }
