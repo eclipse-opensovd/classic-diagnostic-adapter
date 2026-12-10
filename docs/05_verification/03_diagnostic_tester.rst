@@ -31,11 +31,11 @@ Diagnostic Tester
 
 .. testset:: Post-Update Deferred Communication
     :id: testset~deferred-post-update
-    :links: test~deferred-communication-config, test~deferred-post-update-apply, test~deferred-post-update-rollback, itest~deferred-post-update
+    :links: test~deferred-communication-config, test~deferred-post-update-apply, test~deferred-post-update-rollback, test~deferred-post-update-cleanup, test~post-update-cleanup-restores-state, test~post-update-failed-apply-restores-state, test~deferred-post-update-failed-update, test~post-update-enabled-activation-policy, itest~deferred-post-update
     :status: draft
 
-    Verifies that communication stays disabled after a database update apply or rollback
-    until it is reactivated.
+    Verifies deferred communication after successful updates, restoration of the previous
+    state after cleanup or failed updates, and activation under the configured init mode.
 
 .. testset:: Explicit Variant Detection
     :id: testset~variant-detection-explicit
