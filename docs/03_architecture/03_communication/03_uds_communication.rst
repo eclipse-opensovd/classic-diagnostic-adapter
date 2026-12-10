@@ -1020,6 +1020,8 @@ Functional Communication
        CAN and normal addressing).
     2. Resolves the CAN addressing of every expected ECU and the functional ID from one
        snapshot of the CAN topology. Unknown or undiscovered ECUs are reported as offline.
+       ECUs with extended addressing are reported as not supported, as the functional frame
+       is sent with normal addressing.
     3. Opens one ISO-TP socket per ECU on its physical request/response IDs without sending
        anything, so that no early response is missed.
     4. Sends the request once on the functional ID, using the same broadcast socket as the

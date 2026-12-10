@@ -21,19 +21,20 @@
 //! ISO-TP socket per expected ECU is opened on its (response, request) ID
 //! pair; each socket receives (and flow-controls) only its own ECU's answer.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use cda_interfaces::{
     DiagServiceError, HashMap, ServicePayload, util::uds_response_matches_request_sid,
 };
 
 use super::{
-    CanDiagGateway, DiscoveredAs,
+    CanDiagGateway, CanEcuAddressing, DiscoveredAs,
     connection::{CanEcuConnection, CanExchange},
     deadline_in,
     error::CanError,
     keepalive,
 };
+use crate::config::CanAddressingMode;
 
 /// Largest request that fits a classic-CAN ISO-TP single frame with normal
 /// addressing. Functional requests must not be segmented (ISO 15765-2): with
@@ -71,13 +72,11 @@ impl CanDiagGateway {
         // `CanDiagGateway::topology`).
         let (functional_id, targets) = {
             let topology = self.topology.read().await;
-            let targets: Vec<(u16, String, Option<CanEcuConnection>)> = expected_ecus
+            let targets: Vec<(u16, String, Option<Arc<CanEcuAddressing>>)> = expected_ecus
                 .into_iter()
                 .map(|(logical_addr, ecu_name)| {
-                    let conn = topology
-                        .connection(&ecu_name.to_lowercase())
-                        .map(CanEcuConnection::new);
-                    (logical_addr, ecu_name, conn)
+                    let addressing = topology.connection(&ecu_name.to_lowercase());
+                    (logical_addr, ecu_name, addressing)
                 })
                 .collect();
             (topology.functional_id(), targets)
@@ -86,15 +85,29 @@ impl CanDiagGateway {
         // 1. Listen first: open one ISO-TP socket per ECU before anything is
         //    sent, so no fast answer is missed.
         let mut listeners: Vec<(String, u16, CanExchange)> = Vec::new();
-        for (logical_addr, ecu_name, conn) in targets {
+        for (logical_addr, ecu_name, addressing) in targets {
             let key = ecu_name.to_lowercase();
-            let Some(conn) = conn else {
+            let Some(addressing) = addressing else {
                 results.insert(
                     ecu_name.clone(),
                     Err(DiagServiceError::EcuOffline(ecu_name)),
                 );
                 continue;
             };
+            // The functional frame goes out on the broadcast socket with normal
+            // addressing; an ECU with extended addressing would get it without
+            // its address-extension byte.
+            if let CanAddressingMode::Extended(_) = addressing.addressing_mode {
+                results.insert(
+                    ecu_name.clone(),
+                    Err(DiagServiceError::RequestNotSupported(format!(
+                        "Functional requests over CAN support normal addressing only, ECU \
+                         {ecu_name} uses extended addressing"
+                    ))),
+                );
+                continue;
+            }
+            let conn = CanEcuConnection::new(addressing);
             if !self
                 .is_ecu_discovered_by_name(&key, DiscoveredAs::from(&conn))
                 .await
@@ -350,6 +363,14 @@ mod tests {
     }
 
     fn gateway(ecus: &[(&str, u16, u32, u32)], discovered: Vec<&str>) -> CanDiagGateway {
+        gateway_with_mode(ecus, discovered, CanAddressingMode::Standard)
+    }
+
+    fn gateway_with_mode(
+        ecus: &[(&str, u16, u32, u32)],
+        discovered: Vec<&str>,
+        mode: CanAddressingMode,
+    ) -> CanDiagGateway {
         let mut connections = HashMap::default();
         let mut to_ecu = HashMap::default();
         let mut of_ecu = HashMap::default();
@@ -359,7 +380,7 @@ mod tests {
                 "test0".to_owned(),
                 CanId::try_from(*request).expect("valid CAN id"),
                 CanId::try_from(*response).expect("valid CAN id"),
-                CanAddressingMode::Standard,
+                mode,
             );
             let key = name.to_lowercase();
             to_ecu.insert(*logical, key.clone());
@@ -549,6 +570,31 @@ mod tests {
         assert!(matches!(
             results.get("ECU9"),
             Some(Err(DiagServiceError::EcuOffline(_)))
+        ));
+    }
+
+    /// [[ test~can-functional-rejects-extended-addressing, ECUs with extended addressing are rejected, test ]]
+    #[tokio::test]
+    async fn extended_addressing_ecus_are_rejected() {
+        // Known and discovered, but with extended addressing: rejected before any
+        // socket is opened, so the missing interface "test0" is never touched.
+        let gw = gateway_with_mode(
+            &[("ECU3", 0x1003, 0x720, 0x728)],
+            vec!["ECU3"],
+            CanAddressingMode::Extended(0x33),
+        );
+        let results = gw
+            .send_functional_can(
+                payload(&[0x10, 0x03]),
+                expected(&[(0x1003, "ECU3")]),
+                Duration::from_millis(10),
+                true,
+            )
+            .await
+            .expect("no error");
+        assert!(matches!(
+            results.get("ECU3"),
+            Some(Err(DiagServiceError::RequestNotSupported(_)))
         ));
     }
 }
