@@ -34,8 +34,9 @@ Diagnostic Tester
     :links: test~deferred-communication-config, test~deferred-post-update-apply, test~deferred-post-update-rollback, test~deferred-post-update-cleanup, test~post-update-cleanup-restores-state, test~post-update-failed-apply-restores-state, test~deferred-post-update-failed-update, test~post-update-enabled-activation-policy, itest~deferred-post-update
     :status: draft
 
-    Verifies deferred communication after successful updates, restoration of the previous
-    state after cleanup or failed updates, and activation under the configured init mode.
+    Verifies deferred communication after successful updates, restoration of previously enabled
+    or disabled communication after cleanup or returned errors, and activation under the
+    configured init mode.
 
 .. testset:: Explicit Variant Detection
     :id: testset~variant-detection-explicit
