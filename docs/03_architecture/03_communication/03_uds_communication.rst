@@ -1025,9 +1025,9 @@ Functional Communication
     4. Sends the request once on the functional ID, using the same broadcast socket as the
        functional tester present.
     5. Reads the response of every ECU in parallel within the response window (the full
-       timeout, or the short window when the positive response is suppressed). A response
-       pending NRC to the sent service restarts the wait with the full timeout; frames
-       answering another service are ignored.
+       timeout, or the short window when the positive response is suppressed). The first
+       frame answering the sent service is returned as it is, negative responses included;
+       frames answering another service are ignored.
     6. Returns one result per ECU. Silence is a timeout error only when a positive response
        is expected.
 

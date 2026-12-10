@@ -1063,9 +1063,8 @@ Functional Communication
       request is sent, and collect the responses in parallel.
     - When the positive response is suppressed, the CDA shall wait only for negative
       responses, within the same short window as for ``DoIP``.
-    - Unlike the ``DoIP`` path, a response pending NRC (0x78) to the sent service shall
-      restart the wait with the full timeout, so that the final response is returned.
-      Responses to other services shall be ignored.
+    - Responses to other services shall be ignored. The first response to the sent service
+      shall be returned as it is, also a response pending NRC (0x78).
     - ECUs that are unknown in the CAN topology or not discovered shall be reported as
       offline.
 
