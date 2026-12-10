@@ -245,7 +245,7 @@ async fn register_execution(
 )]
 /// [[ dimpl~post-update-deferred-communication, Post-update deferred communication handling, dimpl ]]
 /// Successful Apply or Rollback follows the configured post-update mode. Cleanup
-/// and failed operations release the lease without requesting activation.
+/// and operations returning errors release the lease without requesting activation.
 fn spawn_execution<S, R>(
     mode: ExecutionMode,
     execution_id: String,
@@ -276,8 +276,8 @@ fn spawn_execution<S, R>(
             );
         }
 
-        // Only a successful Apply/Rollback defers. A failed update or a Cleanup
-        // leaves communication as it found it.
+        // Only a successful Apply/Rollback defers; Cleanup and returned errors
+        // rely on the lease's release policy instead.
         let successful_update =
             result.is_ok() && matches!(mode, ExecutionMode::Apply | ExecutionMode::Rollback);
         let should_defer =
@@ -285,7 +285,7 @@ fn spawn_execution<S, R>(
         if should_defer {
             drop(disable_lease);
         } else {
-            // Cleanup and failures rely on release alone to restore the displaced state.
+            // Release attempts to resume a previously enabled transport; otherwise it settles disabled.
             if let Err(failure) = disable_lease.release().await {
                 tracing::error!(
                     execution_id = %execution_id,
