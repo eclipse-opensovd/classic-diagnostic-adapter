@@ -626,7 +626,9 @@ Post-Update Deferred Communication
     Runtime database updates acquire the communication lifecycle controller's exclusive disable lease
     before replacing vehicle data. When ``post_update_mode`` is ``Deferred``, a successful apply or rollback
     drops that lease without requesting transport resumption. The communication lifecycle therefore returns
-    to its deferred state while the registered ECU routes remain available.
+    to its deferred state while the registered ECU routes remain available. Cleanup and failed updates
+    release the lease without requesting activation, restoring the communication state displaced by the
+    lease. A successful apply or rollback in ``Enabled`` mode requests activation, subject to ``init_mode``.
 
     ECU-related requests are rejected with ``503 Service Unavailable`` and ``Retry-After`` while
     communication is disabled. Under ``init_mode = OnDemand``, such a request submits a new activation
