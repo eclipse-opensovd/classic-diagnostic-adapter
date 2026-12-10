@@ -783,6 +783,7 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                     timeout_ack: ecu.diagnostic_ack_timeout(),
                     ecu_name: ecu.ecu_name(),
                     repeat_request_count_transmission: ecu.repeat_request_count_transmission(),
+                    transport: None,
                 },
             )
         };

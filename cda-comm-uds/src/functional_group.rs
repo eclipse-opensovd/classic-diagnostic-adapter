@@ -16,8 +16,8 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use cda_interfaces::{
     DiagComm, DiagServiceError, DynamicPlugin, EcuGateway, EcuManager, EcuSecurity, HashMap,
-    HashMapExtensions, PayloadDecoder, ServicePayload, TransmissionParameters, UdsFunctionalGroup,
-    UdsTransport,
+    HashMapExtensions, PayloadDecoder, ServicePayload, TransmissionParameters, TransportType,
+    UdsFunctionalGroup, UdsTransport,
     datatypes::{ComponentDataInfo, ComponentOperationsInfo, RoutineSubfunctions},
     diagservices::{DiagServiceResponse, DiagServiceResponseType, UdsPayloadData},
     dlt_ctx,
@@ -207,6 +207,48 @@ impl<S: EcuGateway, T: UdsEcuDb + EcuSecurity> UdsManager<S, T> {
     }
 }
 
+impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
+    /// Builds the CAN group of a functional request from its `members`.
+    ///
+    /// The group has no gateway ECU, so its parameters must not depend on
+    /// the map order of the members: the response window is the longest
+    /// `timeout_default` (`CP_P6Max`) of all members, and the other
+    /// parameters come from the first member by name.
+    async fn can_group_info(&self, mut members: Vec<PendingEcuInfo>) -> Option<PerGatewayInfo> {
+        members.sort_unstable_by(|a, b| a.ecu_name.cmp(&b.ecu_name));
+        let first = self.ecus.get(&members.first()?.ecu_name)?;
+        let (mut uds_params, mut transmission_params) = Self::ecu_send_params(first).await;
+        transmission_params.transport = Some(TransportType::Can);
+        let (source_address, functional_address) = {
+            let first = first.read().await;
+            (first.tester_address(), first.logical_functional_address())
+        };
+        for member in &members {
+            if let Some(ecu) = self.ecus.get(&member.ecu_name) {
+                let timeout = ecu.read().await.timeout_default();
+                uds_params.timeout_default = uds_params.timeout_default.max(timeout);
+            }
+        }
+        Some(PerGatewayInfo {
+            uds_params,
+            transmission_params,
+            source_address,
+            functional_address,
+            // The keys only keep the members apart: CAN-only ECUs share the
+            // fallback logical address, and the CAN gateway takes each
+            // response's source address from its own topology.
+            ecus: (0u16..)
+                .zip(&members)
+                .map(|(key, member)| (key, member.ecu_name.clone()))
+                .collect(),
+            request_lock_keys: members
+                .into_iter()
+                .map(|member| member.request_lock_key)
+                .collect(),
+        })
+    }
+}
+
 #[async_trait]
 impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
     async fn get_functional_group_data_info(
@@ -351,9 +393,9 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
         let mut ecus_by_gateway: HashMap<u16, PerGatewayInfo> = HashMap::new();
         let mut ecu_infos_by_gateway = HashMap::<u16, HashMap<u16, PendingEcuInfo>>::new();
 
-        // CAN-only ECUs share the fallback logical address; put them into
-        // one extra group that is sent once on the CAN functional ID.
-        let mut can_group: Option<PerGatewayInfo> = None;
+        // ECUs bound to CAN are sent once on the CAN functional ID, whatever
+        // DoIP addressing their database carries.
+        let mut can_members: Vec<PendingEcuInfo> = Vec::new();
 
         for ecu_name in &ecu_list {
             if let Some(ecu) = self.ecus.get(ecu_name) {
@@ -379,38 +421,37 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
                 let request_lock_key = ecu_lock.request_lock_key();
                 drop(ecu_lock);
 
-                if request_lock_key.starts_with("can:") {
-                    if can_group.is_none() {
-                        let (uds_params, transmission_params) = Self::ecu_send_params(ecu).await;
-                        can_group = Some(PerGatewayInfo {
-                            uds_params,
-                            transmission_params,
-                            source_address: tester_addr,
-                            functional_address: func_addr,
-                            ecus: HashMap::new(),
-                            request_lock_keys: Vec::new(),
+                if self.gateway.ecu_transport(ecu_name).await == Some(TransportType::Can) {
+                    if can_members
+                        .iter()
+                        .any(|member| member.request_lock_key == request_lock_key)
+                    {
+                        tracing::error!(
+                            ecu_name = %ecu_name,
+                            functional_group = %functional_group,
+                            request_lock_key = %request_lock_key,
+                            "Multiple online CAN ECUs with the same addressing detected for \
+                            functional group request. Only using the first one."
+                        );
+                        result_map.lock().await.insert(
+                            ecu_name.clone(),
+                            Err(DiagServiceError::ResourceError(format!(
+                                "ECU {ecu_name} is online, but another ECU with the same CAN \
+                                 addressing exists and is online."
+                            ))),
+                        );
+                    } else {
+                        can_members.push(PendingEcuInfo {
+                            ecu_name: ecu_name.clone(),
+                            request_lock_key,
                         });
-                    }
-                    if let Some(info) = can_group.as_mut() {
-                        if info.request_lock_keys.contains(&request_lock_key) {
-                            result_map.lock().await.insert(
-                                ecu_name.clone(),
-                                Err(DiagServiceError::ResourceError(format!(
-                                    "ECU {ecu_name} is online, but another ECU with the same CAN \
-                                     IDs exists and is online."
-                                ))),
-                            );
-                        } else {
-                            let key = u16::try_from(info.ecus.len()).unwrap_or(u16::MAX);
-                            info.ecus.insert(key, ecu_name.clone());
-                            info.request_lock_keys.push(request_lock_key);
-                        }
                     }
                     continue;
                 }
 
                 if gateway_addr == logical_addr {
-                    let (uds_params, transmission_params) = Self::ecu_send_params(ecu).await;
+                    let (uds_params, mut transmission_params) = Self::ecu_send_params(ecu).await;
+                    transmission_params.transport = Some(TransportType::DoIP);
                     if let Some(_old) = ecus_by_gateway.insert(
                         gateway_addr,
                         PerGatewayInfo {
@@ -469,9 +510,13 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
             }
         }
 
+        let can_group = self.can_group_info(can_members).await;
+
         tracing::debug!(
             functional_group = %functional_group,
-            gateway_count = ecus_by_gateway.len(),
+            gateway_count = ecus_by_gateway
+                .len()
+                .saturating_add(usize::from(can_group.is_some())),
             total_ecus = ecu_list.len(),
             "Sending functional request to gateways"
         );
@@ -603,7 +648,7 @@ mod tests {
     use cda_interfaces::{
         DiagCommType, DiagServiceError, EcuAddresses, EcuRuntimeState, FunctionalTransport,
         HashMap, HashMapExtensions, NetworkTopology, PhysicalTransport, ServicePayload,
-        TransmissionParameters, TransportResponse,
+        TransmissionParameters, TransportResponse, TransportType,
         datatypes::FaultConfig,
         request_authorization::{RequestLockContext, RequestLockProvider, UdsRequestTarget},
     };
@@ -619,12 +664,17 @@ mod tests {
     const GATEWAY_KEY: &str = "a-gateway";
     const CHILD_KEY: &str = "z-child";
 
+    /// Transport and expected ECU names of one functional send.
+    type SentRequest = (Option<TransportType>, Vec<String>);
+
     #[derive(Clone)]
     struct RecordingGateway {
         functional_sends: Arc<AtomicUsize>,
         functional_responses: Vec<(String, Result<ServicePayload, DiagServiceError>)>,
-        /// ECU names expected by each functional send.
-        sent_to: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+        /// Transport and ECU names of each functional send.
+        sent_to: Arc<std::sync::Mutex<Vec<SentRequest>>>,
+        /// Transport each ECU is bound to.
+        ecu_transports: HashMap<String, TransportType>,
     }
 
     impl PhysicalTransport for RecordingGateway {
@@ -650,7 +700,7 @@ mod tests {
     impl FunctionalTransport for RecordingGateway {
         fn send_functional(
             &self,
-            _transmission_params: TransmissionParameters,
+            transmission_params: TransmissionParameters,
             _message: ServicePayload,
             expected_ecu_logical_addrs: HashMap<u16, String>,
             _timeout: Duration,
@@ -664,7 +714,10 @@ mod tests {
             self.functional_sends.fetch_add(1, Ordering::SeqCst);
             let mut targets: Vec<String> = expected_ecu_logical_addrs.into_values().collect();
             targets.sort();
-            self.sent_to.lock().expect("targets lock").push(targets);
+            self.sent_to
+                .lock()
+                .expect("targets lock")
+                .push((transmission_params.transport, targets));
             std::future::ready(Ok(self.functional_responses.iter().cloned().collect()))
         }
     }
@@ -675,6 +728,13 @@ mod tests {
             _logical_address: u16,
         ) -> impl Future<Output = Option<String>> + Send {
             std::future::ready(None)
+        }
+
+        fn ecu_transport(
+            &self,
+            ecu_name: &str,
+        ) -> impl Future<Output = Option<TransportType>> + Send {
+            std::future::ready(self.ecu_transports.get(ecu_name).copied())
         }
     }
 
@@ -704,6 +764,7 @@ mod tests {
                 functional_sends: Arc::new(AtomicUsize::new(0)),
                 functional_responses: Vec::new(),
                 sent_to: Arc::default(),
+                ecu_transports: HashMap::new(),
             },
             data_transfers: Arc::new(Mutex::new(HashMap::new())),
             ecu_semaphores: Arc::new(Mutex::new(HashMap::new())),
@@ -730,6 +791,7 @@ mod tests {
             timeout_ack: Duration::from_millis(10),
             ecu_name: "gateway".to_owned(),
             repeat_request_count_transmission: 0,
+            transport: None,
         }
     }
 
@@ -1067,6 +1129,10 @@ mod tests {
             ("rear".to_owned(), can_ecu("can:0x7E1@0x7E9")),
             ("rear_twin".to_owned(), can_ecu("can:0x7E1@0x7E9")),
         ]));
+        manager.gateway.ecu_transports = ["front", "rear", "rear_twin"]
+            .into_iter()
+            .map(|name| (name.to_owned(), TransportType::Can))
+            .collect();
         let sends = Arc::clone(&manager.gateway.functional_sends);
         let targets = Arc::clone(&manager.gateway.sent_to);
         let plugin: DynamicPlugin = Box::new("caller".to_owned());
@@ -1083,9 +1149,10 @@ mod tests {
 
         assert_eq!(sends.load(Ordering::SeqCst), 1);
         let targets = targets.lock().unwrap();
-        let [sent] = targets.as_slice() else {
+        let [(transport, sent)] = targets.as_slice() else {
             panic!("expected one functional send, got {}", targets.len());
         };
+        assert_eq!(*transport, Some(TransportType::Can));
         // Which of the twins is sent depends on map order; the other is rejected.
         assert_eq!(sent.len(), 2);
         assert!(sent.contains(&"front".to_owned()));
@@ -1096,7 +1163,73 @@ mod tests {
         };
         assert!(matches!(
             results.get(rejected),
-            Some(Err(DiagServiceError::ResourceError(message))) if message.contains("same CAN IDs")
+            Some(Err(DiagServiceError::ResourceError(message)))
+                if message.contains("same CAN addressing")
         ));
+    }
+
+    /// A group with a `DoIP` gateway, its child and two ECUs bound to CAN is
+    /// sent twice: once to the `DoIP` gateway and once on CAN. The CAN group
+    /// is built from the bound transport, also for an ECU whose database
+    /// carries `DoIP` addressing, and the results of both sends are merged.
+    ///
+    /// [[ test~uds-functional-mixed-group, Mixed `DoIP` and CAN functional group, test ]]
+    #[tokio::test]
+    async fn mixed_group_is_sent_on_both_transports() {
+        let mut manager = manager();
+        let member = |logical: u16, gateway: u16, key: &str| {
+            RwLock::new(
+                TestEcuDb::new()
+                    .with_functional_group("Group", key)
+                    .with_logical_addresses(logical, gateway),
+            )
+        };
+        manager.ecus = Arc::new(HashMap::from_iter([
+            ("functional".to_owned(), RwLock::new(TestEcuDb::new())),
+            ("gateway".to_owned(), member(0x10, 0x10, "logical:0x10")),
+            ("child".to_owned(), member(0x11, 0x10, "logical:0x11")),
+            // DoIP addressing in its database, but bound to CAN.
+            ("pinned".to_owned(), member(0x20, 0x20, "logical:0x20")),
+            ("can_only".to_owned(), member(0x0, 0x0, "can:0x7E0@0x7E8")),
+        ]));
+        manager.gateway.ecu_transports = HashMap::from_iter([
+            ("pinned".to_owned(), TransportType::Can),
+            ("can_only".to_owned(), TransportType::Can),
+        ]);
+        manager.gateway.functional_responses = ["gateway", "child", "pinned", "can_only"]
+            .into_iter()
+            .map(|name| (name.to_owned(), Ok(response(vec![0x50, 0x03]))))
+            .collect();
+        let targets = Arc::clone(&manager.gateway.sent_to);
+        let plugin: DynamicPlugin = Box::new("caller".to_owned());
+
+        let results = manager
+            .send_functional_group(
+                "Group",
+                DiagComm::new("extended", DiagCommType::Modes),
+                &plugin,
+                None,
+                false,
+            )
+            .await;
+
+        let mut sends = targets.lock().unwrap().clone();
+        sends.sort_by_key(|(transport, _)| *transport == Some(TransportType::Can));
+        assert_eq!(
+            sends,
+            [
+                (
+                    Some(TransportType::DoIP),
+                    vec!["child".to_owned(), "gateway".to_owned()]
+                ),
+                (
+                    Some(TransportType::Can),
+                    vec!["can_only".to_owned(), "pinned".to_owned()]
+                ),
+            ]
+        );
+        let mut answered: Vec<_> = results.keys().cloned().collect();
+        answered.sort();
+        assert_eq!(answered, ["can_only", "child", "gateway", "pinned"]);
     }
 }

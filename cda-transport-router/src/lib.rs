@@ -311,41 +311,46 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> FunctionalT
         expect_positive_response: bool,
     ) -> Result<HashMap<String, Result<ServicePayload, DiagServiceError>>, DiagServiceError> {
         self.ensure_communication_active().await?;
-        // All ECUs of one group share a transport; the group's ECU decides.
-        let use_can = self.can_gateway.is_some()
-            && (self.doip_gateway.is_none()
-                || matches!(
-                    self.resolve_transport(&transmission_params.ecu_name).await,
-                    Ok(TransportType::Can)
-                ));
-
-        if use_can && let Some(ref can) = self.can_gateway {
-            return can
-                .send_functional(
-                    transmission_params,
-                    message,
-                    expected_ecu_logical_addrs,
-                    timeout,
-                    expect_positive_response,
-                )
-                .await;
+        // The caller groups the ECUs by transport and names it for the whole
+        // group, so no ECU is looked up (or probed) here.
+        let Some(transport) = transmission_params.transport else {
+            return Err(DiagServiceError::RequestNotSupported(
+                "Functional request without a transport".to_owned(),
+            ));
+        };
+        let not_configured = || {
+            DiagServiceError::EcuOffline(format!(
+                "No {transport:?} transport configured for functional request"
+            ))
+        };
+        match transport {
+            TransportType::Can => {
+                self.can_gateway
+                    .as_ref()
+                    .ok_or_else(not_configured)?
+                    .send_functional(
+                        transmission_params,
+                        message,
+                        expected_ecu_logical_addrs,
+                        timeout,
+                        expect_positive_response,
+                    )
+                    .await
+            }
+            TransportType::DoIP => {
+                self.doip_gateway
+                    .as_ref()
+                    .ok_or_else(not_configured)?
+                    .send_functional(
+                        transmission_params,
+                        message,
+                        expected_ecu_logical_addrs,
+                        timeout,
+                        expect_positive_response,
+                    )
+                    .await
+            }
         }
-
-        if let Some(ref doip) = self.doip_gateway {
-            return doip
-                .send_functional(
-                    transmission_params,
-                    message,
-                    expected_ecu_logical_addrs,
-                    timeout,
-                    expect_positive_response,
-                )
-                .await;
-        }
-
-        Err(DiagServiceError::EcuOffline(
-            "No transport configured for functional request".to_owned(),
-        ))
     }
 }
 
@@ -395,6 +400,14 @@ impl<D: EcuGateway + TransportProbe, C: EcuGateway + TransportProbe> NetworkTopo
             return Some(addr);
         }
         self.can_ecu_network_address(&ecu_name).await
+    }
+
+    async fn ecu_transport(&self, ecu_name: &str) -> Option<TransportType> {
+        let ecu_name = ecu_name.to_lowercase();
+        if let Some(&pinned) = self.transport_overrides.get(&ecu_name) {
+            return Some(pinned);
+        }
+        self.ecu_bindings.read().await.get(&ecu_name).copied()
     }
 }
 
@@ -886,13 +899,15 @@ mod tests {
 
     async fn send_functional_for(
         router: &DiagnosticTransportRouter<FakeGateway, FakeGateway>,
-        ecu_name: &str,
+        transport: Option<TransportType>,
     ) -> Result<HashMap<String, Result<ServicePayload, DiagServiceError>>, DiagServiceError> {
         let params = TransmissionParameters {
             gateway_address: 0x1000,
             timeout_ack: Duration::from_millis(100),
-            ecu_name: ecu_name.to_owned(),
+            // Pinned to CAN in some tests: the router must not look it up.
+            ecu_name: "ecu_a".to_owned(),
             repeat_request_count_transmission: 0,
+            transport,
         };
         let payload = ServicePayload {
             data: vec![0x3E, 0x80],
@@ -912,86 +927,107 @@ mod tests {
             .await
     }
 
-    /// Without a `DoIP` gateway, functional requests go to the CAN gateway.
-    ///
-    /// [[ test~router-functional-can-only, Functional request in CAN-only operation, test ]]
-    #[tokio::test]
-    async fn functional_request_goes_to_can_when_it_is_the_only_transport() {
-        let can = FakeGateway::new(false);
-        let router = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
-            .with_can(can.clone());
-        router.enable().await.expect("enable router");
-
-        let result = send_functional_for(&router, "ecu_a").await;
-
-        assert!(result.expect("CAN gateway accepts the request").is_empty());
-        assert_eq!(can.functional_calls.load(Ordering::Relaxed), 1);
-    }
-
-    /// With both gateways, a group whose ECU is reached over CAN goes to the
-    /// CAN gateway only.
-    ///
-    /// [[ test~router-functional-can-ecu, Functional request for a CAN ECU with both transports, test ]]
-    #[tokio::test]
-    async fn functional_request_goes_to_can_for_a_can_ecu() {
-        let doip = FakeGateway::new(false);
-        let can = FakeGateway::new(false);
-        let router = DiagnosticTransportRouter::new(HashMap::from_iter([(
+    fn router_with_both(
+        doip: &FakeGateway,
+        can: &FakeGateway,
+    ) -> DiagnosticTransportRouter<FakeGateway, FakeGateway> {
+        DiagnosticTransportRouter::new(HashMap::from_iter([(
             "ecu_a".to_owned(),
             TransportType::Can,
         )]))
         .with_doip(doip.clone())
-        .with_can(can.clone());
+        .with_can(can.clone())
+    }
+
+    /// A functional request for CAN goes to the CAN gateway only.
+    ///
+    /// [[ test~router-functional-to-can, Functional request for CAN goes to the CAN gateway, test ]]
+    #[tokio::test]
+    async fn functional_request_for_can_goes_to_can() {
+        let doip = FakeGateway::new(false);
+        let can = FakeGateway::new(false);
+        let router = router_with_both(&doip, &can);
         router.enable().await.expect("enable router");
 
-        let result = send_functional_for(&router, "ecu_a").await;
+        let result = send_functional_for(&router, Some(TransportType::Can)).await;
 
         assert!(result.expect("CAN gateway accepts the request").is_empty());
         assert_eq!(can.functional_calls.load(Ordering::Relaxed), 1);
         assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 0);
     }
 
-    /// With both gateways, a group whose ECU is not reached over CAN stays on
-    /// `DoIP`.
+    /// A functional request for `DoIP` goes to the `DoIP` gateway only, even
+    /// when the ECU named in the parameters is pinned to CAN.
     ///
-    /// [[ test~router-functional-doip-ecu, Functional request for a non-CAN ECU with both transports, test ]]
+    /// [[ test~router-functional-to-doip, Functional request for `DoIP` goes to the `DoIP` gateway, test ]]
     #[tokio::test]
-    async fn functional_request_goes_to_doip_when_the_ecu_is_not_on_can() {
+    async fn functional_request_for_doip_goes_to_doip() {
         let doip = FakeGateway::new(false);
         let can = FakeGateway::new(false);
-        let router = DiagnosticTransportRouter::new(HashMap::default())
-            .with_doip(doip.clone())
-            .with_can(can.clone());
+        let router = router_with_both(&doip, &can);
         router.enable().await.expect("enable router");
 
-        let result = send_functional_for(&router, "ecu_a").await;
+        let result = send_functional_for(&router, Some(TransportType::DoIP)).await;
 
         assert!(result.expect("DoIP gateway accepts the request").is_empty());
         assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 1);
         assert_eq!(can.functional_calls.load(Ordering::Relaxed), 0);
     }
 
-    /// Functional requests fail without any gateway and while communication
-    /// is disabled.
+    /// Functional requests fail without a transport, without a gateway for
+    /// the transport and while communication is disabled. No other gateway
+    /// is used instead.
     ///
     /// [[ test~router-functional-unavailable, Functional request without transport or while disabled, test ]]
     #[tokio::test]
     async fn functional_request_fails_without_transport_or_while_disabled() {
-        let empty = DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default());
-        empty.enable().await.expect("enable router");
+        let doip = FakeGateway::new(false);
+        let doip_only =
+            DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
+                .with_doip(doip.clone());
+        doip_only.enable().await.expect("enable router");
         assert!(matches!(
-            send_functional_for(&empty, "ecu_a").await,
+            send_functional_for(&doip_only, Some(TransportType::Can)).await,
             Err(DiagServiceError::EcuOffline(_))
         ));
+        assert!(matches!(
+            send_functional_for(&doip_only, None).await,
+            Err(DiagServiceError::RequestNotSupported(_))
+        ));
+        assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 0);
 
         let can = FakeGateway::new(false);
         let disabled =
             DiagnosticTransportRouter::<FakeGateway, FakeGateway>::new(HashMap::default())
                 .with_can(can.clone());
         assert!(matches!(
-            send_functional_for(&disabled, "ecu_a").await,
+            send_functional_for(&disabled, Some(TransportType::Can)).await,
             Err(DiagServiceError::CommunicationDisabled(_))
         ));
         assert_eq!(can.functional_calls.load(Ordering::Relaxed), 0);
+    }
+
+    /// The transport of an ECU comes from its override or binding, without
+    /// probing or binding the ECU.
+    ///
+    /// [[ test~router-ecu-transport, Bound transport of an ECU without probing, test ]]
+    #[tokio::test]
+    async fn ecu_transport_reports_override_and_binding_only() {
+        let doip = FakeGateway::new(false);
+        let can = FakeGateway::new(false);
+        let router = router_with_both(&doip, &can);
+
+        assert_eq!(
+            router.ecu_transport("ECU_A").await,
+            Some(TransportType::Can)
+        );
+        assert_eq!(router.ecu_transport("ecu_b").await, None);
+        assert!(router.ecu_bindings.read().await.is_empty());
+
+        router.bind("ecu_b", TransportType::DoIP).await;
+        assert_eq!(
+            router.ecu_transport("ecu_b").await,
+            Some(TransportType::DoIP)
+        );
     }
 }

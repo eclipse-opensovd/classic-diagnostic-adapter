@@ -212,6 +212,8 @@ pub(crate) struct TestEcuDb {
     functional_groups: Vec<String>,
     /// Overrides the request lock key, e.g. a `can:` key of a CAN-only ECU.
     request_lock_key: Option<String>,
+    /// Overrides the logical address and the logical gateway address.
+    logical_addresses: Option<(u16, u16)>,
 }
 
 fn default_test_status() -> EcuState {
@@ -252,6 +254,7 @@ impl TestEcuDb {
             runtime_state: EcuRuntimeState::new(),
             functional_groups: Vec::new(),
             request_lock_key: None,
+            logical_addresses: None,
         }
     }
 
@@ -273,6 +276,7 @@ impl TestEcuDb {
             runtime_state: EcuRuntimeState::new(),
             functional_groups: Vec::new(),
             request_lock_key: None,
+            logical_addresses: None,
         }
     }
 
@@ -298,6 +302,7 @@ impl TestEcuDb {
             runtime_state: EcuRuntimeState::new(),
             functional_groups: Vec::new(),
             request_lock_key: None,
+            logical_addresses: None,
         }
     }
 
@@ -322,6 +327,7 @@ impl TestEcuDb {
             runtime_state: EcuRuntimeState::new(),
             functional_groups: Vec::new(),
             request_lock_key: None,
+            logical_addresses: None,
         }
     }
 
@@ -349,6 +355,7 @@ impl TestEcuDb {
             runtime_state: EcuRuntimeState::new(),
             functional_groups: Vec::new(),
             request_lock_key: None,
+            logical_addresses: None,
         }
     }
 
@@ -385,10 +392,12 @@ impl EcuAddresses for TestEcuDb {
         0x0E00
     }
     fn logical_address(&self) -> u16 {
-        0x0001
+        self.logical_addresses
+            .map_or(0x0001, |(logical, _)| logical)
     }
     fn logical_gateway_address(&self) -> u16 {
-        0x0000
+        self.logical_addresses
+            .map_or(0x0000, |(_, gateway)| gateway)
     }
     fn logical_functional_address(&self) -> u16 {
         0xFFFF
@@ -619,6 +628,12 @@ impl TestEcuDb {
     pub fn with_functional_group(mut self, group: &str, request_lock_key: &str) -> Self {
         self.functional_groups.push(group.to_owned());
         self.request_lock_key = Some(request_lock_key.to_owned());
+        self
+    }
+
+    /// Sets the logical address and the logical gateway address.
+    pub fn with_logical_addresses(mut self, logical: u16, gateway: u16) -> Self {
+        self.logical_addresses = Some((logical, gateway));
         self
     }
 

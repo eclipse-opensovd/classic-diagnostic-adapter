@@ -24,11 +24,13 @@
 use std::{sync::Arc, time::Duration};
 
 use cda_interfaces::{
-    DiagServiceError, HashMap, ServicePayload, util::uds_response_matches_request_sid,
+    DiagServiceError, EcuConnectivityHandler, HashMap, ServicePayload, functional_response_window,
+    record_functional_silence, util::tracing::UdsHex,
 };
+use tracing::Instrument as _;
 
 use super::{
-    CanDiagGateway, CanEcuAddressing, DiscoveredAs,
+    CanDiagGateway, CanEcuAddressing, DiscoveredAs, check_answer_or_report,
     connection::{CanEcuConnection, CanExchange},
     deadline_in,
     error::CanError,
@@ -41,19 +43,21 @@ use crate::config::CanAddressingMode;
 /// several receivers there is no single peer to send the flow control.
 const MAX_FUNCTIONAL_PAYLOAD: usize = 7;
 
-/// Window to collect negative responses when the request suppresses the
-/// positive one (same value as the `DoIP` gateway).
-const SUPPRESS_POSITIVE_RESPONSE_TIMEOUT: Duration = Duration::from_millis(500);
-
 /// Result map returned by a functional send, keyed by ECU name.
 type FunctionalResults = HashMap<String, Result<ServicePayload, DiagServiceError>>;
+
+/// An expected ECU and, if the CAN topology knows it, its addressing and
+/// logical address.
+type FunctionalTarget = (String, Option<(Arc<CanEcuAddressing>, u16)>);
 
 impl CanDiagGateway {
     /// Sends `message` once on the functional CAN ID and collects the
     /// physical responses of all `expected_ecus` concurrently.
     ///
-    /// Only the ECU names in `expected_ecus` are used; the logical-address
-    /// keys are echoed back as the response source address.
+    /// Only the ECU names in `expected_ecus` are used; the source address of
+    /// each response is the ECU's logical address from the CAN topology.
+    /// Like on `DoIP`, ECUs that are unknown or not discovered are skipped,
+    /// and every silent ECU is handled by [`record_functional_silence`].
     pub(super) async fn send_functional_can(
         &self,
         message: ServicePayload,
@@ -67,31 +71,102 @@ impl CanDiagGateway {
         }
         validate_functional_payload(&message.data)?;
 
-        // Resolve the addressing of every expected ECU and the functional ID
-        // under one topology guard, then release it before any bus I/O (see
-        // `CanDiagGateway::topology`).
-        let (functional_id, targets) = {
-            let topology = self.topology.read().await;
-            let targets: Vec<(u16, String, Option<Arc<CanEcuAddressing>>)> = expected_ecus
-                .into_iter()
-                .map(|(logical_addr, ecu_name)| {
-                    let addressing = topology.connection(&ecu_name.to_lowercase());
-                    (logical_addr, ecu_name, addressing)
-                })
-                .collect();
-            (topology.functional_id(), targets)
-        };
+        let (functional_id, targets) = self.functional_targets(&expected_ecus).await;
 
         // 1. Listen first: open one ISO-TP socket per ECU before anything is
         //    sent, so no fast answer is missed.
-        let mut listeners: Vec<(String, u16, CanExchange)> = Vec::new();
-        for (logical_addr, ecu_name, addressing) in targets {
-            let key = ecu_name.to_lowercase();
-            let Some(addressing) = addressing else {
-                results.insert(
-                    ecu_name.clone(),
-                    Err(DiagServiceError::EcuOffline(ecu_name)),
-                );
+        let listeners = self.open_functional_listeners(targets, &mut results).await;
+
+        if !listeners.is_empty() {
+            // 2. Send the request once on the functional broadcast ID, on the
+            //    same socket kind as the keep-alive broadcast.
+            let sent_sid = message.data.first().copied().unwrap_or_default();
+            let socket = keepalive::open_broadcast_socket(&self.interface, functional_id)
+                .map_err(|e| DiagServiceError::SendFailed(e.to_string()))?;
+            tracing::debug!(
+                functional_id = %functional_id,
+                request_sid = format_args!("{sent_sid:#04x}"),
+                data = %UdsHex::new(&message.data),
+                expected_ecus = listeners.len(),
+                "Sending CAN functional request"
+            );
+            socket.write_packet(&message.data).await.map_err(|e| {
+                DiagServiceError::SendFailed(format!(
+                    "Failed to send functional request on {functional_id}: {e}"
+                ))
+            })?;
+
+            // 3. Collect all answers in parallel.
+            let window = functional_response_window(timeout, expect_positive_response);
+            let tester_address = message.source_address;
+            let connectivity_handler = self.connectivity_handler.as_ref();
+            let waits = listeners
+                .into_iter()
+                .map(|(ecu_name, logical_addr, exchange)| {
+                    let span =
+                        tracing::debug_span!("can_functional_response", ecu_name = %ecu_name);
+                    async move {
+                        let response = wait_for_functional_response(
+                            &exchange,
+                            connectivity_handler,
+                            &ecu_name,
+                            sent_sid,
+                            window,
+                            logical_addr,
+                            tester_address,
+                        )
+                        .await;
+                        (ecu_name, response)
+                    }
+                    .instrument(span)
+                });
+            for (ecu_name, response) in futures::future::join_all(waits).await {
+                record_response(&mut results, ecu_name, response);
+            }
+        }
+
+        record_functional_silence(&mut results, &expected_ecus, expect_positive_response);
+        Ok(results)
+    }
+
+    /// Resolves the addressing and logical address of every expected ECU and
+    /// the functional ID under one topology guard, then releases it before
+    /// any bus I/O (see `CanDiagGateway::topology`).
+    async fn functional_targets(
+        &self,
+        expected_ecus: &HashMap<u16, String>,
+    ) -> (cda_interfaces::CanId, Vec<FunctionalTarget>) {
+        let topology = self.topology.read().await;
+        let targets = expected_ecus
+            .values()
+            .map(|ecu_name| {
+                let key = ecu_name.to_lowercase();
+                // CAN-only databases leave the logical address unresolved
+                // (0x0000), so the topology does not register it.
+                let target = topology.connection(&key).map(|addressing| {
+                    (
+                        addressing,
+                        topology.logical_address_for_ecu(&key).unwrap_or_default(),
+                    )
+                });
+                (ecu_name.clone(), target)
+            })
+            .collect();
+        (topology.functional_id(), targets)
+    }
+
+    /// Opens a listening ISO-TP socket for every target that can answer.
+    ///
+    /// Unknown and undiscovered ECUs are skipped, like on `DoIP`. ECUs with
+    /// extended addressing and failed sockets get an error in `results`.
+    async fn open_functional_listeners(
+        &self,
+        targets: Vec<FunctionalTarget>,
+        results: &mut FunctionalResults,
+    ) -> Vec<(String, u16, CanExchange)> {
+        let mut listeners = Vec::new();
+        for (ecu_name, target) in targets {
+            let Some((addressing, logical_addr)) = target else {
                 continue;
             };
             // The functional frame goes out on the broadcast socket with normal
@@ -109,13 +184,9 @@ impl CanDiagGateway {
             }
             let conn = CanEcuConnection::new(addressing);
             if !self
-                .is_ecu_discovered_by_name(&key, DiscoveredAs::from(&conn))
+                .is_ecu_discovered_by_name(&ecu_name.to_lowercase(), DiscoveredAs::from(&conn))
                 .await
             {
-                results.insert(
-                    ecu_name.clone(),
-                    Err(DiagServiceError::EcuOffline(ecu_name)),
-                );
                 continue;
             }
             match conn.open_listener() {
@@ -125,47 +196,7 @@ impl CanDiagGateway {
                 }
             }
         }
-        if listeners.is_empty() {
-            return Ok(results);
-        }
-
-        // 2. Send the request once on the functional broadcast ID, on the same
-        //    socket kind as the keep-alive broadcast.
-        let socket = keepalive::open_broadcast_socket(&self.interface, functional_id)
-            .map_err(|e| DiagServiceError::SendFailed(e.to_string()))?;
-        tracing::debug!(
-            functional_id = %functional_id,
-            data = %hex::encode(&message.data),
-            expected_ecus = listeners.len(),
-            "Sending CAN functional request"
-        );
-        socket.write_packet(&message.data).await.map_err(|e| {
-            DiagServiceError::SendFailed(format!(
-                "Failed to send functional request on {functional_id}: {e}"
-            ))
-        })?;
-
-        // 3. Collect all answers in parallel.
-        let window = response_window(timeout, expect_positive_response);
-        let sent_sid = message.data.first().copied().unwrap_or_default();
-        let tester_address = message.source_address;
-        let waits = listeners
-            .into_iter()
-            .map(|(ecu_name, logical_addr, exchange)| async move {
-                let response = wait_for_functional_response(
-                    &exchange,
-                    sent_sid,
-                    window,
-                    logical_addr,
-                    tester_address,
-                )
-                .await;
-                (ecu_name, response)
-            });
-        for (ecu_name, response) in futures::future::join_all(waits).await {
-            record_response(&mut results, ecu_name, response, expect_positive_response);
-        }
-        Ok(results)
+        listeners
     }
 }
 
@@ -181,52 +212,28 @@ fn validate_functional_payload(data: &[u8]) -> Result<(), DiagServiceError> {
     Ok(())
 }
 
-/// How long to wait for the first answer: the full `timeout` when a positive
-/// answer is expected, otherwise only the window for negative answers.
-fn response_window(timeout: Duration, expect_positive_response: bool) -> Duration {
-    if expect_positive_response {
-        timeout
-    } else {
-        SUPPRESS_POSITIVE_RESPONSE_TIMEOUT
-    }
-}
-
-/// What to do with one frame read for a functional request.
-#[derive(Debug, PartialEq, Eq)]
-enum FrameAction {
-    /// The frame belongs to another request on the shared bus (e.g. a late
-    /// `7F 3E 12` for the keep-alive): drop it and keep waiting.
-    Foreign,
-    /// The final answer of the ECU to our request.
-    Answer,
-}
-
-/// Classifies `data` read on an ECU's exchange for the request `sent_sid`.
-fn classify_frame(data: &[u8], sent_sid: u8) -> FrameAction {
-    if uds_response_matches_request_sid(sent_sid, data) {
-        FrameAction::Answer
-    } else {
-        FrameAction::Foreign
-    }
-}
-
-/// Stores the outcome of one ECU. Silence is only an error when a positive
-/// answer was expected.
+/// Stores the outcome of one ECU and logs it like the `DoIP` gateway.
+/// A silent ECU gets no entry here; [`record_functional_silence`] decides.
 fn record_response(
     results: &mut FunctionalResults,
     ecu_name: String,
     response: Result<Option<ServicePayload>, DiagServiceError>,
-    expect_positive_response: bool,
 ) {
     match response {
         Ok(Some(payload)) => {
+            tracing::debug!(
+                ecu_name = %ecu_name,
+                source_addr = payload.source_address,
+                "Received functional response"
+            );
             results.insert(ecu_name, Ok(payload));
-        }
-        Ok(None) if expect_positive_response => {
-            results.insert(ecu_name, Err(DiagServiceError::Timeout));
         }
         Ok(None) => {}
         Err(e) => {
+            tracing::debug!(
+                ecu_name = %ecu_name,
+                "Error receiving functional response: {e}"
+            );
             results.insert(ecu_name, Err(e));
         }
     }
@@ -253,11 +260,14 @@ impl ResponseSource for CanExchange {
 
 /// Reads one ECU's answer to a functional request.
 ///
-/// Frames that do not answer `sent_sid` are dropped (shared bus). The first
+/// Frames that do not answer `sent_sid` are dropped (shared bus), but still
+/// reported as a reply of `ecu_name`, like on the physical path. The first
 /// frame that answers it is returned as it is, negative responses included.
 /// `Ok(None)` means the ECU stayed silent within `window`.
 async fn wait_for_functional_response(
     source: &impl ResponseSource,
+    connectivity_handler: &dyn EcuConnectivityHandler,
+    ecu_name: &str,
     sent_sid: u8,
     window: Duration,
     ecu_address: u16,
@@ -267,14 +277,8 @@ async fn wait_for_functional_response(
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         match source.read_response(remaining).await {
-            Ok(data) => match classify_frame(&data, sent_sid) {
-                FrameAction::Foreign => {
-                    tracing::debug!(
-                        data = %hex::encode(&data),
-                        "Dropping frame not answering the functional request"
-                    );
-                }
-                FrameAction::Answer => {
+            Ok(data) => {
+                if check_answer_or_report(connectivity_handler, ecu_name, sent_sid, &data).await {
                     return Ok(Some(ServicePayload {
                         data,
                         source_address: ecu_address,
@@ -283,7 +287,7 @@ async fn wait_for_functional_response(
                         new_security: None,
                     }));
                 }
-            },
+            }
             Err(CanError::Timeout) => return Ok(None),
             Err(e) => return Err(DiagServiceError::NoResponse(e.to_string())),
         }
@@ -297,13 +301,10 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use cda_interfaces::CanId;
+    use cda_interfaces::{CanId, util::test_utils::RecordingConnectivityHandler};
 
     use super::*;
-    use crate::{
-        config::CanAddressingMode,
-        gateway::{CanEcuAddressing, CanTopology},
-    };
+    use crate::gateway::CanTopology;
 
     const ECU: u16 = 0x1001;
     const TESTER: u16 = 0x0E80;
@@ -341,11 +342,26 @@ mod tests {
         }
     }
 
+    /// Waits for the answer of "ecu1" to service 0x10 and returns it with the
+    /// ECUs reported as replied.
+    async fn wait_reporting(
+        source: &FakeSource,
+        window: Duration,
+    ) -> (
+        Result<Option<ServicePayload>, DiagServiceError>,
+        Vec<String>,
+    ) {
+        let handler = RecordingConnectivityHandler::default();
+        let response =
+            wait_for_functional_response(source, &handler, "ecu1", 0x10, window, ECU, TESTER).await;
+        (response, handler.replied())
+    }
+
     async fn wait(
         source: &FakeSource,
         window: Duration,
     ) -> Result<Option<ServicePayload>, DiagServiceError> {
-        wait_for_functional_response(source, 0x10, window, ECU, TESTER).await
+        wait_reporting(source, window).await.0
     }
 
     fn payload(data: &[u8]) -> ServicePayload {
@@ -396,7 +412,7 @@ mod tests {
         CanDiagGateway::test_instance(
             topology,
             discovered,
-            Arc::new(cda_interfaces::util::test_utils::RecordingConnectivityHandler::default()),
+            Arc::new(RecordingConnectivityHandler::default()),
         )
     }
 
@@ -413,49 +429,19 @@ mod tests {
         }
     }
 
-    /// [[ test~can-functional-response-window, Window for suppressed positive answers, test ]]
-    #[test]
-    fn suppressed_positive_answer_uses_the_short_window() {
-        let timeout = Duration::from_secs(5);
-        assert_eq!(response_window(timeout, true), timeout);
-        assert_eq!(
-            response_window(timeout, false),
-            SUPPRESS_POSITIVE_RESPONSE_TIMEOUT
-        );
-    }
-
-    /// [[ test~can-functional-frame-classification, Frames of other requests and answers, test ]]
-    #[test]
-    fn frames_are_classified_by_service() {
-        // Positive and negative responses to the sent service are the answer,
-        // response pending (0x78), busy (0x21) and not available (0x94) included.
-        for answer in [
-            &[0x50, 0x03][..],
-            &[0x7F, 0x10, 0x22],
-            &[0x7F, 0x10, 0x78],
-            &[0x7F, 0x10, 0x21],
-            &[0x7F, 0x10, 0x94],
-        ] {
-            assert_eq!(classify_frame(answer, 0x10), FrameAction::Answer);
-        }
-        // Late keep-alive NRC, a pending NRC of another service and a response to
-        // another service on the shared bus.
-        for foreign in [&[0x7F, 0x3E, 0x12][..], &[0x7F, 0x22, 0x78], &[0x62, 0xF1]] {
-            assert_eq!(classify_frame(foreign, 0x10), FrameAction::Foreign);
-        }
-    }
-
+    /// A frame answering another service (here a late keep-alive NRC) is not
+    /// the answer, but still counts as a reply of the ECU.
+    ///
     /// [[ test~can-functional-collect-answer, Answer of an ECU after foreign frames, test ]]
     #[tokio::test]
     async fn answer_is_returned_after_foreign_frames() {
         let source = FakeSource::with(vec![Ok(vec![0x7F, 0x3E, 0x12]), Ok(vec![0x50, 0x03])]);
-        let answer = wait(&source, Duration::from_secs(1))
-            .await
-            .expect("no error")
-            .expect("an answer");
+        let (answer, replied) = wait_reporting(&source, Duration::from_secs(1)).await;
+        let answer = answer.expect("no error").expect("an answer");
         assert_eq!(answer.data, vec![0x50, 0x03]);
         assert_eq!(answer.source_address, ECU);
         assert_eq!(answer.target_address, TESTER);
+        assert_eq!(replied, ["ecu1"]);
     }
 
     /// [[ test~can-functional-nrc-returned-as-is, Negative responses are returned as they are, test ]]
@@ -487,29 +473,18 @@ mod tests {
         ));
     }
 
-    /// [[ test~can-functional-record-results, Results per ECU and suppressed answers, test ]]
+    /// [[ test~can-functional-record-results, Results per ECU, test ]]
     #[test]
-    fn silence_is_an_error_only_when_a_positive_answer_is_expected() {
+    fn answers_and_errors_are_recorded_silence_is_not() {
         let mut results = FunctionalResults::default();
-        record_response(&mut results, "a".to_owned(), Ok(None), true);
-        record_response(&mut results, "b".to_owned(), Ok(None), false);
-        record_response(
-            &mut results,
-            "c".to_owned(),
-            Ok(Some(payload(&[0x50]))),
-            false,
-        );
+        record_response(&mut results, "a".to_owned(), Ok(None));
+        record_response(&mut results, "c".to_owned(), Ok(Some(payload(&[0x50]))));
         record_response(
             &mut results,
             "d".to_owned(),
             Err(DiagServiceError::NoResponse("x".to_owned())),
-            false,
         );
-        assert!(matches!(
-            results.get("a"),
-            Some(Err(DiagServiceError::Timeout))
-        ));
-        assert!(!results.contains_key("b"));
+        assert!(!results.contains_key("a"));
         assert!(matches!(results.get("c"), Some(Ok(_))));
         assert!(matches!(
             results.get("d"),
@@ -548,29 +523,62 @@ mod tests {
         assert!(matches!(result, Err(DiagServiceError::BadPayload(_))));
     }
 
-    /// [[ test~can-functional-offline-ecus, Unknown and undiscovered ECUs are offline, test ]]
+    /// Like on `DoIP`, ECUs the CAN gateway cannot wait for are skipped: they
+    /// get a `Timeout` when a positive response is expected, no entry otherwise.
+    ///
+    /// [[ test~can-functional-unknown-ecus-like-doip, Unknown and undiscovered ECUs are handled like on `DoIP`, test ]]
     #[tokio::test]
-    async fn unknown_and_undiscovered_ecus_are_offline() {
+    async fn unknown_and_undiscovered_ecus_are_handled_like_on_doip() {
         // ECU2 is known but not discovered; ECU9 has no CAN addressing. Neither
         // gets a socket, so the missing interface "test0" is never touched.
         let gw = gateway(&[("ECU2", 0x1002, 0x710, 0x718)], vec![]);
+        let ecus = expected(&[(0x1002, "ECU2"), (0x1009, "ECU9")]);
         let results = gw
             .send_functional_can(
                 payload(&[0x10, 0x03]),
-                expected(&[(0x1002, "ECU2"), (0x1009, "ECU9")]),
+                ecus.clone(),
                 Duration::from_millis(10),
                 true,
             )
             .await
             .expect("no error");
-        assert!(matches!(
-            results.get("ECU2"),
-            Some(Err(DiagServiceError::EcuOffline(_)))
-        ));
-        assert!(matches!(
-            results.get("ECU9"),
-            Some(Err(DiagServiceError::EcuOffline(_)))
-        ));
+        for ecu in ["ECU2", "ECU9"] {
+            assert!(matches!(
+                results.get(ecu),
+                Some(Err(DiagServiceError::Timeout))
+            ));
+        }
+
+        let results = gw
+            .send_functional_can(
+                payload(&[0x10, 0x83]),
+                ecus,
+                Duration::from_millis(10),
+                false,
+            )
+            .await
+            .expect("no error");
+        assert!(results.is_empty());
+    }
+
+    /// The response source address is the ECU's logical address from the CAN
+    /// topology, not the key it is expected under.
+    ///
+    /// [[ test~can-functional-source-address, Responses carry the logical address of the ECU, test ]]
+    #[tokio::test]
+    async fn targets_carry_the_logical_address_of_the_topology() {
+        let gw = gateway(&[("ECU1", 0x1001, 0x700, 0x708)], vec!["ECU1"]);
+        let (_, targets) = gw
+            .functional_targets(&expected(&[(0, "ECU1"), (1, "ECU9")]))
+            .await;
+        let logical = |name: &str| {
+            targets
+                .iter()
+                .find(|(ecu, _)| ecu == name)
+                .map(|(_, target)| target.as_ref().map(|(_, logical)| *logical))
+        };
+        assert_eq!(logical("ECU1"), Some(Some(0x1001)));
+        assert_eq!(logical("ECU9"), Some(None));
     }
 
     /// [[ test~can-functional-rejects-extended-addressing, ECUs with extended addressing are rejected, test ]]

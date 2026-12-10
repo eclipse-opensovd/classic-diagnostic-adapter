@@ -1005,23 +1005,32 @@ Functional Communication
 
     **CAN Transport**
 
-    The transport router hands a functional request to the CAN gateway when the CAN
-    transport is the only one or when the group's ECU is reached over CAN.
+    The UDS layer asks the transport router which transport each ECU is pinned or bound to
+    (without probing it). ECUs bound to CAN do not take part in the grouping by gateway
+    address, also when their database carries ``DoIP`` addressing; CAN-only databases share
+    the fallback logical address anyway. All of them go into one extra group that is sent
+    once. A second online ECU with the same request lock key (same CAN IDs) is logged and
+    reported with a resource error. The group takes the longest ``CP_P6Max`` of its ECUs
+    as timeout and its other parameters from the first ECU by name, so they do not depend
+    on map order.
 
-    ECUs of a CAN-only database carry no ``DoIP`` addressing and share the fallback logical
-    address, so grouping by gateway address does not apply to them. The UDS layer
-    recognizes them by their request lock key, which is built from their CAN IDs, and puts
-    all of them into one extra group that is sent once. A second online ECU with the same
-    CAN IDs is reported with a resource error.
+    The UDS layer names the transport of every group in the transmission parameters
+    (``CAN`` for this group, ``DoIP`` for the gateway groups). The router sends the request
+    to that transport only; if it is not configured, the request fails instead of being
+    sent over the other transport.
+
+    The response window and the rule for silent ECUs are shared with ``DoIP``
+    (``functional_response_window`` and ``record_functional_silence`` in
+    ``cda-interfaces``).
 
     The CAN gateway then:
 
     1. Rejects requests that do not fit into one ISO-TP single frame (7 bytes with classic
        CAN and normal addressing).
     2. Resolves the CAN addressing of every expected ECU and the functional ID from one
-       snapshot of the CAN topology. Unknown or undiscovered ECUs are reported as offline.
-       ECUs with extended addressing are reported as not supported, as the functional frame
-       is sent with normal addressing.
+       snapshot of the CAN topology. Unknown or undiscovered ECUs are skipped, as on
+       ``DoIP``. ECUs with extended addressing are reported as not supported, as the
+       functional frame is sent with normal addressing.
     3. Opens one ISO-TP socket per ECU on its physical request/response IDs without sending
        anything, so that no early response is missed.
     4. Sends the request once on the functional ID, using the same broadcast socket as the
@@ -1029,9 +1038,11 @@ Functional Communication
     5. Reads the response of every ECU in parallel within the response window (the full
        timeout, or the short window when the positive response is suppressed). The first
        frame answering the sent service is returned as it is, negative responses included;
-       frames answering another service are ignored.
-    6. Returns one result per ECU. Silence is a timeout error only when a positive response
-       is expected.
+       frames answering another service are dropped, but reported as a reply of the ECU,
+       as on the physical CAN path.
+    6. Returns one result per ECU, with the ECU's logical address from the CAN topology as
+       source address. Silence, also of a skipped ECU, is a timeout error only when a
+       positive response is expected.
 
     .. uml::
         :caption: UDS Functional Communication Flow

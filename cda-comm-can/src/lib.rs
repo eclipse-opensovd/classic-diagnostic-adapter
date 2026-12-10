@@ -439,6 +439,7 @@ mod transport_routing_tests {
                 timeout_ack: std::time::Duration::from_millis(100),
                 ecu_name: "ecu1".to_owned(),
                 repeat_request_count_transmission: 0,
+                transport: None,
             },
             ServicePayload {
                 data: vec![0x3E, 0x00],
@@ -451,13 +452,14 @@ mod transport_routing_tests {
     }
 
     #[tokio::test]
-    async fn send_functional_prefers_doip() {
-        // With a DoIP gateway present, functional requests go to DoIP
-        // (the stub returns an empty result map).
+    async fn send_functional_over_doip_goes_to_doip() {
+        // A functional request for DoIP goes to the DoIP gateway (the stub
+        // returns an empty result map).
         let gw = DiagnosticTransportRouter::<_, CanDiagGateway>::new(HashMap::default())
             .with_doip(DoipStub::default());
         gw.enable().await.expect("enable test router");
-        let (params, payload) = test_send_params();
+        let (mut params, payload) = test_send_params();
+        params.transport = Some(TransportType::DoIP);
         let result = gw
             .send_functional(
                 params,
@@ -473,13 +475,14 @@ mod transport_routing_tests {
     /// [[ test~can-functional-routed-to-can, Functional requests are routed to the CAN gateway, test ]]
     #[tokio::test]
     async fn send_functional_is_routed_to_can_in_can_only_operation() {
-        // CAN-only operation: the router hands the functional request to the
-        // CAN gateway (#417). With no expected ECUs nothing is sent and the
-        // result is empty.
+        // CAN-only operation: the router hands the functional request for CAN
+        // to the CAN gateway (#417). With no expected ECUs nothing is sent and
+        // the result is empty.
         let gw = DiagnosticTransportRouter::<DoipStub, CanDiagGateway>::new(HashMap::default())
             .with_can(can_gateway_with_discovered_ecu1());
         gw.enable().await.expect("enable test router");
-        let (params, payload) = test_send_params();
+        let (mut params, payload) = test_send_params();
+        params.transport = Some(TransportType::Can);
         let result = gw
             .send_functional(
                 params,
@@ -500,7 +503,8 @@ mod transport_routing_tests {
     async fn send_functional_without_transports_is_offline() {
         let gw = DiagnosticTransportRouter::<DoipStub, CanDiagGateway>::new(HashMap::default());
         gw.enable().await.expect("enable test router");
-        let (params, payload) = test_send_params();
+        let (mut params, payload) = test_send_params();
+        params.transport = Some(TransportType::Can);
         let result = gw
             .send_functional(
                 params,
