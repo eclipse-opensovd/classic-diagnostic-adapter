@@ -1059,6 +1059,9 @@ Functional Communication
     - The request shall fit into one ISO-TP single frame. Longer requests shall be rejected
       before anything is sent, because a segmented request has no single receiver for the
       flow control.
+    - Only ECUs with normal addressing shall be addressed. ECUs configured with extended
+      addressing shall be reported with an error, because the functional frame carries no
+      address-extension byte.
     - The CDA shall listen on the physical response ID of every expected ECU before the
       request is sent, and collect the responses in parallel.
     - When the positive response is suppressed, the CDA shall wait only for negative
