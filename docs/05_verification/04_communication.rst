@@ -40,12 +40,14 @@ Communication
 
 .. testset:: CAN Functional Communication
     :id: testset~uds-functional-communication-can
-    :links: test~uds-functional-can-only-ecus-one-send, test~can-functional-routed-to-can, test~can-functional-payload-single-frame, test~can-functional-rejects-long-payload, test~can-functional-response-window, test~can-functional-frame-classification, test~can-functional-collect-answer, test~can-functional-nrc-returned-as-is, test~can-functional-silence, test~can-functional-record-results, test~can-functional-no-expected-ecus, test~can-functional-offline-ecus, test~router-functional-can-only, test~router-functional-can-ecu, test~router-functional-doip-ecu, test~router-functional-unavailable, test~can-functional-rejects-extended-addressing
+    :links: test~uds-functional-can-only-ecus-one-send, test~uds-functional-mixed-group, test~can-functional-routed-to-can, test~can-functional-payload-single-frame, test~can-functional-rejects-long-payload, test~functional-response-window, test~functional-silence-rule, test~can-functional-collect-answer, test~can-functional-nrc-returned-as-is, test~can-functional-silence, test~can-functional-record-results, test~can-functional-no-expected-ecus, test~can-functional-unknown-ecus-like-doip, test~can-functional-source-address, test~can-functional-rejects-extended-addressing, test~router-functional-to-can, test~router-functional-to-doip, test~router-functional-unavailable, test~router-ecu-transport
     :status: draft
 
-    Verifies functional requests over CAN: one send for all CAN-only ECUs of a group, routing
-    to the CAN gateway, the single-frame limit, the response window, the handling of pending
-    and foreign frames, and the per-ECU results.
+    Verifies functional requests over CAN: one send for all ECUs of a group bound to CAN, also
+    next to a ``DoIP`` gateway group, routing by the transport the UDS layer names, the
+    single-frame limit, the shared response window and silence rule, NRCs returned as they
+    are, foreign frames counted as replies, extended addressing rejected, and the per-ECU
+    results.
 
 .. testset:: DoIP Connection Management
     :id: testset~doip-connection-management

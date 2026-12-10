@@ -1052,10 +1052,13 @@ Functional Communication
 
     **CAN Transport**
 
-    - ECUs reached over CAN that carry no ``DoIP`` addressing shall be grouped into one
-      request, sent once on the functional CAN ID (``CP_CanFuncReqId``).
-    - An ECU with the same CAN IDs as another online ECU of the group shall be reported with
-      an error instead of being addressed twice.
+    - ECUs of the group that are bound to the CAN transport shall be grouped into one
+      request, sent once on the functional CAN ID (``CP_CanFuncReqId``), whatever ``DoIP``
+      addressing their database carries.
+    - The parameters of this request shall not depend on the order of the ECUs: the
+      response timeout shall be the longest ``CP_P6Max`` of its ECUs.
+    - An ECU with the same CAN addressing as another online ECU of the group shall be
+      reported with an error instead of being addressed twice.
     - The request shall fit into one ISO-TP single frame. Longer requests shall be rejected
       before anything is sent, because a segmented request has no single receiver for the
       flow control.
@@ -1068,8 +1071,9 @@ Functional Communication
       responses, within the same short window as for ``DoIP``.
     - Responses to other services shall be ignored. The first response to the sent service
       shall be returned as it is, also a response pending NRC (0x78).
-    - ECUs that are unknown in the CAN topology or not discovered shall be reported as
-      offline.
+      A response to another service shall still count as a reply of the ECU.
+    - ECUs that are unknown in the CAN topology or not discovered shall be handled as on
+      ``DoIP``: a timeout error when a positive response is expected, no result otherwise.
 
     .. uml::
         :caption: Functional Communication Flow
