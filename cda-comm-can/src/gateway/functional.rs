@@ -24,8 +24,7 @@
 use std::time::Duration;
 
 use cda_interfaces::{
-    DiagServiceError, HashMap, ServicePayload, pending_nrc_from_raw,
-    util::uds_response_matches_request_sid,
+    DiagServiceError, HashMap, ServicePayload, util::uds_response_matches_request_sid,
 };
 
 use super::{
@@ -144,7 +143,6 @@ impl CanDiagGateway {
                     &exchange,
                     sent_sid,
                     window,
-                    timeout,
                     logical_addr,
                     tester_address,
                 )
@@ -183,9 +181,6 @@ fn response_window(timeout: Duration, expect_positive_response: bool) -> Duratio
 /// What to do with one frame read for a functional request.
 #[derive(Debug, PartialEq, Eq)]
 enum FrameAction {
-    /// The ECU answers our request with "response pending" (or busy):
-    /// keep waiting, with the full timeout.
-    Pending,
     /// The frame belongs to another request on the shared bus (e.g. a late
     /// `7F 3E 12` for the keep-alive): drop it and keep waiting.
     Foreign,
@@ -194,14 +189,11 @@ enum FrameAction {
 }
 
 /// Classifies `data` read on an ECU's exchange for the request `sent_sid`.
-/// A pending NRC only counts when it answers our own service.
-fn classify_frame(data: &[u8], sent_sid: u8, ecu_address: u16) -> FrameAction {
-    if !uds_response_matches_request_sid(sent_sid, data) {
-        FrameAction::Foreign
-    } else if pending_nrc_from_raw(data, ecu_address).is_some() {
-        FrameAction::Pending
-    } else {
+fn classify_frame(data: &[u8], sent_sid: u8) -> FrameAction {
+    if uds_response_matches_request_sid(sent_sid, data) {
         FrameAction::Answer
+    } else {
+        FrameAction::Foreign
     }
 }
 
@@ -248,23 +240,21 @@ impl ResponseSource for CanExchange {
 
 /// Reads one ECU's answer to a functional request.
 ///
-/// Frames that do not answer `sent_sid` are dropped (shared bus). A pending
-/// NRC for our request (`0x78`, ...) restarts the deadline with the full
-/// `timeout`. `Ok(None)` means the ECU stayed silent.
+/// Frames that do not answer `sent_sid` are dropped (shared bus). The first
+/// frame that answers it is returned as it is, negative responses included.
+/// `Ok(None)` means the ECU stayed silent within `window`.
 async fn wait_for_functional_response(
     source: &impl ResponseSource,
     sent_sid: u8,
     window: Duration,
-    timeout: Duration,
     ecu_address: u16,
     tester_address: u16,
 ) -> Result<Option<ServicePayload>, DiagServiceError> {
-    let mut deadline = deadline_in(window);
+    let deadline = deadline_in(window);
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         match source.read_response(remaining).await {
-            Ok(data) => match classify_frame(&data, sent_sid, ecu_address) {
-                FrameAction::Pending => deadline = deadline_in(timeout),
+            Ok(data) => match classify_frame(&data, sent_sid) {
                 FrameAction::Foreign => {
                     tracing::debug!(
                         data = %hex::encode(&data),
@@ -341,9 +331,8 @@ mod tests {
     async fn wait(
         source: &FakeSource,
         window: Duration,
-        timeout: Duration,
     ) -> Result<Option<ServicePayload>, DiagServiceError> {
-        wait_for_functional_response(source, 0x10, window, timeout, ECU, TESTER).await
+        wait_for_functional_response(source, 0x10, window, ECU, TESTER).await
     }
 
     fn payload(data: &[u8]) -> ServicePayload {
@@ -414,41 +403,32 @@ mod tests {
         );
     }
 
-    /// [[ test~can-functional-frame-classification, Frames of other requests and pending NRCs, test ]]
+    /// [[ test~can-functional-frame-classification, Frames of other requests and answers, test ]]
     #[test]
-    fn frames_are_classified_by_service_and_pending_state() {
-        assert_eq!(
-            classify_frame(&[0x50, 0x03], 0x10, ECU),
-            FrameAction::Answer
-        );
-        assert_eq!(
-            classify_frame(&[0x7F, 0x10, 0x22], 0x10, ECU),
-            FrameAction::Answer
-        );
-        assert_eq!(
-            classify_frame(&[0x7F, 0x10, 0x78], 0x10, ECU),
-            FrameAction::Pending
-        );
-        // Late keep-alive NRC and a pending NRC of another service on the shared bus.
-        assert_eq!(
-            classify_frame(&[0x7F, 0x3E, 0x12], 0x10, ECU),
-            FrameAction::Foreign
-        );
-        assert_eq!(
-            classify_frame(&[0x7F, 0x22, 0x78], 0x10, ECU),
-            FrameAction::Foreign
-        );
-        assert_eq!(
-            classify_frame(&[0x62, 0xF1], 0x10, ECU),
-            FrameAction::Foreign
-        );
+    fn frames_are_classified_by_service() {
+        // Positive and negative responses to the sent service are the answer,
+        // response pending (0x78), busy (0x21) and not available (0x94) included.
+        for answer in [
+            &[0x50, 0x03][..],
+            &[0x7F, 0x10, 0x22],
+            &[0x7F, 0x10, 0x78],
+            &[0x7F, 0x10, 0x21],
+            &[0x7F, 0x10, 0x94],
+        ] {
+            assert_eq!(classify_frame(answer, 0x10), FrameAction::Answer);
+        }
+        // Late keep-alive NRC, a pending NRC of another service and a response to
+        // another service on the shared bus.
+        for foreign in [&[0x7F, 0x3E, 0x12][..], &[0x7F, 0x22, 0x78], &[0x62, 0xF1]] {
+            assert_eq!(classify_frame(foreign, 0x10), FrameAction::Foreign);
+        }
     }
 
     /// [[ test~can-functional-collect-answer, Answer of an ECU after foreign frames, test ]]
     #[tokio::test]
     async fn answer_is_returned_after_foreign_frames() {
         let source = FakeSource::with(vec![Ok(vec![0x7F, 0x3E, 0x12]), Ok(vec![0x50, 0x03])]);
-        let answer = wait(&source, Duration::from_secs(1), Duration::from_secs(1))
+        let answer = wait(&source, Duration::from_secs(1))
             .await
             .expect("no error")
             .expect("an answer");
@@ -457,18 +437,18 @@ mod tests {
         assert_eq!(answer.target_address, TESTER);
     }
 
-    /// [[ test~can-functional-pending-restarts-wait, Pending NRC restarts the wait, test ]]
+    /// [[ test~can-functional-nrc-returned-as-is, Negative responses are returned as they are, test ]]
     #[tokio::test]
-    async fn pending_nrc_restarts_the_wait_with_the_full_timeout() {
-        let window = Duration::from_millis(500);
-        let timeout = Duration::from_secs(5);
-        let source = FakeSource::with(vec![Ok(vec![0x7F, 0x10, 0x78]), Ok(vec![0x50, 0x03])]);
-        let answer = wait(&source, window, timeout).await.expect("no error");
-        assert_eq!(answer.map(|a| a.data), Some(vec![0x50, 0x03]));
-        let timeouts = source.timeouts.lock().expect("lock").clone();
-        assert_eq!(timeouts.len(), 2);
-        assert!(timeouts.first().is_some_and(|t| *t <= window));
-        assert!(timeouts.get(1).is_some_and(|t| *t > window));
+    async fn negative_responses_are_returned_as_they_are() {
+        for nrc in [0x78, 0x21, 0x94] {
+            let source = FakeSource::with(vec![Ok(vec![0x7F, 0x10, nrc]), Ok(vec![0x50, 0x03])]);
+            let answer = wait(&source, Duration::from_millis(500))
+                .await
+                .expect("no error");
+            assert_eq!(answer.map(|a| a.data), Some(vec![0x7F, 0x10, nrc]));
+            // Only one read: the CDA does not wait for the final response.
+            assert_eq!(source.timeouts.lock().expect("lock").len(), 1);
+        }
     }
 
     /// [[ test~can-functional-silence, Silent ECU and read errors, test ]]
@@ -476,22 +456,12 @@ mod tests {
     async fn silence_and_read_errors() {
         let silent = FakeSource::default();
         assert!(matches!(
-            wait(
-                &silent,
-                Duration::from_millis(10),
-                Duration::from_millis(10)
-            )
-            .await,
+            wait(&silent, Duration::from_millis(10)).await,
             Ok(None)
         ));
         let broken = FakeSource::with(vec![Err(CanError::ReceiveFailed("bus off".to_owned()))]);
         assert!(matches!(
-            wait(
-                &broken,
-                Duration::from_millis(10),
-                Duration::from_millis(10)
-            )
-            .await,
+            wait(&broken, Duration::from_millis(10)).await,
             Err(DiagServiceError::NoResponse(_))
         ));
     }

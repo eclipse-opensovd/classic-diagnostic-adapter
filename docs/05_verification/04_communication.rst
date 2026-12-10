@@ -40,7 +40,7 @@ Communication
 
 .. testset:: CAN Functional Communication
     :id: testset~uds-functional-communication-can
-    :links: test~uds-functional-can-only-ecus-one-send, test~can-functional-routed-to-can, test~can-functional-payload-single-frame, test~can-functional-rejects-long-payload, test~can-functional-response-window, test~can-functional-frame-classification, test~can-functional-collect-answer, test~can-functional-pending-restarts-wait, test~can-functional-silence, test~can-functional-record-results, test~can-functional-no-expected-ecus, test~can-functional-offline-ecus, test~router-functional-can-only, test~router-functional-can-ecu, test~router-functional-doip-ecu, test~router-functional-unavailable
+    :links: test~uds-functional-can-only-ecus-one-send, test~can-functional-routed-to-can, test~can-functional-payload-single-frame, test~can-functional-rejects-long-payload, test~can-functional-response-window, test~can-functional-frame-classification, test~can-functional-collect-answer, test~can-functional-nrc-returned-as-is, test~can-functional-silence, test~can-functional-record-results, test~can-functional-no-expected-ecus, test~can-functional-offline-ecus, test~router-functional-can-only, test~router-functional-can-ecu, test~router-functional-doip-ecu, test~router-functional-unavailable
     :status: draft
 
     Verifies functional requests over CAN: one send for all CAN-only ECUs of a group, routing
