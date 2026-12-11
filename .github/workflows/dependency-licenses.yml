@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
+name: Dependency Licenses
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-licenses:
+    # TODO: switch to @main (or a release SHA) once eclipse-opensovd/cicd-workflows#76 is merged
+    uses: eclipse-opensovd/cicd-workflows/.github/workflows/dependency-licenses.yml@ac718da20ea1782a656169c1441dabe96f02eef0
+    with:
+      # integration-tests is only used for testing and never distributed. Test dependencies that are
+      # not distributed do not need to be vetted, see "Test and Build Dependencies" in
+      # https://www.eclipse.org/projects/handbook/#ip-third-party
+      exclude-workspace-members: integration-tests
+      cicd-workflows-ref: ac718da20ea1782a656169c1441dabe96f02eef0
