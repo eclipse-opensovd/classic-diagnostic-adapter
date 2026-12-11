@@ -34,7 +34,7 @@ use opensovd_axum_extra::ExtractHost;
 use sovd_interfaces::common::modes as mode_ids;
 
 use crate::{
-    Routes, create_schema,
+    Routes, create_schema, openapi,
     sovd::{
         ExecutionLock, FgServiceExecution, WebserverState,
         error::{ApiError, ErrorWrapper, VendorErrorCode, nrc_to_api_error_response},
@@ -164,6 +164,7 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
 fn create_functional_group_route<T: UdsEcu + SchemaProvider + Clone>(
     fg_state: WebserverFgState<T>,
 ) -> Routes {
+    let max_lock_secs = fg_state.locks.max_lock_expiration_secs();
     let router = Router::new()
         .api_route(
             "/",
@@ -171,12 +172,17 @@ fn create_functional_group_route<T: UdsEcu + SchemaProvider + Clone>(
         )
         .api_route(
             "/locks",
-            routing::post_with(locks::post, locks::docs_post).get_with(locks::get, locks::docs_get),
+            routing::post_with(locks::post, |op| {
+                openapi::lock_expiration_maximum(locks::docs_post(op), max_lock_secs)
+            })
+            .get_with(locks::get, locks::docs_get),
         )
         .api_route(
             "/locks/{lock}",
             routing::get_with(locks::lock::get, locks::lock::docs_get)
-                .put_with(locks::lock::put, locks::lock::docs_put)
+                .put_with(locks::lock::put, |op| {
+                    openapi::lock_expiration_maximum(locks::lock::docs_put(op), max_lock_secs)
+                })
                 .delete_with(locks::lock::delete, locks::lock::docs_delete),
         )
         .api_route("/data", routing::get_with(data::get, data::docs_get))
