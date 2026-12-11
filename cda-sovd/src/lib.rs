@@ -51,6 +51,9 @@ mod openapi;
 mod request_log;
 pub(crate) mod sovd;
 
+/// Builders for self-contained `OpenAPI` capability descriptions, shared with offline tools.
+pub use sovd::docs;
+
 // Consts for HTTP
 pub const SWAGGER_UI_ROUTE: &str = "/swagger-ui";
 pub const OPENAPI_JSON_ROUTE: &str = "/openapi.json";
