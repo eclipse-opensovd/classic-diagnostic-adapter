@@ -716,6 +716,7 @@ dependencies = [
  "cda-plugin-security",
  "cda-sovd",
  "cda-storage",
+ "futures",
  "schemars 1.2.3",
  "serde",
  "serde_json",

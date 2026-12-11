@@ -244,6 +244,8 @@ async fn register_execution(
     reason = "Spawned task inputs must be owned"
 )]
 /// [[ dimpl~post-update-deferred-communication, Post-update deferred communication handling, dimpl ]]
+/// Successful Apply or Rollback follows the configured post-update mode. Cleanup
+/// and operations returning errors release the lease without requesting activation.
 fn spawn_execution<S, R>(
     mode: ExecutionMode,
     execution_id: String,
@@ -274,8 +276,8 @@ fn spawn_execution<S, R>(
             );
         }
 
-        // Only a successful Apply/Rollback defers. A failed update or a Cleanup
-        // leaves communication as it found it.
+        // Only a successful Apply/Rollback defers; Cleanup and returned errors
+        // rely on the lease's release policy instead.
         let successful_update =
             result.is_ok() && matches!(mode, ExecutionMode::Apply | ExecutionMode::Rollback);
         let should_defer =
@@ -283,6 +285,7 @@ fn spawn_execution<S, R>(
         if should_defer {
             drop(disable_lease);
         } else {
+            // Release attempts to resume a previously enabled transport; otherwise it settles disabled.
             if let Err(failure) = disable_lease.release().await {
                 tracing::error!(
                     execution_id = %execution_id,
@@ -292,11 +295,8 @@ fn spawn_execution<S, R>(
                 );
             }
             if successful_update {
-                // Releasing only restores what the lease displaced, so an update
-                // started from a deferred runtime comes back deferred. Requesting
-                // the configured end state through `CommunicationAccess` leaves
-                // `init_mode` the final word, and is a no-op when the release
-                // already resumed.
+                // Request the configured end state after a successful update;
+                // init_mode decides whether activation actually happens.
                 communication_access.request_activate(ActivationCause::DisableRelease);
             }
         }
@@ -499,11 +499,26 @@ mod tests {
             MockSecurityHandler,
             MockLockProvider,
         > {
+            self.params_with_reload_handler(
+                &self.reload_handler,
+                PostUpdateCommunicationMode::Enabled,
+            )
+        }
+
+        fn params_with_reload_handler<
+            'a,
+            R: cda_interfaces::runtime_update_api::RuntimeReloaderPlugin + ?Sized,
+        >(
+            &'a self,
+            reload_handler: &'a Arc<R>,
+            post_update_mode: PostUpdateCommunicationMode,
+        ) -> super::ExecutionParams<'a, LocalStorage, R, MockSecurityHandler, MockLockProvider>
+        {
             super::ExecutionParams {
                 communication_access: &self.communication_access,
                 storage: &self.storage,
                 security_handler: &self.security_handler,
-                reload_handler: &self.reload_handler,
+                reload_handler,
                 executions: &self.executions,
                 communication_disable: &self.communication_disable,
                 http_protections: &self.http_restriction_manager,
@@ -511,7 +526,7 @@ mod tests {
                 api_config: cda_sovd::api_config::SovdApiConfig {
                     base_path: "/sovd/v1".to_owned(),
                 },
-                post_update_mode: PostUpdateCommunicationMode::Enabled,
+                post_update_mode,
                 mdd_decompress: false,
                 lock_state_provider: &self.lock_provider,
             }
@@ -646,6 +661,7 @@ mod tests {
         assert!(!f.http_restriction_manager.is_active());
     }
 
+    /// [[ test~deferred-post-update-cleanup, Cleanup after deferred apply preserves communication and cleans storage, test ]]
     #[tokio::test]
     async fn cleanup_after_deferred_apply_preserves_disabled_communication_and_cleans_storage() {
         let f = make_lifecycle_fixture(CommunicationInitMode::OnDemand, true).await;
@@ -730,6 +746,7 @@ mod tests {
         );
     }
 
+    /// [[ test~post-update-cleanup-restores-state, Cleanup restores the preexisting communication state, test ]]
     #[tokio::test]
     async fn cleanup_restores_preexisting_communication_state() {
         for enabled in [false, true] {
@@ -757,6 +774,7 @@ mod tests {
         }
     }
 
+    /// [[ test~post-update-failed-apply-restores-state, Failed apply restores the preexisting communication state, test ]]
     #[tokio::test]
     async fn failed_apply_restores_preexisting_communication_state() {
         for enabled in [false, true] {
@@ -773,21 +791,8 @@ mod tests {
                 )
                 .await;
                 let failing_reload_handler = Arc::new(crate::test_utils::FailingReloadHandler);
-                let base = f.params_with_post_update_mode(post_update_mode);
-                let params = super::ExecutionParams {
-                    reload_handler: &failing_reload_handler,
-                    storage: base.storage,
-                    security_handler: base.security_handler,
-                    executions: base.executions,
-                    communication_disable: base.communication_disable,
-                    communication_access: base.communication_access,
-                    http_protections: base.http_protections,
-                    update_retry_after: base.update_retry_after,
-                    api_config: base.api_config,
-                    post_update_mode: base.post_update_mode,
-                    mdd_decompress: base.mdd_decompress,
-                    lock_state_provider: base.lock_state_provider,
-                };
+                let params =
+                    f.params_with_reload_handler(&failing_reload_handler, post_update_mode);
                 let id = super::start_execution(&params, ExecutionMode::Apply)
                     .await
                     .unwrap();
@@ -806,6 +811,82 @@ mod tests {
         }
     }
 
+    /// [[ test~deferred-post-update-failed-update, Failed updates after a deferred apply leave communication disabled, test ]]
+    #[tokio::test]
+    async fn failed_update_after_deferred_apply_preserves_disabled_communication() {
+        for execution in [ExecutionMode::Apply, ExecutionMode::Rollback] {
+            for post_update_mode in [
+                PostUpdateCommunicationMode::Deferred,
+                PostUpdateCommunicationMode::Enabled,
+            ] {
+                let f = make_lifecycle_fixture(CommunicationInitMode::OnDemand, true).await;
+                write_test_file(
+                    &f.storage,
+                    &CollectionName::DiagnosticDatabase,
+                    "old.mdd",
+                    b"old",
+                )
+                .await;
+                write_test_file(
+                    &f.storage,
+                    &CollectionName::DiagnosticDatabaseNextUpdate,
+                    "first.mdd",
+                    b"first",
+                )
+                .await;
+                let deferred =
+                    f.params_with_post_update_mode(PostUpdateCommunicationMode::Deferred);
+                let id = super::start_execution(&deferred, ExecutionMode::Apply)
+                    .await
+                    .expect("initial deferred apply must start");
+                assert_eq!(
+                    poll_until_terminal(&f.executions, &id).await,
+                    ExecutionStatus::Completed
+                );
+                assert_eq!(f.communication_access.state(), CommunicationState::Disabled);
+                assert_eq!(f.transport.state().await, TransportState::Disabled);
+
+                if execution == ExecutionMode::Apply {
+                    write_test_file(
+                        &f.storage,
+                        &CollectionName::DiagnosticDatabaseNextUpdate,
+                        "second.mdd",
+                        b"second",
+                    )
+                    .await;
+                }
+                let failing_reload_handler = Arc::new(crate::test_utils::FailingReloadHandler);
+                let params =
+                    f.params_with_reload_handler(&failing_reload_handler, post_update_mode.clone());
+                let id = super::start_execution(&params, execution)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("{execution:?}, {post_update_mode:?}: failed to start: {error}")
+                    });
+                let status = poll_until_terminal(&f.executions, &id).await;
+                assert!(
+                    matches!(status, ExecutionStatus::Failed(_)),
+                    "{execution:?}, {post_update_mode:?}: {status:?}"
+                );
+                assert_eq!(
+                    f.communication_access.state(),
+                    CommunicationState::Disabled,
+                    "{execution:?}, {post_update_mode:?}"
+                );
+                assert_eq!(
+                    f.transport.state().await,
+                    TransportState::Disabled,
+                    "{execution:?}, {post_update_mode:?}"
+                );
+                assert!(
+                    !f.http_restriction_manager.is_active(),
+                    "{execution:?}, {post_update_mode:?}"
+                );
+            }
+        }
+    }
+
+    /// [[ test~post-update-enabled-activation-policy, Successful enabled updates follow the initialization activation policy, test ]]
     #[tokio::test]
     async fn successful_enabled_update_activates_only_when_init_mode_allows_it() {
         for mode in [
@@ -825,23 +906,51 @@ mod tests {
                     write_test_file(&f.storage, &collection, "ecu.mdd", b"mdd_data").await;
                     let id = super::start_execution(&f.params(), execution)
                         .await
-                        .unwrap();
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "{mode:?}, enabled={enabled}, {execution:?}: failed to start: \
+                                 {error}"
+                            )
+                        });
                     assert_eq!(
                         poll_until_terminal(&f.executions, &id).await,
-                        ExecutionStatus::Completed
+                        ExecutionStatus::Completed,
+                        "{mode:?}, enabled={enabled}, {execution:?}"
                     );
                     if mode == CommunicationInitMode::Disabled && !enabled {
-                        assert_eq!(f.communication_access.state(), CommunicationState::Disabled);
-                        assert_eq!(f.transport.state().await, TransportState::Disabled);
+                        assert_eq!(
+                            f.communication_access.state(),
+                            CommunicationState::Disabled,
+                            "{mode:?}, enabled={enabled}, {execution:?}"
+                        );
+                        assert_eq!(
+                            f.transport.state().await,
+                            TransportState::Disabled,
+                            "{mode:?}, enabled={enabled}, {execution:?}"
+                        );
                     } else {
+                        // Explicit detection in the fixture enables communication even in Disabled
+                        // init mode; releasing the lease restores that already-enabled state.
                         tokio::time::timeout(Duration::from_secs(5), async {
                             while f.communication_access.state() != CommunicationState::Enabled {
-                                tokio::task::yield_now().await;
+                                cda_interfaces::util::tokio_ext::sleep_for(Duration::from_millis(
+                                    10,
+                                ))
+                                .await;
                             }
                         })
                         .await
-                        .expect("activation did not complete");
-                        assert_eq!(f.transport.state().await, TransportState::Enabled);
+                        .unwrap_or_else(|_| {
+                            panic!(
+                                "{mode:?}, enabled={enabled}, {execution:?}: activation did not \
+                                 complete"
+                            )
+                        });
+                        assert_eq!(
+                            f.transport.state().await,
+                            TransportState::Enabled,
+                            "{mode:?}, enabled={enabled}, {execution:?}"
+                        );
                     }
                 }
             }
