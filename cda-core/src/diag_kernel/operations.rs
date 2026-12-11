@@ -290,6 +290,14 @@ fn decode_numeric_val_from_str(
     physical_type: PhysicalType,
     diag_type: &datatypes::DiagCodedType,
 ) -> Result<Vec<u8>, DiagServiceError> {
+    decode_numeric_val_from_str_with_bit_len(value, physical_type, diag_type.bit_len().or(Some(32)))
+}
+
+fn decode_numeric_val_from_str_with_bit_len(
+    value: &str,
+    physical_type: PhysicalType,
+    bit_len: Option<BitLength>,
+) -> Result<Vec<u8>, DiagServiceError> {
     match physical_type.base_type {
         DataType::Int32 => value
             .parse::<i32>()
@@ -299,7 +307,9 @@ fn decode_numeric_val_from_str(
                 ))
             })
             .and_then(|v| {
-                validate_bit_len_signed(v, diag_type.bit_len().unwrap_or(32))?;
+                if let Some(bit_len) = bit_len {
+                    validate_bit_len_signed(v, bit_len)?;
+                }
                 Ok(v)
             })
             .map(|v| v.to_be_bytes().to_vec()),
@@ -325,7 +335,9 @@ fn decode_numeric_val_from_str(
                         ))
                     })?;
                 let u32_val = u32::from_be_bytes(bytes);
-                validate_bit_len_unsigned(u32_val, diag_type.bit_len().unwrap_or(32))?;
+                if let Some(bit_len) = bit_len {
+                    validate_bit_len_unsigned(u32_val, bit_len)?;
+                }
                 Ok(u32_val.to_be_bytes().to_vec())
             } else if lowercase.starts_with("0o") {
                 decode_u32_octal_with_optional_prefix(value)
@@ -340,7 +352,9 @@ fn decode_numeric_val_from_str(
                         ))
                     })
                     .and_then(|v| {
-                        validate_bit_len_unsigned(v, diag_type.bit_len().unwrap_or(32))?;
+                        if let Some(bit_len) = bit_len {
+                            validate_bit_len_unsigned(v, bit_len)?;
+                        }
                         Ok(v)
                     })
                     .map(|v| v.to_be_bytes().to_vec())
@@ -376,7 +390,6 @@ fn decode_numeric_val_from_str(
 
 fn parse_json_to_f64(
     value: &serde_json::Value,
-    diag_type: &datatypes::DiagCodedType,
     physical_type: Option<PhysicalType>,
 ) -> Result<f64, DiagServiceError> {
     // numeric JSON values are used directly
@@ -396,8 +409,8 @@ fn parse_json_to_f64(
     if let Some(s) = value.as_str()
         && let Some(phys_type) = physical_type
     {
-        let base_bytes = decode_numeric_val_from_str(s, phys_type, diag_type)?;
-        let val = match diag_type.base_datatype() {
+        let base_bytes = decode_numeric_val_from_str_with_bit_len(s, phys_type, None)?;
+        let val = match phys_type.base_type {
             DataType::Int32 => {
                 if base_bytes.len() > size_of::<i32>() {
                     return Err(DiagServiceError::ParameterConversionError(format!(
@@ -470,11 +483,23 @@ fn parse_json_to_f64(
 )]
 fn linear_scaled_value_to_bytes(
     value: f64,
-    diag_type: datatypes::DataType,
+    diag_type: &datatypes::DiagCodedType,
 ) -> Result<Vec<u8>, DiagServiceError> {
-    match diag_type {
-        DataType::Int32 => Ok((value as i32).to_be_bytes().to_vec()),
-        DataType::UInt32 => Ok((value as u32).to_be_bytes().to_vec()),
+    match diag_type.base_datatype() {
+        DataType::Int32 => {
+            let converted = num_traits::ToPrimitive::to_i32(&value.trunc()).ok_or_else(|| {
+                DiagServiceError::ParameterConversionError(format!("Invalid Int32 value: {value}"))
+            })?;
+            validate_bit_len_signed(converted, diag_type.bit_len().unwrap_or(32))?;
+            Ok(converted.to_be_bytes().to_vec())
+        }
+        DataType::UInt32 => {
+            let converted = num_traits::ToPrimitive::to_u32(&value.trunc()).ok_or_else(|| {
+                DiagServiceError::ParameterConversionError(format!("Invalid UInt32 value: {value}"))
+            })?;
+            validate_bit_len_unsigned(converted, diag_type.bit_len().unwrap_or(32))?;
+            Ok(converted.to_be_bytes().to_vec())
+        }
         DataType::Float32 => Ok((value as f32).to_be_bytes().to_vec()),
         DataType::Float64 => Ok(value.to_be_bytes().to_vec()),
         _ => Err(DiagServiceError::InvalidDatabase(
@@ -542,7 +567,7 @@ fn compu_convert_linear(
             DiagServiceError::UdsLookupError("Failed to find scales for linear scaling".to_owned())
         })?;
 
-    let physical_value = parse_json_to_f64(value, diag_type, phys_type)?;
+    let physical_value = parse_json_to_f64(value, phys_type)?;
     let coeffs = scale.rational_coefficients.as_ref().ok_or_else(|| {
         DiagServiceError::UdsLookupError("LINEAR: Missing rational coefficients".to_owned())
     })?;
@@ -552,7 +577,7 @@ fn compu_convert_linear(
         physical_value,
         &ConversionDirection::PhysToInternal(scale.inverse_values.as_ref()),
     )?;
-    linear_scaled_value_to_bytes(internal_value, diag_type.base_datatype())
+    linear_scaled_value_to_bytes(internal_value, diag_type)
 }
 
 fn compu_convert_scale_linear(
@@ -563,7 +588,7 @@ fn compu_convert_scale_linear(
 ) -> Result<Vec<u8>, DiagServiceError> {
     // ScaleLinear allows multiple scales with different ranges
     // We need to find the matching scale based on the input values limits
-    let physical_value = parse_json_to_f64(value, diag_type, phys_type)?;
+    let physical_value = parse_json_to_f64(value, phys_type)?;
 
     // Find the appropriate scale for the physical value
     // For phys to internal, we need to compute the physical range from internal limits
@@ -629,7 +654,7 @@ fn compu_convert_scale_linear(
         physical_value,
         &ConversionDirection::PhysToInternal(scale.inverse_values.as_ref()),
     )?;
-    linear_scaled_value_to_bytes(internal_value, diag_type.base_datatype())
+    linear_scaled_value_to_bytes(internal_value, diag_type)
 }
 
 fn compu_convert_text_table(
@@ -646,7 +671,7 @@ fn compu_convert_text_table(
         ));
     }
 
-    let Some(value) = value.as_str().map(|s| s.replace('"', "")) else {
+    let Some(value) = value.as_str() else {
         return Err(DiagServiceError::BadPayload(
             "Failed to convert value to string".to_owned(),
         ));
@@ -1678,6 +1703,44 @@ mod tests {
     }
 
     #[test]
+    fn test_compu_convert_text_table_preserves_quoted_label() {
+        let label = "Example \"quoted\" label";
+        let compu_method = CompuMethod {
+            category: CompuCategory::TextTable,
+            internal_to_phys: CompuFunction {
+                scales: vec![CompuScale {
+                    rational_coefficients: None,
+                    consts: Some(CompuValues {
+                        v: 0.0,
+                        vt: Some(label.to_owned()),
+                        vt_ti: None,
+                    }),
+                    lower_limit: Some(Limit {
+                        value: "1".to_owned(),
+                        interval_type: IntervalType::Closed,
+                    }),
+                    upper_limit: Some(Limit {
+                        value: "1".to_owned(),
+                        interval_type: IntervalType::Closed,
+                    }),
+                    inverse_values: None,
+                }],
+            },
+        };
+        let diag_type = create_diag_coded_type_stl(DataType::UInt32, None);
+
+        let result = super::compu_convert(
+            &diag_type,
+            &compu_method,
+            None,
+            CompuCategory::TextTable,
+            &serde_json::json!(label),
+        );
+
+        assert_eq!(result, Ok(1u32.to_be_bytes().to_vec()));
+    }
+
+    #[test]
     fn test_decode_numeric_value_from_str() {
         // test decode float
         let base_type = create_diag_coded_type_stl(DataType::Float32, None);
@@ -2390,15 +2453,120 @@ mod tests {
             (&decimal_int, DataType::UInt32, u32_phys_type),
             (&decimal_float, DataType::Float32, f32_phys_type),
         ] {
-            let diag_coded_type = create_diag_coded_type_stl(base_type, None);
-
-            let result = super::parse_json_to_f64(input, &diag_coded_type, phys_type).unwrap();
+            let result = super::parse_json_to_f64(input, phys_type).unwrap();
             assert_eq!(
                 result, 1.0,
                 "Failed for data type {base_type:?} with input {input:?}"
             );
         }
         // }
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "Test uses exactly representable values")]
+    fn test_parse_json_to_f64_uses_physical_type() {
+        for physical_type in [DataType::Float32, DataType::Float64] {
+            let physical_type = Some(PhysicalType {
+                precision: None,
+                base_type: physical_type,
+                display_radix: None,
+            });
+            let result =
+                super::parse_json_to_f64(&serde_json::json!("600"), physical_type).unwrap();
+            assert_eq!(result, 600.0);
+        }
+    }
+
+    #[test]
+    fn test_linear_conversion_validates_coded_value_after_scaling() {
+        for category in [CompuCategory::Linear, CompuCategory::ScaleLinear] {
+            let mut method = CompuMethod {
+                category,
+                internal_to_phys: CompuFunction {
+                    scales: vec![CompuScale {
+                        rational_coefficients: Some(CompuRationalCoefficients {
+                            numerator: vec![0.0, 1.0],
+                            denominator: vec![1.0],
+                        }),
+                        consts: None,
+                        lower_limit: None,
+                        upper_limit: None,
+                        inverse_values: None,
+                    }],
+                },
+            };
+            let coded_type = create_diag_coded_type_stl(DataType::UInt32, Some(16));
+            let float_physical_type = Some(PhysicalType {
+                precision: None,
+                base_type: DataType::Float64,
+                display_radix: None,
+            });
+            for value in [serde_json::json!("600"), serde_json::json!(600)] {
+                let result = super::json_value_to_uds_data(
+                    &coded_type,
+                    Some(method.clone()),
+                    float_physical_type,
+                    &value,
+                    BinaryEncoding::Hex,
+                );
+                assert_eq!(result, Ok(600u32.to_be_bytes().to_vec()));
+            }
+            for value in [
+                serde_json::json!("65536"),
+                serde_json::json!(65536),
+                serde_json::json!("NaN"),
+                serde_json::json!("-1"),
+            ] {
+                assert!(
+                    super::json_value_to_uds_data(
+                        &coded_type,
+                        Some(method.clone()),
+                        float_physical_type,
+                        &value,
+                        BinaryEncoding::Hex,
+                    )
+                    .is_err(),
+                    "Expected {value} to be rejected for {category:?}"
+                );
+            }
+
+            method
+                .internal_to_phys
+                .scales
+                .first_mut()
+                .unwrap()
+                .rational_coefficients = Some(CompuRationalCoefficients {
+                numerator: vec![0.0, 10.0],
+                denominator: vec![1.0],
+            });
+            let coded_type = create_diag_coded_type_stl(DataType::UInt32, Some(8));
+            let integer_physical_type = Some(PhysicalType {
+                precision: None,
+                base_type: DataType::UInt32,
+                display_radix: None,
+            });
+            for value in [serde_json::json!("1000"), serde_json::json!(1000)] {
+                let result = super::json_value_to_uds_data(
+                    &coded_type,
+                    Some(method.clone()),
+                    integer_physical_type,
+                    &value,
+                    BinaryEncoding::Hex,
+                );
+                assert_eq!(result, Ok(100u32.to_be_bytes().to_vec()));
+            }
+        }
+    }
+
+    #[test]
+    fn test_linear_conversion_signed_coded_bounds() {
+        let coded_type = create_diag_coded_type_stl(DataType::Int32, Some(8));
+        for value in [-128.0, 127.0] {
+            assert!(super::linear_scaled_value_to_bytes(value, &coded_type).is_ok());
+        }
+        for value in [-129.0, 128.0, f64::INFINITY, f64::NAN] {
+            assert!(super::linear_scaled_value_to_bytes(value, &coded_type).is_err());
+        }
     }
 
     #[test]
