@@ -16,8 +16,19 @@ use std::time::Duration;
 use tokio::sync::{RwLock, mpsc};
 
 use crate::{
-    DiagServiceError, EcuAddresses, HashMap, ServicePayload, Shutdown, uds::TransportResponse,
+    DiagServiceError, EcuAddresses, HashMap, ServicePayload, Shutdown, TransportType,
+    uds::TransportResponse,
 };
+
+/// Timeout when suppressPosRspMsgIndicationBit is set on a functional request.
+/// ECUs that reject a request usually respond quickly with an NRC and
+/// this timeout window should be able to capture those while
+/// not blocking for the full diagnostic timeout.
+///
+/// This constant is intentionally separate from `timeout_default` so it can be promoted to a
+/// configuration entry, or a `ComParam` in a future iteration without changing the
+/// surrounding logic.
+pub const SUPPRESS_POSITIVE_RESPONSE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Parameters for sending a UDS message over the network.
 #[derive(Debug, Clone)]
@@ -26,6 +37,48 @@ pub struct TransmissionParameters {
     pub timeout_ack: Duration,
     pub ecu_name: String,
     pub repeat_request_count_transmission: u32,
+    /// Transport of a functional request, chosen by the caller for the whole
+    /// group. `None` for physical requests, whose transport follows the ECU.
+    pub transport: Option<TransportType>,
+}
+
+/// How long to wait for the responses to a functional request: the full
+/// `timeout` when a positive response is expected, otherwise only the short
+/// window for negative responses ([`SUPPRESS_POSITIVE_RESPONSE_TIMEOUT`]).
+#[must_use]
+pub fn functional_response_window(timeout: Duration, expect_positive_response: bool) -> Duration {
+    if expect_positive_response {
+        timeout
+    } else {
+        SUPPRESS_POSITIVE_RESPONSE_TIMEOUT
+    }
+}
+
+/// Adds the expected ECUs that did not respond to a functional request to
+/// `results`. Silence is a `Timeout` only when a positive response was
+/// expected; otherwise the ECU is left out.
+#[allow(
+    clippy::implicit_hasher,
+    reason = "type alias does not allow specifying hasher, we set the hasher globally."
+)]
+pub fn record_functional_silence(
+    results: &mut HashMap<String, Result<ServicePayload, DiagServiceError>>,
+    expected_ecu_logical_addrs: &HashMap<u16, String>,
+    expect_positive_response: bool,
+) {
+    if !expect_positive_response {
+        return;
+    }
+    for (logical_addr, ecu_name) in expected_ecu_logical_addrs {
+        if !results.contains_key(ecu_name) {
+            results.insert(ecu_name.clone(), Err(DiagServiceError::Timeout));
+            tracing::debug!(
+                ecu_name = %ecu_name,
+                logical_addr = logical_addr,
+                "ECU did not respond to functional request"
+            );
+        }
+    }
 }
 
 /// Physical transmission of UDS messages on a single transport.
@@ -136,6 +189,15 @@ pub trait NetworkTopology: Send + Sync {
     ) -> impl Future<Output = Option<String>> + Send {
         std::future::ready(None)
     }
+
+    /// Transport the ECU is pinned or bound to, without probing it.
+    ///
+    /// Lets the caller of a functional request group the ECUs by transport.
+    /// `None` when the ECU is not bound yet; single transports keep the
+    /// default.
+    fn ecu_transport(&self, _ecu_name: &str) -> impl Future<Output = Option<TransportType>> + Send {
+        std::future::ready(None)
+    }
 }
 
 /// Core gateway supertrait: physical and functional sends + topology queries.
@@ -179,4 +241,48 @@ pub enum RouteStatus {
     /// The transport has an endpoint for the ECU, but it is currently not a
     /// usable route and cannot be made usable by an on-demand probe.
     Unavailable,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [[ test~functional-response-window, Window for suppressed positive responses, test ]]
+    #[test]
+    fn suppressed_positive_response_uses_the_short_window() {
+        let timeout = Duration::from_secs(5);
+        assert_eq!(functional_response_window(timeout, true), timeout);
+        assert_eq!(
+            functional_response_window(timeout, false),
+            SUPPRESS_POSITIVE_RESPONSE_TIMEOUT
+        );
+    }
+
+    /// [[ test~functional-silence-rule, Silence is a timeout only when a positive response is expected, test ]]
+    #[test]
+    fn silence_is_a_timeout_only_when_a_positive_response_is_expected() {
+        let expected = HashMap::from_iter([(1, "a".to_owned()), (2, "b".to_owned())]);
+        let answered = || {
+            HashMap::from_iter([(
+                "a".to_owned(),
+                Err(DiagServiceError::NoResponse("x".to_owned())),
+            )])
+        };
+
+        let mut results = answered();
+        record_functional_silence(&mut results, &expected, true);
+        assert!(matches!(
+            results.get("a"),
+            Some(Err(DiagServiceError::NoResponse(_)))
+        ));
+        assert!(matches!(
+            results.get("b"),
+            Some(Err(DiagServiceError::Timeout))
+        ));
+
+        let mut results = answered();
+        record_functional_silence(&mut results, &expected, false);
+        assert_eq!(results.len(), 1);
+        assert!(!results.contains_key("b"));
+    }
 }

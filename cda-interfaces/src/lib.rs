@@ -33,7 +33,8 @@ pub mod diagservices;
 mod ecugateway;
 pub use ecugateway::{
     EcuGateway, FunctionalTransport, NetworkTopology, PhysicalTransport, RouteStatus,
-    TransmissionParameters, TransportProbe,
+    SUPPRESS_POSITIVE_RESPONSE_TIMEOUT, TransmissionParameters, TransportProbe,
+    functional_response_window, record_functional_silence,
 };
 mod ecumanager;
 pub use ecumanager::*;
