@@ -59,6 +59,15 @@ SOVD-API
 
     Verifies configuration and enforcement of the lock acquisition policy.
 
+.. testset:: Lock Maximum Expiration
+    :id: testset~sovd-api-lock-max-expiration
+    :links: test~sovd-api-lock-max-expiration-config, test~sovd-api-lock-max-expiration, test~sovd-api-lock-max-expiration-extend
+    :status: draft
+
+    Verifies that the maximum lock expiration defaults to 24 h, that 0 is rejected as
+    configuration, and that a longer requested ``lock_expiration`` is rejected both when a
+    lock is created and when it is extended, while the maximum itself is accepted.
+
 .. testset:: Component Last Seen
     :id: testset~sovd-api-ecu-last-seen
     :links: itest~ecu-list-persistence-reuse

@@ -62,6 +62,10 @@ pub struct LockConfig {
     /// Number of lifecycle events buffered for ordered best-effort delivery.
     #[serde(default = "default_priority_lifecycle_queue_capacity")]
     pub priority_lifecycle_queue_capacity: usize,
+    /// Longest `lock_expiration` (seconds) a client may request. ISO 17978-3 §7.17
+    /// requires a maximum expiration time; longer requests are rejected.
+    #[serde(default = "default_max_lock_expiration_secs")]
+    pub max_lock_expiration_secs: u64,
 }
 
 impl ConfigSanity for LockConfig {
@@ -83,6 +87,12 @@ impl ConfigSanity for LockConfig {
                 });
             }
         }
+        if self.max_lock_expiration_secs == 0 {
+            return Err(ConfigSanityError::InvalidValue {
+                field: "locks.max_lock_expiration_secs".to_owned(),
+                reason: "Value must be greater than zero".to_owned(),
+            });
+        }
         if self.priority_lifecycle_queue_capacity == 0 {
             return Err(ConfigSanityError::InvalidValue {
                 field: "locks.priority_lifecycle_queue_capacity".to_owned(),
@@ -101,6 +111,11 @@ const fn default_priority_lifecycle_timeout_ms() -> u64 {
     5_000
 }
 
+/// Default maximum lock expiration: 24 hours.
+const fn default_max_lock_expiration_secs() -> u64 {
+    86_400
+}
+
 const fn default_priority_lifecycle_queue_capacity() -> usize {
     256
 }
@@ -114,6 +129,7 @@ impl Default for LockConfig {
             priority_policy_stale_retries: default_priority_policy_stale_retries(),
             priority_lifecycle_timeout_ms: default_priority_lifecycle_timeout_ms(),
             priority_lifecycle_queue_capacity: default_priority_lifecycle_queue_capacity(),
+            max_lock_expiration_secs: default_max_lock_expiration_secs(),
         }
     }
 }
@@ -148,6 +164,25 @@ mod tests {
             config.lock_exclusivity_policy,
             LockExclusivityPolicy::ExclusiveByDefault
         );
+    }
+
+    /// [[ test~sovd-api-lock-max-expiration-config, Maximum lock expiration defaults to 24 h and rejects 0, test ]]
+    #[test]
+    fn max_lock_expiration_defaults_to_one_day_and_rejects_zero() {
+        // Without `max_lock_expiration_secs` the serde default applies.
+        let config: LockConfig = serde_json::from_value(serde_json::json!({
+            "lock_exclusivity_policy": "exclusive_by_default",
+            "priority_policy_timeout_ms": 1
+        }))
+        .expect("lock config without a maximum should deserialize");
+        assert_eq!(config.max_lock_expiration_secs, 86_400);
+        assert!(config.validate_sanity().is_ok());
+
+        let zero = LockConfig {
+            max_lock_expiration_secs: 0,
+            ..LockConfig::default()
+        };
+        assert!(zero.validate_sanity().is_err());
     }
 
     #[test]

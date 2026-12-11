@@ -13,6 +13,106 @@
 
 use super::*;
 
+fn locks_with_max_expiration(max_lock_expiration_secs: u64) -> Locks {
+    Locks::new_with_config(cda_interfaces::lock_config::LockConfig {
+        max_lock_expiration_secs,
+        ..cda_interfaces::lock_config::LockConfig::default()
+    })
+}
+
+/// [[ test~sovd-api-lock-max-expiration, A lock with a `lock_expiration` above the configured maximum is not created, test ]]
+#[tokio::test]
+async fn lock_creation_above_configured_maximum_is_rejected() {
+    let locks = locks_with_max_expiration(60);
+    let claims = TestSecurityPlugin.claims();
+    let request = |lock_expiration| sovd_interfaces::locking::Request {
+        lock_expiration,
+        break_lock: false,
+        x_sovd2uds_isexclusive: None,
+        metadata: serde_json::Map::new(),
+    };
+    let acquire = |lock_expiration| {
+        let request = request(lock_expiration);
+        let locks = &locks;
+        let claims = &claims;
+        async move {
+            locks
+                .evaluate_acquisition(
+                    LockScope::Ecu {
+                        name: "ecu-a".to_owned(),
+                    },
+                    LockCoverage::new(["ecu-a".to_owned()]),
+                    &request,
+                    claims,
+                )
+                .await
+                .map(|_| ())
+        }
+    };
+
+    assert!(matches!(acquire(61).await, Err(ApiError::BadRequest(_))));
+    assert!(acquire(60).await.is_ok());
+}
+
+/// [[ test~sovd-api-lock-max-expiration-extend, A lock is not extended beyond the configured maximum, test ]]
+#[tokio::test]
+async fn lock_extension_above_configured_maximum_is_rejected() {
+    let locks = locks_with_max_expiration(60);
+    // A renewal must not shorten the lock, so it starts below the maximum.
+    let expires_soon = SystemTime::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("Test expiration should be representable");
+    locks
+        .test_insert_active(
+            test_lock("renewed")
+                .owner("owner")
+                .expires_at(expires_soon)
+                .build(),
+        )
+        .await;
+    let original = locks
+        .core
+        .read_store(|store| {
+            store
+                .state
+                .active_by_id("renewed")
+                .map(|lock| lock.expires_at)
+        })
+        .await;
+    let owner = TestClaims {
+        subject: "owner".to_owned(),
+        attributes: serde_json::Map::new(),
+    };
+    let extend = |lock_expiration| {
+        put_handler(
+            LockUpdateContext {
+                all_locks: &locks,
+                scope: LockScope::Ecu {
+                    name: "ecu-a".to_owned(),
+                },
+            },
+            "renewed",
+            &owner,
+            sovd_interfaces::locking::UpdateRequest { lock_expiration },
+            false,
+        )
+    };
+
+    assert_eq!(extend(61).await.status(), StatusCode::BAD_REQUEST);
+    let unchanged = locks
+        .core
+        .read_store(|store| {
+            store
+                .state
+                .active_by_id("renewed")
+                .map(|lock| lock.expires_at)
+        })
+        .await;
+    assert_eq!(unchanged, original);
+
+    assert_eq!(extend(60).await.status(), StatusCode::NO_CONTENT);
+}
+
 #[test]
 fn oversized_lock_expiration_is_rejected_as_bad_request() {
     let request = sovd_interfaces::locking::Request {
