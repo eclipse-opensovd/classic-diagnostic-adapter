@@ -39,6 +39,7 @@ mod ecumanager;
 pub use ecumanager::*;
 mod ecuuds;
 pub use ecuuds::*;
+pub mod ecu_data;
 pub mod health;
 pub mod http_protection;
 pub mod iso_14229_nrc;

@@ -14,18 +14,18 @@
 use std::{sync::Arc, time::Duration};
 
 use cda_interfaces::{
-    DiagServiceError, DoipComParams, EcuAddresses, HashMap, VariantDetectionRequest,
-    VariantDetectionSender, dlt_ctx, topology::logical_address_hex,
+    DiagServiceError, DoipComParams, EcuAddresses, EcuConnectivityHandler, HashMap,
+    VariantDetectionRequest, VariantDetectionSender, dlt_ctx, topology::logical_address_hex,
 };
 use doip_definitions::{
     header::PayloadType,
     payload::{DoipPayload, VehicleIdentificationRequest},
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 
 use crate::{
     DiscoveredGateway, DoipGatewaySetupError, DoipGatewayState, DoipTransportConfig,
-    gateway_session::{GatewaySession, ecu_names_by_gateway},
+    gateway_session::{EcuAddressing, GatewaySession, ecu_addressing, ecu_names_by_gateway},
     socket::DoIPUdpSocket,
     spawn_connection_task,
 };
@@ -49,15 +49,14 @@ fn add_discovered_gateway(gateways: &mut Vec<DiscoveredGateway>, gateway: Discov
     gateways.push(gateway);
 }
 
-pub(crate) async fn get_vehicle_identification<T, F>(
+pub(crate) async fn get_vehicle_identification<F>(
     socket: &mut DoIPUdpSocket,
     netmask: u32,
     gateway_port: u16,
-    ecus: &Arc<HashMap<String, RwLock<T>>>,
+    ecus: &[EcuAddressing],
     mut shutdown_signal: futures::future::Shared<F>,
 ) -> Result<Vec<DiscoveredGateway>, DiagServiceError>
 where
-    T: EcuAddresses,
     F: Future<Output = ()> + Send + 'static,
 {
     // send VIR
@@ -99,7 +98,7 @@ where
                                 tracing::trace!("Skipping own VIR");
                                 continue;
                             }
-                            match handle_vam::<T>(ecus, doip_msg, source_addr, netmask).await {
+                            match handle_vam(ecus, &doip_msg, source_addr, netmask) {
                                 Ok(Some(gateway)) => add_discovered_gateway(&mut gateways, gateway),
                                 Ok(None) => { /* ignore non-matching VAMs */ }
                                 Err(e) => tracing::error!(error = ?e, "Failed to handle VAM"),
@@ -172,8 +171,11 @@ pub(crate) fn vam_listener_socket(
 /// Handles the announcement of a configured gateway: refreshes its variant
 /// detection if it is connected, and otherwise connects it, see
 /// [`connect_announced`].
-pub(crate) async fn handle_announcement<T: EcuAddresses + DoipComParams>(
-    state: &DoipGatewayState<T>,
+pub(crate) async fn handle_announcement<
+    T: EcuAddresses + DoipComParams,
+    C: EcuConnectivityHandler,
+>(
+    state: &DoipGatewayState<T, C>,
     session: &Arc<GatewaySession>,
     doip_target: DiscoveredGateway,
     gateway_ecu_name_map: &HashMap<u16, Vec<String>>,
@@ -206,8 +208,8 @@ pub(crate) async fn handle_announcement<T: EcuAddresses + DoipComParams>(
 
 /// A VAM never replaces a connection, but the operator should know if it
 /// contradicts one, e.g. a direct connect to the wrong address.
-async fn warn_if_other_address<T: EcuAddresses + DoipComParams>(
-    state: &DoipGatewayState<T>,
+async fn warn_if_other_address<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler>(
+    state: &DoipGatewayState<T, C>,
     doip_target: &DiscoveredGateway,
 ) {
     if let Some(connected_ip) = state.connection_ip(doip_target.logical_address).await
@@ -233,8 +235,8 @@ async fn warn_if_other_address<T: EcuAddresses + DoipComParams>(
 /// reports it.
 /// [[ dimpl~doip-vam-during-connect-connects-after-failure, An announcement during a connect in flight connects the gateway if that connect fails, dimpl ]]
 /// [[ dimpl~doip-failed-announcement-connect-reported, A failed announcement connect is reported unreachable without a VIR search unless a persisted reconnect still covers the gateway (then the reconnect reports it), dimpl ]]
-fn connect_announced<T: EcuAddresses + DoipComParams>(
-    state: &DoipGatewayState<T>,
+fn connect_announced<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler>(
+    state: &DoipGatewayState<T, C>,
     session: &Arc<GatewaySession>,
     doip_target: DiscoveredGateway,
 ) {
@@ -315,8 +317,74 @@ async fn send_variant_detection(
     }
 }
 
-pub(crate) async fn listen_for_vams<T, F>(
-    state: DoipGatewayState<T>,
+#[derive(Debug)]
+struct DoipMessageContext {
+    doip_msg: doip_definitions::message::DoipMessage,
+    source_addr: std::net::SocketAddr,
+}
+
+#[tracing::instrument(
+    skip_all,
+    fields(
+        dlt_context = dlt_ctx!("DOIP")
+    )
+)]
+async fn handle_doip_response<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler>(
+    state: &DoipGatewayState<T, C>,
+    session: &Arc<GatewaySession>,
+    doip_msg_ctx: DoipMessageContext,
+    variant_detection: &VariantDetectionSender,
+) {
+    let DoipMessageContext {
+        doip_msg,
+        source_addr,
+    } = doip_msg_ctx;
+    // `PersistedOnly`: ignored until a topology has been persisted, then
+    // handled without a restart.
+    if !state.topology.accepts_vams() {
+        tracing::debug!(
+            source_ip = %source_addr.ip(),
+            "Ignoring spontaneous VAM, no persisted topology (vam_handling_mode)"
+        );
+        return;
+    }
+    // Checked before the ECUs are read, so a VAM from outside the subnet does
+    // not wait for ECU locks.
+    if !in_tester_subnet(source_addr, state.netmask) {
+        return;
+    }
+    // Copied out and released before the announcement is handled, which may
+    // wait (e.g. for the variant detection channel).
+    let (ecus, gateway_ecu_name_map) = {
+        let data = state.ecu_data.read().await;
+        (
+            ecu_addressing(data.ecus()).await,
+            ecu_names_by_gateway(data.ecus()).await,
+        )
+    };
+    match handle_vam(&ecus, &doip_msg, source_addr, state.netmask) {
+        Ok(Some(doip_target)) => {
+            tracing::debug!(
+                gateway = %logical_address_hex(doip_target.logical_address),
+                gateway_ip = %doip_target.ip,
+                "VAM received"
+            );
+            handle_announcement(
+                state,
+                session,
+                doip_target,
+                &gateway_ecu_name_map,
+                variant_detection,
+            )
+            .await;
+        }
+        Ok(None) => { /* ignore non-matching VAMs */ }
+        Err(e) => tracing::warn!(error = ?e, "Failed to handle VAM"),
+    }
+}
+
+pub(crate) fn listen_for_vams<T, C, F>(
+    state: DoipGatewayState<T, C>,
     vam_socket: Arc<Mutex<Option<DoIPUdpSocket>>>,
     session: Arc<GatewaySession>,
     variant_detection: VariantDetectionSender,
@@ -324,63 +392,9 @@ pub(crate) async fn listen_for_vams<T, F>(
 ) -> tokio::task::JoinHandle<()>
 where
     T: EcuAddresses + DoipComParams,
+    C: EcuConnectivityHandler,
     F: Future<Output = ()> + Send + 'static,
 {
-    #[derive(Debug)]
-    struct DoipMessageContext {
-        doip_msg: doip_definitions::message::DoipMessage,
-        source_addr: std::net::SocketAddr,
-    }
-
-    #[tracing::instrument(
-        skip_all,
-        fields(
-            dlt_context = dlt_ctx!("DOIP")
-        )
-    )]
-    async fn handle_doip_response<T: EcuAddresses + DoipComParams>(
-        state: &DoipGatewayState<T>,
-        session: &Arc<GatewaySession>,
-        doip_msg_ctx: DoipMessageContext,
-        gateway_ecu_name_map: &HashMap<u16, Vec<String>>,
-        variant_detection: &VariantDetectionSender,
-    ) {
-        let DoipMessageContext {
-            doip_msg,
-            source_addr,
-        } = doip_msg_ctx;
-        // `PersistedOnly`: ignored until a topology has been persisted, then
-        // handled without a restart.
-        if !state.topology.accepts_vams() {
-            tracing::debug!(
-                source_ip = %source_addr.ip(),
-                "Ignoring spontaneous VAM, no persisted topology (vam_handling_mode)"
-            );
-            return;
-        }
-        match handle_vam::<T>(&state.ecus, doip_msg, source_addr, state.netmask).await {
-            Ok(Some(doip_target)) => {
-                tracing::debug!(
-                    gateway = %logical_address_hex(doip_target.logical_address),
-                    gateway_ip = %doip_target.ip,
-                    "VAM received"
-                );
-                handle_announcement(
-                    state,
-                    session,
-                    doip_target,
-                    gateway_ecu_name_map,
-                    variant_detection,
-                )
-                .await;
-            }
-            Ok(None) => { /* ignore non-matching VAMs */ }
-            Err(e) => tracing::warn!(error = ?e, "Failed to handle VAM"),
-        }
-    }
-
-    let gateway_ecu_name_map = ecu_names_by_gateway(&state.ecus).await;
-
     tracing::debug!("Listening for spontaneous VAMs");
 
     cda_interfaces::spawn_named!(
@@ -416,7 +430,6 @@ where
                                             doip_msg,
                                             source_addr,
                                         },
-                                        &gateway_ecu_name_map,
                                         &variant_detection,
                                     ).await;
                                 }
@@ -434,18 +447,8 @@ where
     )
 }
 
-#[tracing::instrument(skip_all,
-    fields(dlt_context = dlt_ctx!("DOIP"))
-)]
-async fn handle_vam<T>(
-    ecus: &Arc<HashMap<String, RwLock<T>>>,
-    doip_msg: doip_definitions::message::DoipMessage,
-    source_addr: std::net::SocketAddr,
-    netmask: u32,
-) -> Result<Option<DiscoveredGateway>, DoipGatewaySetupError>
-where
-    T: EcuAddresses,
-{
+/// Whether a VAM from `source_addr` comes from the tester subnet; logs it if not.
+fn in_tester_subnet(source_addr: std::net::SocketAddr, netmask: u32) -> bool {
     match source_addr {
         std::net::SocketAddr::V4(socket_addr_v4) => {
             if socket_addr_v4.ip().to_bits() & netmask != netmask {
@@ -454,31 +457,43 @@ where
                     subnet_mask = ?netmask,
                     "Ignoring VAM from outside tester subnet"
                 );
-                return Ok(None);
+                return false;
             }
+            true
         }
-        std::net::SocketAddr::V6(_) => {
-            // ipv6 is not expected nor supported
-            return Ok(None);
-        }
+        // ipv6 is not expected nor supported
+        std::net::SocketAddr::V6(_) => false,
     }
-    match doip_msg.payload {
+}
+
+#[tracing::instrument(skip_all,
+    fields(dlt_context = dlt_ctx!("DOIP"))
+)]
+fn handle_vam(
+    ecus: &[EcuAddressing],
+    doip_msg: &doip_definitions::message::DoipMessage,
+    source_addr: std::net::SocketAddr,
+    netmask: u32,
+) -> Result<Option<DiscoveredGateway>, DoipGatewaySetupError> {
+    if !in_tester_subnet(source_addr, netmask) {
+        return Ok(None);
+    }
+    match &doip_msg.payload {
         DoipPayload::VehicleAnnouncementMessage(vam) => {
             tracing::trace!("VAM received, parsing ...");
             let mut matched_ecu = None;
-            for (name, ecu) in ecus.iter() {
-                let ecu = ecu.read().await;
-                if ecu.logical_address().to_be_bytes() == vam.logical_address {
-                    if !is_gateway(&*ecu) {
+            for ecu in ecus {
+                if ecu.logical_address.to_be_bytes() == vam.logical_address {
+                    if ecu.gateway_address != ecu.logical_address {
                         tracing::warn!(
-                            ecu_name = %name,
-                            logical_address = %format!("{:#06x}", ecu.logical_address()),
-                            gateway_address = %format!("{:#06x}", ecu.logical_gateway_address()),
+                            ecu_name = %ecu.name,
+                            logical_address = %format!("{:#06x}", ecu.logical_address),
+                            gateway_address = %format!("{:#06x}", ecu.gateway_address),
                             "Ignoring VAM from non-gateway ECU"
                         );
                         return Ok(None);
                     }
-                    matched_ecu = Some(name.to_owned());
+                    matched_ecu = Some(ecu.name.clone());
                     break;
                 }
             }
@@ -513,10 +528,21 @@ where
 
 #[cfg(test)]
 mod tests {
-    use doip_definitions::header::ProtocolVersion;
+    use std::time::Duration;
 
-    use super::{add_discovered_gateway, is_gateway};
-    use crate::{DiscoveredGateway, test_helpers::TestEcu};
+    use cda_interfaces::VariantDetectionSender;
+    use doip_definitions::{
+        builder::DoipMessageBuilder,
+        header::ProtocolVersion,
+        payload::{ActionCode, DoipPayload, VehicleAnnouncementMessage},
+    };
+    use tokio::sync::mpsc;
+
+    use super::{DoipMessageContext, add_discovered_gateway, handle_doip_response, is_gateway};
+    use crate::{
+        DiscoveredGateway,
+        test_helpers::{FakeGateway, TestEcu, gateway_with_two_ecus, session_for},
+    };
 
     fn gateway(ecu_name: &str, logical_address: u16) -> DiscoveredGateway {
         DiscoveredGateway {
@@ -554,5 +580,43 @@ mod tests {
     #[test]
     fn ecu_behind_another_gateway_is_not_a_gateway() {
         assert!(!is_gateway(&TestEcu::new(0x1163, 0x110A)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn out_of_subnet_vam_does_not_wait_for_unrelated_ecu() {
+        let gateway = gateway_with_two_ecus().await;
+        let fake = FakeGateway::start().await;
+        let session = session_for(&fake);
+        let (sender, _receiver) = mpsc::channel(8);
+        let sender = VariantDetectionSender::new(sender);
+        assert!(gateway.state.topology.accepts_vams());
+
+        let data = gateway.state.ecu_data.read().await;
+        let ecu = data.ecus().get("ecu_a").expect("test ECU");
+        let _write_guard = ecu.write().await;
+        let doip_msg = DoipMessageBuilder::new()
+            .protocol_version(ProtocolVersion::Iso13400_2012)
+            .payload(DoipPayload::VehicleAnnouncementMessage(
+                VehicleAnnouncementMessage {
+                    vin: [b'V'; 17],
+                    logical_address: 0x1000u16.to_be_bytes(),
+                    eid: [0; 6],
+                    gid: [0; 6],
+                    further_action: ActionCode::NoFurtherActionRequired,
+                    vin_gid_sync: None,
+                },
+            ))
+            .build();
+        let context = DoipMessageContext {
+            doip_msg,
+            source_addr: "10.0.0.1:13400".parse().expect("source address"),
+        };
+
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            handle_doip_response(&gateway.state, &session, context, &sender),
+        )
+        .await
+        .expect("out-of-subnet VAM should not wait for ECU locks");
     }
 }

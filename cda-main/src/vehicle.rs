@@ -20,14 +20,14 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use cda_comm_can::{CanDiagGateway, config::CanConfig};
 use cda_comm_doip::{DoipDiagGateway, config::DoipConfig};
-use cda_comm_uds::{UdsManager, state_coordinator::EcuStateCoordinator};
+use cda_comm_uds::{UdsManager, VehicleEcuData, state_coordinator::EcuStateCoordinator};
 use cda_core::EcuManager;
 use cda_interfaces::{
-    EcuConnectivityHandler, EcuRuntimeState, FunctionalDescriptionConfig, HashMap,
-    HashMapExtensions, TransportType, VariantDetectionReceiver, VariantDetectionSender,
-    communication_control::CommunicationAccess, component_slot::ComponentSlot,
-    datatypes::FaultConfig, dlt_ctx, health::HealthProvider, lock_priority_api::LockPriorityPolicy,
-    request_authorization::RequestLockProvider, topology::TopologyState,
+    EcuRuntimeState, HashMap, HashMapExtensions, Reloadable, TransportType,
+    VariantDetectionReceiver, VariantDetectionSender, communication_control::CommunicationAccess,
+    component_slot::ComponentSlot, dlt_ctx, ecu_data::EcuData, health::HealthProvider,
+    lock_priority_api::LockPriorityPolicy, request_authorization::RequestLockProvider,
+    topology::TopologyState,
 };
 use cda_plugin_security::SecurityPlugin;
 use cda_plugin_topology::TopologyPlugin;
@@ -45,31 +45,35 @@ use crate::{
 
 pub type DatabaseMap<S> = HashMap<String, RwLock<EcuManager<S>>>;
 
-pub type UdsManagerType<S> = UdsManager<
-    DiagnosticTransportRouter<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>,
-    EcuManager<S>,
->;
+/// `DoIP` gateway over the database-derived state the UDS layer shares.
+pub type DoipGateway<S> = DoipDiagGateway<EcuManager<S>, EcuStateCoordinator>;
+
+/// Read access to the database-derived state shared by the UDS manager and the transports.
+pub type EcuDataReader<S> = Reloadable<VehicleEcuData<EcuManager<S>>>;
+
+pub type UdsManagerType<S> =
+    UdsManager<DiagnosticTransportRouter<DoipGateway<S>, CanDiagGateway>, EcuManager<S>>;
 
 pub struct VehicleData<S: SecurityPlugin> {
     pub diagnostic_gateway:
-        ComponentSlot<DiagnosticTransportRouter<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>>,
+        ComponentSlot<DiagnosticTransportRouter<DoipGateway<S>, CanDiagGateway>>,
     pub locks: Arc<Locks>,
     pub(crate) prepared: PreparedVehicleComponents<S>,
-    pub databases: Arc<DatabaseMap<S>>,
+    /// Number of ECU databases loaded, including the functional-description one.
+    pub database_count: usize,
     pub health_providers: Option<HashMap<String, Arc<dyn HealthProvider>>>,
 }
 
 pub struct VehicleComponents<S: SecurityPlugin> {
     pub uds_manager: UdsManagerType<S>,
-    pub diagnostic_gateway:
-        DiagnosticTransportRouter<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>,
+    pub diagnostic_gateway: DiagnosticTransportRouter<DoipGateway<S>, CanDiagGateway>,
 }
 
 pub(crate) struct PreparedVehicleComponents<S: SecurityPlugin> {
-    databases: Arc<DatabaseMap<S>>,
-    diagnostic_gateway: DiagnosticTransportRouter<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>,
+    database_count: usize,
+    ecu_data: EcuDataReader<S>,
+    diagnostic_gateway: DiagnosticTransportRouter<DoipGateway<S>, CanDiagGateway>,
     variant_detection_rx: VariantDetectionReceiver,
-    state_coordinator: EcuStateCoordinator,
 }
 
 /// The transport sections of the configuration, bundled for
@@ -145,7 +149,7 @@ pub async fn load_vehicle_data<S: SecurityPlugin>(
     )
     .await?;
     topology
-        .restore_persisted_topology(&EcuDatabases(prepared.databases.as_ref()))
+        .restore_persisted_topology(&EcuDatabases(prepared.ecu_data.read().await.ecus()))
         .await;
 
     // Gateway constructors are passive. The selected plugin is built before
@@ -159,42 +163,25 @@ pub async fn load_vehicle_data<S: SecurityPlugin>(
             config.locks.clone(),
             lock_priority_policy,
         )),
-        databases: Arc::clone(&prepared.databases),
+        database_count: prepared.database_count,
         health_providers,
         prepared,
     })
 }
 
-#[allow(
-    clippy::implicit_hasher,
-    reason = "Type alias does not allow specifying hasher. Hasher is set globally"
-)]
-#[tracing::instrument(skip_all,
-    fields(dlt_context = dlt_ctx!("MAIN"))
-)]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Combining parameters into a struct is not preferred here, to keep constructor call \
-              semantics explicit"
-)]
+#[tracing::instrument(skip_all, fields(dlt_context = dlt_ctx!("MAIN")))]
 pub fn create_uds_manager<S: SecurityPlugin>(
-    gateway: DiagnosticTransportRouter<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>,
-    databases: Arc<HashMap<String, RwLock<EcuManager<S>>>>,
+    gateway: DiagnosticTransportRouter<DoipGateway<S>, CanDiagGateway>,
+    ecu_data: EcuDataReader<S>,
     variant_detection_receiver: VariantDetectionReceiver,
-    state_coordinator: EcuStateCoordinator,
-    functional_description_config: &FunctionalDescriptionConfig,
-    fault_config: FaultConfig,
     request_lock_provider: Arc<dyn RequestLockProvider>,
     communication_access: Arc<dyn CommunicationAccess>,
     communication_retry_after: Duration,
 ) -> UdsManagerType<S> {
     UdsManager::new(
-        gateway,
-        databases,
+        Arc::new(gateway),
+        ecu_data,
         variant_detection_receiver,
-        state_coordinator,
-        functional_description_config,
-        fault_config,
         request_lock_provider,
         communication_access,
         communication_retry_after,
@@ -226,7 +213,7 @@ pub(crate) async fn reload_vehicle_components<S: SecurityPlugin>(
         prepare_vehicle_components(config, mdd_paths, health_providers, &topology.state()).await?;
     // Gateways added by the new databases are not persisted yet: search them.
     topology
-        .refresh_reconnect_search(&EcuDatabases(prepared.databases.as_ref()))
+        .refresh_reconnect_search(&EcuDatabases(prepared.ecu_data.read().await.ecus()))
         .await;
     Ok(finish_vehicle_components(
         prepared,
@@ -248,34 +235,40 @@ async fn prepare_vehicle_components<S: SecurityPlugin>(
         health_providers.and_then(|h| h.get(DOIP_HEALTH_COMPONENT_KEY));
 
     let databases = load_databases::<S>(config, mdd_paths, db_provider).await?;
+    let database_count = databases.len();
 
     let (variant_detection_tx, variant_detection_rx) = mpsc::channel(50);
     let variant_detection_tx = VariantDetectionSender::new(variant_detection_tx);
     let variant_detection_rx = VariantDetectionReceiver::new(variant_detection_rx);
-    let databases = Arc::new(databases);
 
     let runtime_states = build_runtime_states(&databases).await;
     let state_coordinator = EcuStateCoordinator::new(runtime_states);
-    let connectivity_handler: Arc<dyn EcuConnectivityHandler> = Arc::new(state_coordinator.clone());
+    // Readers keep the data alive, so the owner is not retained: nothing replaces
+    // it yet.
+    let (ecu_data, _reloader) = cda_comm_uds::prepare_ecu_data(EcuData::new(
+        databases,
+        &config.functional_description,
+        config.faults.clone(),
+        Arc::new(state_coordinator),
+    ));
 
     let diagnostic_gateway = create_diagnostic_gateway(
-        Arc::clone(&databases),
+        ecu_data.clone(),
         TransportConfigs {
             doip: &config.doip,
             can: config.can.as_ref(),
         },
         variant_detection_tx,
-        connectivity_handler,
         doip_provider,
         Arc::clone(topology_runtime),
     )
     .await?;
 
     Ok(PreparedVehicleComponents {
-        databases,
+        database_count,
+        ecu_data,
         diagnostic_gateway,
         variant_detection_rx,
-        state_coordinator,
     })
 }
 
@@ -302,11 +295,8 @@ pub(crate) fn finish_vehicle_components<S: SecurityPlugin>(
 ) -> VehicleComponents<S> {
     let uds_manager = create_uds_manager(
         prepared.diagnostic_gateway.clone(),
-        Arc::clone(&prepared.databases),
+        prepared.ecu_data,
         prepared.variant_detection_rx,
-        prepared.state_coordinator,
-        &config.functional_description,
-        config.faults.clone(),
         request_lock_provider,
         communication_access,
         config.deferred_retry_after(),
@@ -318,14 +308,7 @@ pub(crate) fn finish_vehicle_components<S: SecurityPlugin>(
 }
 
 #[tracing::instrument(
-    skip(
-        databases,
-        transports,
-        variant_detection,
-        connectivity_handler,
-        doip_health_provider,
-        topology_state
-    ),
+    skip(ecu_data, transports, variant_detection, doip_health_provider, topology_state),
     fields(dlt_context = dlt_ctx!("MAIN"))
 )]
 /// # Errors
@@ -334,13 +317,12 @@ pub(crate) fn finish_vehicle_components<S: SecurityPlugin>(
 /// one of its configured transports cannot be told apart from a healthy one,
 /// and a supervisor restart is what actually recovers transient causes.
 pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
-    databases: Arc<DatabaseMap<S>>,
+    ecu_data: EcuDataReader<S>,
     transports: TransportConfigs<'_>,
     variant_detection: VariantDetectionSender,
-    connectivity_handler: Arc<dyn EcuConnectivityHandler>,
     doip_health_provider: Option<&Arc<dyn HealthProvider>>,
     topology_state: Arc<TopologyState>,
-) -> Result<DiagnosticTransportRouter<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>, AppError> {
+) -> Result<DiagnosticTransportRouter<DoipGateway<S>, CanDiagGateway>, AppError> {
     let TransportConfigs {
         doip: doip_config,
         can: can_config,
@@ -356,9 +338,7 @@ pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
         .unwrap_or_default();
 
     let mut gateway =
-        DiagnosticTransportRouter::<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>::new(
-            transport_overrides,
-        );
+        DiagnosticTransportRouter::<DoipGateway<S>, CanDiagGateway>::new(transport_overrides);
 
     // Fail clearly when CAN is configured on a build without CAN support.
     // (validate_sanity rejects this too; kept as defense in depth for direct
@@ -374,10 +354,9 @@ pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
     }
 
     if let Some(doip) = init_doip_gateway(
-        &databases,
+        ecu_data.clone(),
         doip_config,
         variant_detection.clone(),
-        Arc::clone(&connectivity_handler),
         doip_health_provider,
     )
     .await?
@@ -387,9 +366,7 @@ pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
 
     #[cfg(feature = "can")]
     if let Some(can_cfg) = can_config {
-        gateway = gateway.with_can(
-            init_can_gateway(&databases, can_cfg, variant_detection, connectivity_handler).await?,
-        );
+        gateway = gateway.with_can(init_can_gateway(&ecu_data, can_cfg, variant_detection).await?);
     }
 
     Ok(gateway)
@@ -405,12 +382,11 @@ pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
 /// own `enable()`, reached only through an authorized `activate()` or
 /// `trigger_detection()`. Safe to call at startup in any `init_mode`.
 async fn init_doip_gateway<S: SecurityPlugin>(
-    databases: &Arc<DatabaseMap<S>>,
+    ecu_data: EcuDataReader<S>,
     doip_config: &DoipConfig,
     variant_detection: VariantDetectionSender,
-    connectivity_handler: Arc<dyn EcuConnectivityHandler>,
     doip_health_provider: Option<&Arc<dyn HealthProvider>>,
-) -> Result<Option<DoipDiagGateway<EcuManager<S>>>, AppError> {
+) -> Result<Option<DoipGateway<S>>, AppError> {
     if !doip_config.enabled {
         tracing::info!("DoIP transport disabled by config (doip.enabled = false)");
         if let Some(provider) = doip_health_provider {
@@ -422,13 +398,7 @@ async fn init_doip_gateway<S: SecurityPlugin>(
     if let Some(provider) = doip_health_provider {
         provider.set_status(cda_health::Status::Starting).await;
     }
-    let result = DoipDiagGateway::new(
-        doip_config,
-        Arc::clone(databases),
-        variant_detection,
-        connectivity_handler,
-    )
-    .await;
+    let result = DoipDiagGateway::new(doip_config, ecu_data, variant_detection).await;
     let status = if result.is_ok() {
         cda_health::Status::Up
     } else {
@@ -450,20 +420,105 @@ async fn init_doip_gateway<S: SecurityPlugin>(
 /// Initializes the CAN transport. Like for `DoIP`, an init failure is fatal.
 #[cfg(feature = "can")]
 async fn init_can_gateway<S: SecurityPlugin>(
-    databases: &Arc<DatabaseMap<S>>,
+    ecu_data: &EcuDataReader<S>,
     can_cfg: &CanConfig,
     variant_detection: VariantDetectionSender,
-    connectivity_handler: Arc<dyn EcuConnectivityHandler>,
 ) -> Result<CanDiagGateway, AppError> {
-    let topology = cda_comm_can::derive_can_topology(can_cfg, databases).await?;
+    let topology = {
+        let data = ecu_data.read().await;
+        cda_comm_can::derive_can_topology(can_cfg, data.ecus()).await?
+    };
     // The reload handle is dropped: databases are not yet reloaded in place,
     // so the topology stays as derived at startup.
-    match CanDiagGateway::build(can_cfg, topology, variant_detection, connectivity_handler) {
+    match CanDiagGateway::build(
+        can_cfg,
+        topology,
+        variant_detection,
+        ecu_data.connectivity_handler(),
+    ) {
         Ok((gateway, _reloader)) => {
             tracing::info!(interface = %can_cfg.interface, "CAN gateway initialized");
             Ok(gateway)
         }
         // Fatal; main reports the error on exit.
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cda_comm_can::config::CanConfig;
+    use cda_comm_doip::config::DoipConfig;
+    use cda_comm_uds::state_coordinator::EcuStateCoordinator;
+    use cda_interfaces::{
+        FunctionalDescriptionConfig, HashMap, VariantDetectionSender,
+        datatypes::FaultConfig,
+        ecu_data::EcuData,
+        topology::{DiscoveryStrategy, TopologyState},
+    };
+    use cda_plugin_security::DefaultSecurityPluginData;
+    use tokio::sync::mpsc;
+
+    use super::{EcuDataReader, TransportConfigs, create_diagnostic_gateway};
+    use crate::AppError;
+
+    fn empty_ecu_data() -> EcuDataReader<DefaultSecurityPluginData> {
+        cda_comm_uds::prepare_ecu_data(EcuData::new(
+            HashMap::default(),
+            &FunctionalDescriptionConfig::default(),
+            FaultConfig::default(),
+            Arc::new(EcuStateCoordinator::new(HashMap::default())),
+        ))
+        .0
+    }
+
+    async fn gateway_with_can(can: &CanConfig) -> Result<(), AppError> {
+        let doip = DoipConfig {
+            enabled: false,
+            ..DoipConfig::default()
+        };
+        let (sender, _receiver) = mpsc::channel(8);
+        create_diagnostic_gateway(
+            empty_ecu_data(),
+            TransportConfigs {
+                doip: &doip,
+                can: Some(can),
+            },
+            VariantDetectionSender::new(sender),
+            None,
+            TopologyState::new(DiscoveryStrategy::default()),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    #[cfg(feature = "can")]
+    #[tokio::test]
+    async fn configured_can_derives_and_validates_topology() {
+        let can = CanConfig {
+            ecu_mappings: vec![cda_comm_can::config::CanEcuMapping {
+                ecu_name: "ecu".to_owned(),
+                request_id: u32::MAX,
+                response_id: 0x7E8,
+                addressing_mode: cda_comm_can::config::CanAddressingMode::Standard,
+            }],
+            ..CanConfig::default()
+        };
+
+        assert!(matches!(
+            gateway_with_can(&can).await,
+            Err(AppError::ConfigurationError { .. })
+        ));
+    }
+
+    #[cfg(not(feature = "can"))]
+    #[tokio::test]
+    async fn configured_can_is_rejected_without_can_support() {
+        assert!(matches!(
+            gateway_with_can(&CanConfig::default()).await,
+            Err(AppError::ConfigurationError { message, .. }) if message.contains("--features can")
+        ));
     }
 }

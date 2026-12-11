@@ -55,5 +55,5 @@ cda-build = { workspace = true }
 
 [dev-dependencies]
 cda-interfaces = { workspace = true, features = ["test-utils"] }
-tokio = { workspace = true, features = ["test-util", "macros"] }
+tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
 cda-plugin-communication-management = { workspace = true, features = ["test-utils"] }
