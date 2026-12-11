@@ -177,6 +177,7 @@ def add_base_variant(
     sdgs: list[SpecialDataGroup] | None = None,
     tester_present_message: str | None = None,
     tester_present_req_resp: str | None = None,
+    tester_present_time: str | None = None,
 ):
     ecu_name = dlc.short_name
     doc_frags = dlc.odx_id.doc_fragments
@@ -191,6 +192,7 @@ def add_base_variant(
             database=database,
             tester_present_message=tester_present_message,
             tester_present_req_resp=tester_present_req_resp,
+            tester_present_time=tester_present_time,
         ),
         variant_type=DiagLayerType.BASE_VARIANT,
         parent_refs=[
@@ -268,6 +270,7 @@ def generate_for_ecu(
     variants: list[tuple[str, int]],
     tester_present_message: str | None = None,
     tester_present_req_resp: str | None = None,
+    tester_present_time: str | None = None,
 ):
     print(f"Generating for {ecu_name}")
     database = Database()
@@ -303,6 +306,7 @@ def generate_for_ecu(
         database=database,
         tester_present_message=tester_present_message,
         tester_present_req_resp=tester_present_req_resp,
+        tester_present_time=tester_present_time,
     )
 
     for variant_name, identification_pattern in variants:
@@ -443,6 +447,7 @@ generate_for_ecu(
     # these and fall back to the CDA config defaults.
     tester_present_message="3E00",
     tester_present_req_resp="0",
+    tester_present_time="1000000",
 )
 
 # mirror a use-case, where for different markets different hardware revisions

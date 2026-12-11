@@ -107,6 +107,14 @@ SPDX-License-Identifier: Apache-2.0
                 <PHYSICAL-DEFAULT-VALUE>1</PHYSICAL-DEFAULT-VALUE>
                 <DATA-OBJECT-PROP-REF ID-REF="IDENTICAL_A_UINT32_CONSTR_0_255"/>
             </COMPARAM>
+            <COMPARAM  ID="ISO_14229_5.CP_TesterPresentTime"
+                        CPTYPE="STANDARD"
+                        CPUSAGE="TESTER"
+                        PARAM-CLASS="COM">
+                <SHORT-NAME>CP_TesterPresentTime</SHORT-NAME>
+                <PHYSICAL-DEFAULT-VALUE>2000000</PHYSICAL-DEFAULT-VALUE>
+                <DATA-OBJECT-PROP-REF ID-REF="IDENTICAL_A_UINT32_MicroSeconds"/>
+            </COMPARAM>
         </COMPARAMS>
         <DATA-OBJECT-PROPS>
             <DATA-OBJECT-PROP ID="IDENTICAL_A_UINT32_CONSTR_0_255">
