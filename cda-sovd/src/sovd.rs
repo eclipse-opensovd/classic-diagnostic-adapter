@@ -69,6 +69,7 @@ use uuid::Uuid;
 use crate::{
     VendorErrorCode,
     dynamic_router::{ApiRoutes, FinishedDocs, ResourceCatalog, Routes},
+    openapi,
     sovd::components::ecu::{
         configurations, data, data_categories, faults, genericservice, modes, operations, status,
         x_single_ecu_jobs, x_sovd2uds_bulk_data, x_sovd2uds_download,
@@ -862,6 +863,7 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
     )
     .await;
     let routes = router.nest(&state.api_config.path("/functions"), functions);
+    let max_lock_secs = state.locks.max_lock_expiration_secs();
     // Preliminary: ECU connection management is expected to move into the topology
     // plugin. Only offered if built with the feature, and enabled in the configuration.
     #[cfg(feature = "doip-direct-connect")]
@@ -880,13 +882,20 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
         )
         .api_route(
             &state.api_config.path("/locks"),
-            routing::post_with(locks::vehicle::post, locks::vehicle::docs_post)
-                .get_with(locks::vehicle::get, locks::vehicle::docs_get),
+            routing::post_with(locks::vehicle::post, |op| {
+                openapi::lock_expiration_maximum(locks::vehicle::docs_post(op), max_lock_secs)
+            })
+            .get_with(locks::vehicle::get, locks::vehicle::docs_get),
         )
         .api_route(
             &state.api_config.path("/locks/{lock}"),
             routing::get_with(locks::vehicle::lock::get, locks::vehicle::lock::docs_get)
-                .put_with(locks::vehicle::lock::put, locks::vehicle::lock::docs_put)
+                .put_with(locks::vehicle::lock::put, |op| {
+                    openapi::lock_expiration_maximum(
+                        locks::vehicle::lock::docs_put(op),
+                        max_lock_secs,
+                    )
+                })
                 .delete_with(
                     locks::vehicle::lock::delete,
                     locks::vehicle::lock::docs_delete,
@@ -1045,6 +1054,7 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
         flash_functional_class_default: Arc::clone(&state.flash_functional_class_default),
     };
     let ecu_path = state.api_config.path(&format!("/components/{ecu_lower}"));
+    let max_lock_secs = state.locks.max_lock_expiration_secs();
 
     let router = Router::new()
         .api_route(
@@ -1055,13 +1065,17 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
         )
         .api_route(
             "/locks",
-            routing::post_with(locks::ecu::post, locks::ecu::docs_post)
-                .get_with(locks::ecu::get, locks::ecu::docs_get),
+            routing::post_with(locks::ecu::post, |op| {
+                openapi::lock_expiration_maximum(locks::ecu::docs_post(op), max_lock_secs)
+            })
+            .get_with(locks::ecu::get, locks::ecu::docs_get),
         )
         .api_route(
             "/locks/{lock}",
             routing::delete_with(locks::ecu::lock::delete, locks::ecu::lock::docs_delete)
-                .put_with(locks::ecu::lock::put, locks::ecu::lock::docs_put)
+                .put_with(locks::ecu::lock::put, |op| {
+                    openapi::lock_expiration_maximum(locks::ecu::lock::docs_put(op), max_lock_secs)
+                })
                 .get_with(locks::ecu::lock::get, locks::ecu::lock::docs_get),
         )
         .api_route(

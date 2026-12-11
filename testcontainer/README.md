@@ -46,7 +46,7 @@ export ACCESS_TOKEN=$(curl -s -X POST -H "Content-Type: application/json" "http:
 curl -s -X GET -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/sovd/v1/components/FLXC1000" | jq .
 
 # acquire component lock
-curl -s -X POST -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/sovd/v1/components/FLXC1000/locks" --data '{"lock_expiration": 100000}'
+curl -s -X POST -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/sovd/v1/components/FLXC1000/locks" --data '{"lock_expiration": 3600}'
 
 # switch into extended session
 curl -s -X PUT -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" "http://localhost:20002/sovd/v1/components/FLXC1000/modes/session" --data '{"value": "extended"}'

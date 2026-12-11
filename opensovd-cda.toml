@@ -875,6 +875,9 @@
 # lock_acquisition_policy = "unrestricted"
 # Default used when `x-sovd2uds-isexclusive` is omitted.
 # lock_exclusivity_policy = "exclusive_by_default"
+# Longest `lock_expiration` (seconds) a client may request. ISO 17978-3 §7.17
+# requires a maximum expiration time; longer requests are rejected.
+# max_lock_expiration_secs = 86400
 # Number of lifecycle events buffered for ordered best-effort delivery.
 # priority_lifecycle_queue_capacity = 256
 # Maximum duration of one best-effort lifecycle callback.

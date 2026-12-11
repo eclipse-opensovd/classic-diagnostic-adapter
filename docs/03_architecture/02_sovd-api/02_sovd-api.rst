@@ -1309,6 +1309,7 @@ Locks
 
 .. arch:: Lock Expiration
     :id: arch~sovd-api-lock-expiration
+    :links: testset~sovd-api-lock-max-expiration
     :status: draft
 
     When a lock is created, a background task is spawned that fires at the computed
@@ -1324,6 +1325,11 @@ Locks
 
     Defunct locks retain their original expiration task, but the task only removes the
     defunct entry from the defunct store without invoking cleanup.
+
+    A requested ``lock_expiration`` above ``locks.max_lock_expiration_secs`` is rejected with
+    HTTP 400 on create and on extend. The OpenAPI document states the configured value as
+    ``maximum`` of ``lock_expiration`` in the request bodies of these operations; the shared
+    request schemas stay unchanged and are referenced from there.
 
 
 .. arch:: ECU Lock Endpoint Enforcement

@@ -656,6 +656,7 @@ priority_policy_timeout_ms = 750
 priority_policy_stale_retries = 2
 priority_lifecycle_timeout_ms = 500
 priority_lifecycle_queue_capacity = 32
+max_lock_expiration_secs = 3600
 
 "#;
 
@@ -708,6 +709,7 @@ priority_lifecycle_queue_capacity = 32
         assert_eq!(config.locks.priority_policy_stale_retries, 2);
         assert_eq!(config.locks.priority_lifecycle_timeout_ms, 500);
         assert_eq!(config.locks.priority_lifecycle_queue_capacity, 32);
+        assert_eq!(config.locks.max_lock_expiration_secs, 3600);
 
         assert_eq!(
             config
@@ -888,6 +890,14 @@ address = "127.0.0.1"
         assert_invalid_lock_config(
             |config| config.locks.priority_lifecycle_queue_capacity = 0,
             "locks.priority_lifecycle_queue_capacity",
+        );
+    }
+
+    #[test]
+    fn zero_max_lock_expiration_is_rejected() {
+        assert_invalid_lock_config(
+            |config| config.locks.max_lock_expiration_secs = 0,
+            "locks.max_lock_expiration_secs",
         );
     }
 
