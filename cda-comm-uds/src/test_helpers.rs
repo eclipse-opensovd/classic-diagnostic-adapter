@@ -447,6 +447,9 @@ impl UdsComParams for TestEcuDb {
     fn timeout_default(&self) -> Duration {
         self.timeout_default
     }
+    fn request_permit_timeout(&self) -> Duration {
+        Duration::from_secs(10)
+    }
 }
 
 impl EcuStateManager for TestEcuDb {

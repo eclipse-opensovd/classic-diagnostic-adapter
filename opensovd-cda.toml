@@ -363,6 +363,17 @@
 # Value used when the database does not provide one, or precedence is set to `Config`.
 # value = 2
 
+# Maximum time to wait for an ECU to become available for another request.
+[com_params.uds.request_permit_timeout]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_RequestPermitTimeout"
+# precedence = "Database"
+
+# Value used when the database does not provide one, or precedence is set to `Config`.
+[com_params.uds.request_permit_timeout.value]
+# nanos = 0
+# secs = 10
+
 # Addressing mode for sending Tester Present
 # Only relevant in case no function messages are sent
 [com_params.uds.tester_present_addr_mode]

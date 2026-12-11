@@ -84,6 +84,9 @@ impl<S: SecurityPlugin> cda_interfaces::UdsComParams for EcuManager<S> {
     fn timeout_default(&self) -> Duration {
         self.timeout_default
     }
+    fn request_permit_timeout(&self) -> Duration {
+        self.request_permit_timeout
+    }
 }
 
 impl<S: SecurityPlugin> cda_interfaces::DoipComParams for EcuManager<S> {

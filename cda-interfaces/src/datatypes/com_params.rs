@@ -272,6 +272,10 @@ pub struct UdsComParams {
     /// the complete reception of the response message
     #[schemars(schema_with = "duration_param_schema")]
     pub timeout_default: ComParamConfig<Duration>,
+
+    /// Maximum time to wait for an ECU to become available for another request.
+    #[schemars(schema_with = "duration_param_schema")]
+    pub request_permit_timeout: ComParamConfig<Duration>,
 }
 
 /// Defines the Communication parameters which are used in the `DoIP` communication
@@ -533,6 +537,11 @@ impl Default for UdsComParams {
             timeout_default: ComParamConfig {
                 name: "CP_P6Max".to_owned(),
                 value: Duration::from_secs(1),
+                precedence: ComParamPrecedence::Database,
+            },
+            request_permit_timeout: ComParamConfig {
+                name: "CP_RequestPermitTimeout".to_owned(),
+                value: Duration::from_secs(10),
                 precedence: ComParamPrecedence::Database,
             },
         }
