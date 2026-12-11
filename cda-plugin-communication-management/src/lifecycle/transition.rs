@@ -84,10 +84,13 @@ pub(crate) enum LifecycleDecision {
     AlreadyEnabled,
     /// Claim `Disabling` and grant the lease. `resumes_transport` records
     /// whether releasing the lease must restore the transport, `tears_down`
-    /// whether granting it must take hooks and transport down first.
+    /// whether granting it must take hooks and transport down first. `drain`
+    /// is set when request guards or a detection are still in flight, so the
+    /// disable has to wait for them before touching the transport.
     ClaimDisable {
         resumes_transport: bool,
         tears_down: bool,
+        drain: bool,
     },
     /// The released lease displaced no transport, so settle straight back to
     /// `Disabled` without activating anything.
@@ -122,11 +125,15 @@ pub(crate) fn decide(
         return LifecycleDecision::ShuttingDown;
     }
 
+    // Only request guards count. Preemptible guards never block a transition.
     let guards_held = !state.active_guards.is_empty();
 
-    // Guards and in-flight detection prevent disable, so the transport cannot
-    // be torn down underneath them.
-    if request == LifecycleRequest::Disable && (guards_held || state.detection().is_some()) {
+    // Request guards and in-flight detection prevent disable, so the transport
+    // cannot be torn down underneath them. An enabled runtime may wait for them
+    // to finish instead.
+    let may_drain = matches!(state.phase(), LifecyclePhase::Enabled(_))
+        && !state.disable_drain_timeout.is_zero();
+    if request == LifecycleRequest::Disable && state.blocks_disable() && !may_drain {
         return LifecycleDecision::GuardsHeld;
     }
 
@@ -151,11 +158,13 @@ pub(crate) fn decide(
                 LifecycleDecision::ClaimDetection
             }
         }
-        // Releasing this lease restores the live transport.
-        (LifecyclePhase::Enabled(EnabledActivity::Idle), LifecycleRequest::Disable) => {
+        // Releasing this lease restores the live transport. Work still in
+        // flight is waited for (the early return refused it otherwise).
+        (LifecyclePhase::Enabled(_), LifecycleRequest::Disable) => {
             LifecycleDecision::ClaimDisable {
                 resumes_transport: true,
                 tears_down: true,
+                drain: state.blocks_disable(),
             }
         }
         // Releasing a lease from a disabled or fail-closed runtime remains disabled.
@@ -165,6 +174,7 @@ pub(crate) fn decide(
         ) => LifecycleDecision::ClaimDisable {
             resumes_transport: false,
             tears_down: false,
+            drain: false,
         },
         // A failed activation may have left hooks or transport partially up, so
         // the lease tears down defensively and releasing it settles to `Disabled`.
@@ -173,6 +183,7 @@ pub(crate) fn decide(
         (LifecyclePhase::Error(_), LifecycleRequest::Disable) => LifecycleDecision::ClaimDisable {
             resumes_transport: false,
             tears_down: true,
+            drain: false,
         },
         // Recovery from an ordinary error starts a new activation.
         (LifecyclePhase::Disabled | LifecyclePhase::Error(_), LifecycleRequest::Enable) => {
@@ -199,7 +210,9 @@ pub(crate) fn decide(
         ) => LifecycleDecision::Join(attempt.kind),
         // The exclusive disable lease blocks activation and detection.
         (
-            current @ (LifecyclePhase::Disabling(_) | LifecyclePhase::DisabledExclusive(_)),
+            current @ (LifecyclePhase::Draining(_)
+            | LifecyclePhase::Disabling(_)
+            | LifecyclePhase::DisabledExclusive(_)),
             LifecycleRequest::Enable
             | LifecycleRequest::EnableAndDetect
             | LifecycleRequest::Detect
@@ -229,9 +242,9 @@ pub(crate) fn decide(
         )
         | (
             LifecyclePhase::Enabling(_)
+            | LifecyclePhase::Draining(_)
             | LifecyclePhase::Disabling(_)
-            | LifecyclePhase::DisabledExclusive(_)
-            | LifecyclePhase::Enabled(EnabledActivity::Detecting(_)),
+            | LifecyclePhase::DisabledExclusive(_),
             LifecycleRequest::Disable,
         )
         | (
@@ -239,6 +252,7 @@ pub(crate) fn decide(
             | LifecyclePhase::Disabled
             | LifecyclePhase::RecoveryRequired(_)
             | LifecyclePhase::Enabling(_)
+            | LifecyclePhase::Draining(_)
             | LifecyclePhase::Disabling(_)
             | LifecyclePhase::Error(_),
             LifecycleRequest::Resume | LifecycleRequest::ResumeAndDetect,
@@ -261,6 +275,20 @@ pub(crate) fn guard_admission(phase: &LifecyclePhase) -> Result<(), Communicatio
         CommunicationState::RecoveryRequired(failure) | CommunicationState::Error(failure) => {
             Err(CommunicationError::Failed(failure))
         }
+    }
+}
+
+/// Whether a preemptible guard may be acquired right now.
+///
+/// Admitted while `Enabled` and while a disable still waits for in-flight
+/// requests, so background work such as tester present keeps the ECUs in their
+/// sessions if that wait times out. Refused once the disable proceeds.
+pub(crate) fn preemptible_guard_admission(
+    state: &CommunicationStateData,
+) -> Result<(), CommunicationError> {
+    match state.phase() {
+        LifecyclePhase::Draining(_) => Ok(()),
+        phase => guard_admission(phase),
     }
 }
 
@@ -335,6 +363,7 @@ mod tests {
                 ClaimDisable {
                     resumes_transport: true,
                     tears_down: true,
+                    drain: false,
                 },
                 Conflict,
             ],
@@ -460,6 +489,7 @@ mod tests {
                 ClaimDisable {
                     resumes_transport: false,
                     tears_down: false,
+                    drain: false,
                 },
                 Conflict,
             ],
@@ -473,6 +503,7 @@ mod tests {
                 ClaimDisable {
                     resumes_transport: false,
                     tears_down: false,
+                    drain: false,
                 },
                 Conflict,
             ],
@@ -486,6 +517,7 @@ mod tests {
                 ClaimDisable {
                     resumes_transport: false,
                     tears_down: true,
+                    drain: false,
                 },
                 Conflict,
             ],
@@ -628,6 +660,105 @@ mod tests {
             decide(&sweeping, false, LifecycleRequest::Disable),
             LifecycleDecision::GuardsHeld,
             "but a lease must not tear the transport down underneath one"
+        );
+    }
+
+    /// With a wait configured, an enabled runtime claims the disable and
+    /// drains instead of refusing. Other states still refuse.
+    #[test]
+    fn enabled_disable_drains_held_guards_when_a_wait_is_configured() {
+        let mut held = data(LifecyclePhase::Enabled(EnabledActivity::Idle));
+        held.disable_drain_timeout = std::time::Duration::from_secs(5);
+        assert_eq!(
+            decide(&held, false, LifecycleRequest::Disable),
+            LifecycleDecision::ClaimDisable {
+                resumes_transport: true,
+                tears_down: true,
+                drain: false
+            }
+        );
+        held.active_guards
+            .insert(CommunicationGuardId(uuid::Uuid::new_v4()));
+        assert_eq!(
+            decide(&held, false, LifecycleRequest::Disable),
+            LifecycleDecision::ClaimDisable {
+                resumes_transport: true,
+                tears_down: true,
+                drain: true
+            }
+        );
+
+        let mut sweeping = data(LifecyclePhase::Enabled(EnabledActivity::Detecting(
+            tokio::sync::watch::channel(None).1,
+        )));
+        sweeping.disable_drain_timeout = std::time::Duration::from_secs(5);
+        assert_eq!(
+            decide(&sweeping, false, LifecycleRequest::Disable),
+            LifecycleDecision::ClaimDisable {
+                resumes_transport: true,
+                tears_down: true,
+                drain: true
+            }
+        );
+
+        let mut disabled = data(LifecyclePhase::Disabled);
+        disabled.disable_drain_timeout = std::time::Duration::from_secs(5);
+        disabled
+            .active_guards
+            .insert(CommunicationGuardId(uuid::Uuid::new_v4()));
+        assert_eq!(
+            decide(&disabled, false, LifecycleRequest::Disable),
+            LifecycleDecision::GuardsHeld
+        );
+    }
+
+    /// Preemptible guards block neither a disable nor a detection.
+    #[test]
+    fn preemptible_guards_block_nothing() {
+        let mut held = data(LifecyclePhase::Enabled(EnabledActivity::Idle));
+        held.preemptible_guards
+            .insert(CommunicationGuardId(uuid::Uuid::new_v4()));
+        assert_eq!(
+            decide(&held, false, LifecycleRequest::Disable),
+            LifecycleDecision::ClaimDisable {
+                resumes_transport: true,
+                tears_down: true,
+                drain: false
+            }
+        );
+        assert_eq!(
+            decide(&held, false, LifecycleRequest::Detect),
+            LifecycleDecision::ClaimDetection
+        );
+    }
+
+    /// Preemptible work is admitted while enabled and while a disable drains,
+    /// and refused once the disable proceeds.
+    #[test]
+    fn preemptible_admission_follows_the_drain_phase() {
+        use super::super::state::DrainingDisable;
+
+        let enabled = data(LifecyclePhase::Enabled(EnabledActivity::Idle));
+        assert_eq!(preemptible_guard_admission(&enabled), Ok(()));
+
+        let draining = data(LifecyclePhase::Draining(DrainingDisable {
+            owner: owner(),
+            detection: None,
+        }));
+        assert_eq!(preemptible_guard_admission(&draining), Ok(()));
+        assert_eq!(
+            guard_admission(draining.phase()),
+            Err(CommunicationError::Disabling),
+            "request guards are refused while draining"
+        );
+
+        assert_eq!(
+            preemptible_guard_admission(&data(LifecyclePhase::Disabling(owner()))),
+            Err(CommunicationError::Disabling)
+        );
+        assert_eq!(
+            preemptible_guard_admission(&data(LifecyclePhase::DisabledExclusive(owner()))),
+            Err(CommunicationError::DisabledExclusive)
         );
     }
 }
