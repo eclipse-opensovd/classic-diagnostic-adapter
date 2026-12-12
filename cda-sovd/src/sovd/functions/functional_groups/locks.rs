@@ -21,7 +21,9 @@ use super::{
     WithRejection,
 };
 use crate::{
-    VendorErrorCode, openapi,
+    VendorErrorCode,
+    external_base::ExternalBase,
+    openapi,
     sovd::{
         lock_state::{self, ActiveLock, LockCoverage},
         locks::{
@@ -131,6 +133,7 @@ pub(crate) mod lock {
 
 pub(crate) async fn post<T: UdsEcu + Clone>(
     UseApi(Secured(sec_plugin), _): UseApi<Secured, ()>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     State(state): State<WebserverFgState<T>>,
     Query(query): Query<sovd_interfaces::IncludeSchemaQuery>,
     WithRejection(Json(body), _): WithRejection<Json<sovd_interfaces::locking::Request>, ApiError>,
@@ -200,7 +203,7 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
             coverage,
         },
         request,
-        &format!("{}/locks", state.group_path),
+        &base.url(&format!("{}/locks", state.group_path)),
         query.include_schema,
         sec_plugin,
     )
