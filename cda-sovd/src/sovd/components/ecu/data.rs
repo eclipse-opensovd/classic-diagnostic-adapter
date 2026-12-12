@@ -515,6 +515,7 @@ pub(crate) mod diag_service {
         use cda_plugin_security::Secured;
 
         use crate::{
+            external_base::ExternalBase,
             openapi,
             sovd::{WebserverEcuState, docs, error::ApiError, locks::require_ecu_access},
         };
@@ -528,8 +529,10 @@ pub(crate) mod diag_service {
                 ecu_name,
                 uds,
                 locks,
+                api_config,
                 ..
             }): State<WebserverEcuState<T>>,
+            UseApi(base, _): UseApi<ExternalBase, String>,
         ) -> Response {
             require_ecu_access!(read, security_plugin, &ecu_name, &locks, false);
             let security_plugin: DynamicPlugin = security_plugin;
@@ -551,7 +554,14 @@ pub(crate) mod diag_service {
                     .into_response();
             }
 
-            docs::data::build_docs_response(&uds, &ecu_name, &service, "data").await
+            docs::data::build_docs_response(
+                &uds,
+                &ecu_name,
+                &service,
+                "data",
+                &base.base_uri(&api_config),
+            )
+            .await
         }
 
         pub(crate) fn docs_transform(op: TransformOperation) -> TransformOperation {
@@ -610,6 +620,10 @@ pub(crate) mod diag_service {
                         service: "EngineTemp".to_owned(),
                     }),
                     State(state),
+                    UseApi(
+                        ExternalBase::new("https", "gw.example:8443"),
+                        std::marker::PhantomData,
+                    ),
                 )
                 .await;
 
@@ -623,6 +637,15 @@ pub(crate) mod diag_service {
                     "Response should be a valid OpenAPI doc"
                 );
                 assert!(doc.get("paths").is_some(), "Response should contain paths");
+                assert_eq!(
+                    doc.pointer("/servers/0/url"),
+                    Some(&serde_json::json!("https://gw.example:8443/sovd/v1"))
+                );
+                assert!(
+                    doc.pointer("/paths")
+                        .and_then(|paths| paths.get("/components/TestECU/data/EngineTemp"))
+                        .is_some()
+                );
             }
 
             #[tokio::test]
@@ -653,6 +676,7 @@ pub(crate) mod diag_service {
                         service: "NonExistent".to_owned(),
                     }),
                     State(state),
+                    UseApi(ExternalBase::for_tests(), std::marker::PhantomData),
                 )
                 .await;
 
@@ -681,6 +705,7 @@ pub(crate) mod diag_service {
                         service: "Anything".to_owned(),
                     }),
                     State(state),
+                    UseApi(ExternalBase::for_tests(), std::marker::PhantomData),
                 )
                 .await;
 

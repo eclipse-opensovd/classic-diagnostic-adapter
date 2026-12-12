@@ -196,7 +196,7 @@ impl AvailableCollections {
 }
 
 pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
-    const EXAMPLE_BASE: &str = "http://localhost:20002/sovd/v1/components/my_ecu";
+    let example_base = format!("{}/components/my_ecu", openapi::EXAMPLE_BASE_URI);
     op.description("Get ECU details")
         .response_with::<200, Json<sovd_interfaces::components::ecu::Ecu>, _>(|res| {
             res.example(sovd_interfaces::components::ecu::Ecu {
@@ -204,17 +204,17 @@ pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
                 name: "My ECU".to_string(),
                 variant: variant_map("Variant Name", 0x42, false),
                 last_seen: Some("2026-10-09T08:15:00Z".to_owned()),
-                locks: Some(format!("{EXAMPLE_BASE}/locks")),
-                operations: Some(format!("{EXAMPLE_BASE}/operations")),
-                data: Some(format!("{EXAMPLE_BASE}/data")),
-                configurations: Some(format!("{EXAMPLE_BASE}/configurations")),
-                single_ecu_jobs: Some(format!("{EXAMPLE_BASE}/x-single-ecu-jobs")),
-                faults: Some(format!("{EXAMPLE_BASE}/faults")),
-                modes: Some(format!("{EXAMPLE_BASE}/modes")),
-                bulk_data: Some(format!("{EXAMPLE_BASE}/bulk-data")),
-                x_sovd2uds_bulk_data: format!("{EXAMPLE_BASE}/x-sovd2uds-bulk-data"),
-                x_sovd2uds_download: format!("{EXAMPLE_BASE}/x-sovd2uds-download"),
-                genericservice: format!("{EXAMPLE_BASE}/genericservice"),
+                locks: Some(format!("{example_base}/locks")),
+                operations: Some(format!("{example_base}/operations")),
+                data: Some(format!("{example_base}/data")),
+                configurations: Some(format!("{example_base}/configurations")),
+                single_ecu_jobs: Some(format!("{example_base}/x-single-ecu-jobs")),
+                faults: Some(format!("{example_base}/faults")),
+                modes: Some(format!("{example_base}/modes")),
+                bulk_data: Some(format!("{example_base}/bulk-data")),
+                x_sovd2uds_bulk_data: format!("{example_base}/x-sovd2uds-bulk-data"),
+                x_sovd2uds_download: format!("{example_base}/x-sovd2uds-download"),
+                genericservice: format!("{example_base}/genericservice"),
                 ..Default::default()
             })
             .description("Response with ECU information (i.e. detected variant) and service URLs")
