@@ -20,13 +20,15 @@ use axum::{
     response::{IntoResponse, Response},
 };
 #[cfg(feature = "forwarded")]
-use http::header::{FORWARDED, HeaderMap};
-use http::request::Parts;
+use http::header::FORWARDED;
 #[cfg(feature = "uri-authority")]
 use http::uri::Authority;
+use http::{header::HeaderMap, request::Parts, uri::Scheme};
 
 #[cfg(feature = "x-forwarded-host")]
 const X_FORWARDED_HOST_HEADER_KEY: &str = "x-forwarded-host";
+#[cfg(feature = "x-forwarded-proto")]
+const X_FORWARDED_PROTO_HEADER_KEY: &str = "x-forwarded-proto";
 
 /// Extractor that resolves the host of the request.
 ///
@@ -94,6 +96,7 @@ where
                 .headers
                 .get(X_FORWARDED_HOST_HEADER_KEY)
                 .and_then(|host| host.to_str().ok())
+                .and_then(first_list_item)
             {
                 return Ok(Some(ExtractHost(host.to_owned())));
             }
@@ -115,6 +118,43 @@ where
             Ok(None)
         })();
         std::future::ready(result)
+    }
+}
+
+/// Extractor that resolves the scheme and the host under which the client reached the server.
+///
+/// The host is resolved exactly like [`ExtractHost`]. The scheme is taken from the same source:
+/// - if the first `Forwarded` element carries a `host`, the scheme is the `proto` of that element
+///   (`None` if it has none or an invalid one), `X-Forwarded-*` headers are not consulted
+/// - otherwise the `proto` of the first `Forwarded` element, then the `X-Forwarded-Proto` header
+///
+/// Of comma-separated values (one per proxy hop) only the first, client-facing one is used. Only
+/// `http` and `https` are accepted as scheme, any other value is ignored.
+///
+/// `scheme` is `None` if the request does not tell, the caller then applies its own default.
+///
+/// Like [`ExtractHost`], this trusts the headers of whoever sent the request, so the caller has to
+/// remove them from requests that do not come from a trusted proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractSchemeAndHost {
+    pub scheme: Option<Scheme>,
+    pub host: String,
+}
+
+impl OperationInput for ExtractSchemeAndHost {}
+
+impl<S> FromRequestParts<S> for ExtractSchemeAndHost
+where
+    S: Send + Sync,
+{
+    type Rejection = ExtractHostRejection;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let ExtractHost(host) = parts.extract::<ExtractHost>().await?;
+        Ok(Self {
+            scheme: resolve_scheme(&parts.headers),
+            host,
+        })
     }
 }
 
@@ -144,19 +184,70 @@ impl IntoResponse for ExtractHostRejection {
 
 #[cfg(feature = "forwarded")]
 fn parse_forwarded(headers: &HeaderMap) -> Option<&str> {
+    forwarded_param(headers, "host")
+}
+
+/// Value of the parameter `name` in the first element of the `Forwarded` header, which is the
+/// one added by the proxy closest to the client.
+#[cfg(feature = "forwarded")]
+fn forwarded_param<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     // if there are multiple `Forwarded` `HeaderMap::get` will return the first one
     let forwarded_values = headers.get(FORWARDED)?.to_str().ok()?;
 
     // get the first set of values
     let first_value = forwarded_values.split(',').next()?;
 
-    // find the value of the `host` field
     first_value.split(';').find_map(|pair| {
         let (key, value) = pair.split_once('=')?;
         key.trim()
-            .eq_ignore_ascii_case("host")
+            .eq_ignore_ascii_case(name)
             .then(|| value.trim().trim_matches('"'))
     })
+}
+
+#[cfg(any(feature = "x-forwarded-host", feature = "x-forwarded-proto"))]
+fn first_list_item(value: &str) -> Option<&str> {
+    value
+        .split(',')
+        .next()
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+}
+
+fn parse_scheme(value: &str) -> Option<Scheme> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("https") {
+        Some(Scheme::HTTPS)
+    } else if value.eq_ignore_ascii_case("http") {
+        Some(Scheme::HTTP)
+    } else {
+        None
+    }
+}
+
+fn resolve_scheme(headers: &HeaderMap) -> Option<Scheme> {
+    #[cfg(feature = "forwarded")]
+    {
+        let scheme = forwarded_param(headers, "proto").and_then(parse_scheme);
+        // host and scheme of one request must not come from different headers
+        if scheme.is_some() || forwarded_param(headers, "host").is_some() {
+            return scheme;
+        }
+    }
+
+    #[cfg(feature = "x-forwarded-proto")]
+    if let Some(scheme) = headers
+        .get(X_FORWARDED_PROTO_HEADER_KEY)
+        .and_then(|value| value.to_str().ok())
+        .and_then(first_list_item)
+        .and_then(parse_scheme)
+    {
+        return Some(scheme);
+    }
+
+    #[cfg(not(any(feature = "forwarded", feature = "x-forwarded-proto")))]
+    let _ = headers;
+    None
 }
 
 #[cfg(feature = "uri-authority")]
@@ -170,7 +261,11 @@ fn parse_authority(auth: &Authority) -> &str {
 #[cfg(test)]
 mod tests {
     use axum::http::Request;
-    #[cfg(any(feature = "forwarded", feature = "x-forwarded-host"))]
+    #[cfg(any(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto"
+    ))]
     use axum::http::header::HeaderName;
 
     use super::*;
@@ -316,5 +411,172 @@ mod tests {
             headers.append(key, value.parse().unwrap());
         }
         headers
+    }
+
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn scheme_and_host(headers: &[(HeaderName, &str)]) -> ExtractSchemeAndHost {
+        let mut parts = Request::new(()).into_parts().0;
+        parts.headers = header_map(headers);
+        parts.extract::<ExtractSchemeAndHost>().await.unwrap()
+    }
+
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    fn xf(name: &'static str) -> HeaderName {
+        HeaderName::from_static(name)
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn scheme_from_forwarded_proto() {
+        let resolved = scheme_and_host(&[
+            (http::header::HOST, "internal:1"),
+            (FORWARDED, "host=gw.example;proto=https"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, Some(Scheme::HTTPS));
+        assert_eq!(resolved.host, "gw.example");
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn scheme_from_x_forwarded_proto() {
+        let resolved = scheme_and_host(&[
+            (http::header::HOST, "cda.example"),
+            (xf("x-forwarded-proto"), "HTTPS"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, Some(Scheme::HTTPS));
+        assert_eq!(resolved.host, "cda.example");
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn forwarded_wins_over_x_forwarded() {
+        let resolved = scheme_and_host(&[
+            (FORWARDED, "host=fwd.example;proto=http"),
+            (xf("x-forwarded-host"), "xf.example"),
+            (xf("x-forwarded-proto"), "https"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, Some(Scheme::HTTP));
+        assert_eq!(resolved.host, "fwd.example");
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn forwarded_host_without_proto_ignores_x_forwarded_proto() {
+        let resolved = scheme_and_host(&[
+            (FORWARDED, "host=fwd.example"),
+            (xf("x-forwarded-proto"), "https"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, None);
+        assert_eq!(resolved.host, "fwd.example");
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn first_forwarded_element_is_used() {
+        let resolved = scheme_and_host(&[(
+            FORWARDED,
+            "host=client.example;proto=https, host=hop.example;proto=http",
+        )])
+        .await;
+        assert_eq!(resolved.scheme, Some(Scheme::HTTPS));
+        assert_eq!(resolved.host, "client.example");
+
+        let resolved = scheme_and_host(&[
+            (FORWARDED, "proto=https;host=a.example"),
+            (FORWARDED, "proto=http;host=b.example"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, Some(Scheme::HTTPS));
+        assert_eq!(resolved.host, "a.example");
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn first_comma_separated_x_forwarded_value_is_used() {
+        let resolved = scheme_and_host(&[
+            (xf("x-forwarded-host"), "client.example, hop.example"),
+            (xf("x-forwarded-proto"), "https, http"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, Some(Scheme::HTTPS));
+        assert_eq!(resolved.host, "client.example");
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "forwarded",
+        feature = "x-forwarded-host",
+        feature = "x-forwarded-proto",
+        feature = "host-header"
+    ))]
+    async fn invalid_scheme_is_ignored() {
+        for value in ["ftp", "javascript", "", "https://evil"] {
+            let resolved = scheme_and_host(&[
+                (http::header::HOST, "cda.example"),
+                (xf("x-forwarded-proto"), value),
+            ])
+            .await;
+            assert_eq!(resolved.scheme, None, "x-forwarded-proto={value:?}");
+        }
+
+        let resolved = scheme_and_host(&[
+            (http::header::HOST, "cda.example"),
+            (FORWARDED, "proto=gopher"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, None);
+
+        // an invalid Forwarded proto without host does not hide a valid X-Forwarded-Proto
+        let resolved = scheme_and_host(&[
+            (http::header::HOST, "cda.example"),
+            (FORWARDED, "proto=gopher"),
+            (xf("x-forwarded-proto"), "https"),
+        ])
+        .await;
+        assert_eq!(resolved.scheme, Some(Scheme::HTTPS));
     }
 }

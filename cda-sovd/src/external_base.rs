@@ -21,11 +21,12 @@
 use aide::OperationInput;
 use axum::{RequestPartsExt, extract::FromRequestParts};
 use http::request::Parts;
-use opensovd_axum_extra::{ExtractHost, ExtractHostRejection};
+use opensovd_axum_extra::{ExtractHostRejection, ExtractSchemeAndHost};
 
 use crate::api_config::SovdApiConfig;
 
-/// Scheme used for every link, the CDA listener does not terminate TLS itself.
+/// Scheme used when the request does not carry a valid forwarded one, the CDA listener does
+/// not terminate TLS itself.
 const DEFAULT_SCHEME: &str = "http";
 
 /// The scheme and authority under which the client reached the CDA.
@@ -65,8 +66,13 @@ impl<S: Send + Sync> FromRequestParts<S> for ExternalBase {
     type Rejection = ExtractHostRejection;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let ExtractHost(authority) = parts.extract::<ExtractHost>().await?;
-        Ok(Self::new(DEFAULT_SCHEME, &authority))
+        let ExtractSchemeAndHost { scheme, host } = parts.extract::<ExtractSchemeAndHost>().await?;
+        Ok(Self::new(
+            scheme
+                .as_ref()
+                .map_or(DEFAULT_SCHEME, |scheme| scheme.as_str()),
+            &host,
+        ))
     }
 }
 
@@ -116,6 +122,62 @@ mod tests {
             .insert(http::header::FORWARDED, "host=gw.example".parse().unwrap());
         let base = parts.extract::<ExternalBase>().await.unwrap();
         assert_eq!(base.origin(), "http://gw.example");
+    }
+
+    async fn resolve(headers: &[(&str, &str)]) -> ExternalBase {
+        let mut parts = http::Request::new(()).into_parts().0;
+        for (name, value) in headers {
+            parts.headers.append(
+                http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        parts.extract::<ExternalBase>().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn forwarded_proto_selects_the_scheme() {
+        let base = resolve(&[
+            ("host", "internal:20002"),
+            ("forwarded", "host=gw.example;proto=https"),
+        ])
+        .await;
+        assert_eq!(base.origin(), "https://gw.example");
+    }
+
+    #[tokio::test]
+    async fn x_forwarded_proto_selects_the_scheme() {
+        let base = resolve(&[("host", "cda.example"), ("x-forwarded-proto", "https")]).await;
+        assert_eq!(base.origin(), "https://cda.example");
+    }
+
+    #[tokio::test]
+    async fn forwarded_wins_over_x_forwarded() {
+        let base = resolve(&[
+            ("forwarded", "host=gw.example;proto=http"),
+            ("x-forwarded-host", "xf.example"),
+            ("x-forwarded-proto", "https"),
+        ])
+        .await;
+        assert_eq!(base.origin(), "http://gw.example");
+    }
+
+    #[tokio::test]
+    async fn first_forwarded_element_is_client_facing() {
+        let base = resolve(&[(
+            "forwarded",
+            "host=client.example;proto=https, host=hop.example;proto=http",
+        )])
+        .await;
+        assert_eq!(base.origin(), "https://client.example");
+    }
+
+    #[tokio::test]
+    async fn invalid_proto_falls_back_to_http() {
+        let base = resolve(&[("host", "cda.example"), ("x-forwarded-proto", "ftp")]).await;
+        assert_eq!(base.origin(), "http://cda.example");
+        let base = resolve(&[("host", "cda.example"), ("forwarded", "proto=javascript")]).await;
+        assert_eq!(base.origin(), "http://cda.example");
     }
 
     #[tokio::test]
