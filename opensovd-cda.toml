@@ -1004,6 +1004,21 @@
 # TCP port the server listens on.
 # port = 20002
 # transport = "tcp"
+# IP addresses or CIDR ranges (e.g. `["10.0.0.1", "192.168.0.0/16"]`) of
+# the reverse proxies in front of the CDA. The forwarding headers
+# `Forwarded`, `X-Forwarded-Host` and `X-Forwarded-Proto`, from which
+# the CDA takes scheme and host of the links it returns, are only
+# believed for requests whose TCP peer is in this list. For all other
+# requests (and on a Unix domain socket, which has no peer address) the
+# `Host` header and the scheme `http` are used.
+#
+# If not set, the forwarding headers are believed from every client,
+# which is how the CDA behaved before this option existed. Set it
+# whenever clients can reach the CDA without going through the proxy.
+# trusted_proxies = [
+#     "10.0.0.1",
+#     "192.168.0.0/16",
+# ]
 
 # SOVD API surface settings.
 [sovd_api]

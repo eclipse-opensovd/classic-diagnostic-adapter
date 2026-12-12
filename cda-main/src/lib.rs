@@ -594,10 +594,19 @@ async fn init_webserver(
     let clonable_shutdown_signal = shutdown_signal
         .unwrap_or_else(|| cda_interfaces::shutdown_signal(crate::shutdown_signal()));
 
+    let trusted_proxies = config
+        .server
+        .trusted_proxies
+        .as_deref()
+        .map(cda_sovd::trusted_proxies::TrustedProxies::parse)
+        .transpose()
+        .map_err(|e| AppError::InitializationFailed(format!("server.trusted_proxies: {e}")))?;
+
     let (dynamic_router, webserver_task) = cda_sovd::launch_webserver_with_api_config(
         webserver_config.clone(),
         config.server.binary_encoding,
         &config.sovd_api,
+        trusted_proxies,
         clonable_shutdown_signal.clone(),
     )
     .await?;
