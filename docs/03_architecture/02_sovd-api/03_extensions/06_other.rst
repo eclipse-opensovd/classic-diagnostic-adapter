@@ -32,6 +32,72 @@ ECU Variant Detection
     requests and changes the ECU state other clients rely on, so it is treated like any other ECU write.
     .. uml:: /03_architecture/02_sovd-api/03_extensions/images/ecu_variant_detection.puml
 
+Reverse Proxy Support
+---------------------
+
+.. arch:: Links Behind a Reverse Proxy
+    :id: arch~sovd-api-reverse-proxy
+    :status: draft
+    :links: dimpl~sovd-api-reverse-proxy-links, dimpl~sovd-api-reverse-proxy-trusted, testset~sovd-api-reverse-proxy
+
+    **Motivation**
+
+    The CDA can run behind any reverse proxy, e.g. an ingress, a TLS terminator or the OpenSOVD gateway. The
+    absolute URLs it hands out (``href`` fields, ``Location`` headers, the ``servers`` entry of the OpenAPI
+    document) must be the ones the client used, not the internal address and scheme of the CDA listener, which
+    does not terminate TLS itself.
+
+    **Scheme and host**
+
+    Every link is built by one component from the incoming request. It resolves host and scheme from the same
+    source, the first of the following that carries a host:
+
+    .. list-table:: Sources of host and scheme
+       :header-rows: 1
+
+       * - Source
+         - Host
+         - Scheme
+       * - ``Forwarded`` (RFC 7239)
+         - ``host=``
+         - ``proto=`` of the same element only
+       * - ``X-Forwarded-Host`` / ``X-Forwarded-Proto``
+         - ``X-Forwarded-Host``
+         - ``Forwarded`` ``proto=`` if present, else ``X-Forwarded-Proto``
+       * - ``Host`` header
+         - ``Host``
+         - ``Forwarded`` ``proto=`` if present, else ``X-Forwarded-Proto``
+       * - Authority of the request URI
+         - authority
+         - as for the ``Host`` header
+
+    If the request does not carry a valid scheme, ``http`` is used. Only ``http`` and ``https`` are accepted,
+    any other value (e.g. ``ftp``) is ignored. With several ``Forwarded`` elements (one per proxy hop) or
+    comma-separated ``X-Forwarded-*`` values only the first, client-facing one is used.
+
+    A path prefix added by the proxy is not derived from request headers (``X-Forwarded-Prefix`` is not
+    evaluated), the base path is configured with ``[sovd_api] base_path`` instead.
+
+    **Trusted proxies**
+
+    Any client that can reach the CDA can send forwarding headers and thereby choose the links in the
+    responses. The option ``[server] trusted_proxies`` is a list of IP addresses and CIDR ranges
+    (e.g. ``["10.0.0.1", "192.168.0.0/16", "fd00::/8"]``):
+
+    * Option set: ``Forwarded``, ``X-Forwarded-Host`` and ``X-Forwarded-Proto`` count only for requests whose
+      TCP peer address is in the list. For all others the ``Host`` header and the scheme ``http`` are used.
+      IPv4-mapped IPv6 peers (dual-stack listener) are matched against the IPv4 ranges.
+    * A listener without a peer address, i.e. a Unix domain socket, never matches. With the option set, its
+      requests do not get forwarding headers applied.
+    * Option not set (default): the headers are believed from every client. This is how the CDA behaved
+      before the option existed and keeps existing deployments working. Set the option whenever clients can
+      reach the CDA without passing the proxy.
+
+    .. code-block:: toml
+
+       [server]
+       trusted_proxies = ["10.0.0.1", "192.168.0.0/16"]
+
 Binary Encoding
 ---------------
 

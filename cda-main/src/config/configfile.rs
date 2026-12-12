@@ -586,6 +586,7 @@ impl ConfigSanity for Configuration {
 
 #[cfg(test)]
 mod tests {
+    /// [[ test~sovd-api-reverse-proxy-config, The trusted proxy list is optional and validated, test ]]
     #[test]
     fn trusted_proxies_unset_by_default_and_validated() {
         assert!(ServerConfig::default().trusted_proxies.is_none());

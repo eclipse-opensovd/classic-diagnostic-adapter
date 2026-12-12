@@ -78,6 +78,8 @@ fn prefix_matches(network: u128, ip: u128, bits: u32, prefix_len: u8) -> bool {
     network.checked_shr(host_bits).unwrap_or(0) == ip.checked_shr(host_bits).unwrap_or(0)
 }
 
+/// [[ dimpl~sovd-api-reverse-proxy-trusted, Addresses and CIDR ranges of trusted reverse proxies ]]
+///
 /// Addresses and CIDR ranges of the reverse proxies the CDA trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedProxies(Arc<[Cidr]>);

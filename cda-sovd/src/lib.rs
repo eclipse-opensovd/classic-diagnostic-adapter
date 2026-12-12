@@ -473,7 +473,7 @@ impl VersionRegistrar {
 ///
 /// The server URL embedded in `openapi.json` is derived dynamically from each
 /// request's `Host` header (with `X-Forwarded-Host` / `Forwarded` taking
-/// precedence for reverse-proxy deployments), so the Swagger-UI always reflects
+/// precedence for reverse-proxy deployments, see `[server] trusted_proxies`), so the Swagger-UI always reflects
 /// the address the client actually used to reach CDA.
 pub async fn add_openapi_routes(dynamic_router: &DynamicRouter) {
     let dr = dynamic_router.clone();
@@ -935,6 +935,7 @@ mod forwarding_tests {
         assert_eq!(over_tcp(Some(&["127.0.0.0/8"])).await, "https://gw.example");
     }
 
+    /// [[ test~sovd-api-reverse-proxy-tcp-peer, The TCP peer address decides whether forwarding headers count, test ]]
     #[tokio::test]
     async fn tcp_peer_outside_the_trusted_list_is_not_believed() {
         let origin = over_tcp(Some(&["10.0.0.0/8"])).await;

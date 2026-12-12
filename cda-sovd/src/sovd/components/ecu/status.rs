@@ -422,6 +422,7 @@ mod tests {
         );
     }
 
+    /// [[ test~sovd-api-reverse-proxy-handler, Hrefs and Location headers use the forwarded scheme, test ]]
     #[tokio::test]
     async fn location_starts_with_https_behind_a_proxy() {
         let mut uds = uds_with(Connectivity::Online, vec!["HardReset".to_owned()]);

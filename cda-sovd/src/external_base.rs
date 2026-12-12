@@ -40,6 +40,8 @@ const FORWARDING_HEADERS: [HeaderName; 3] = [
 /// not terminate TLS itself.
 const DEFAULT_SCHEME: &str = "http";
 
+/// [[ dimpl~sovd-api-reverse-proxy-links, Scheme and host of links from forwarding headers ]]
+///
 /// The scheme and authority under which the client reached the CDA.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExternalBase {
@@ -201,6 +203,7 @@ mod tests {
         assert_eq!(base.origin(), "https://gw.example");
     }
 
+    /// [[ test~sovd-api-reverse-proxy-trusted-peer, Forwarding headers only count from trusted peers, test ]]
     #[tokio::test]
     async fn untrusted_peer_forwarding_headers_are_ignored() {
         let base = resolve_from_peer(Some(&["10.2.0.0/16"]), Some(PROXY), &PROXIED).await;
@@ -213,6 +216,7 @@ mod tests {
         assert_eq!(base.origin(), "http://internal:20002");
     }
 
+    /// [[ test~sovd-api-reverse-proxy-unset, Without a trusted proxy list every peer is trusted, test ]]
     #[tokio::test]
     async fn without_a_list_every_peer_is_trusted() {
         let base = resolve_from_peer(None, Some("203.0.113.9:1"), &PROXIED).await;
@@ -232,6 +236,7 @@ mod tests {
         parts.extract::<ExternalBase>().await.unwrap()
     }
 
+    /// [[ test~sovd-api-reverse-proxy-scheme, Scheme is taken from Forwarded and X-Forwarded-Proto, test ]]
     #[tokio::test]
     async fn forwarded_proto_selects_the_scheme() {
         let base = resolve(&[
@@ -248,6 +253,7 @@ mod tests {
         assert_eq!(base.origin(), "https://cda.example");
     }
 
+    /// [[ test~sovd-api-reverse-proxy-precedence, Forwarded wins and the first hop is used, test ]]
     #[tokio::test]
     async fn forwarded_wins_over_x_forwarded() {
         let base = resolve(&[
@@ -269,6 +275,7 @@ mod tests {
         assert_eq!(base.origin(), "https://client.example");
     }
 
+    /// [[ test~sovd-api-reverse-proxy-invalid-scheme, Schemes other than http and https are ignored, test ]]
     #[tokio::test]
     async fn invalid_proto_falls_back_to_http() {
         let base = resolve(&[("host", "cda.example"), ("x-forwarded-proto", "ftp")]).await;
