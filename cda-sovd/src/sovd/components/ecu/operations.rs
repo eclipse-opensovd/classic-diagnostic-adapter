@@ -102,7 +102,7 @@ pub(crate) mod comparams {
         use aide::{UseApi, transform::TransformOperation};
         use axum::{
             Json,
-            extract::{OriginalUri, Path, Query, State},
+            extract::{Path, Query, State},
             http::{StatusCode, header},
             response::{IntoResponse as _, Response},
         };
@@ -112,18 +112,20 @@ pub(crate) mod comparams {
         };
         use cda_plugin_security::Secured;
         use indexmap::IndexMap;
-        use opensovd_axum_extra::ExtractHost;
         use sovd_interfaces::components::ecu::operations::{
             ExecutionStatus, comparams as sovd_comparams,
         };
         use tokio::sync::RwLock;
         use uuid::Uuid;
 
-        use crate::sovd::{
-            ComparamExecution, IntoSovd, WebserverEcuState, acquire_communication_activity,
-            create_schema,
-            error::{ApiError, ErrorWrapper},
-            locks::require_ecu_access,
+        use crate::{
+            external_base::ExternalBase,
+            sovd::{
+                ComparamExecution, IntoSovd, WebserverEcuState, acquire_communication_activity,
+                create_schema,
+                error::{ApiError, ErrorWrapper},
+                locks::require_ecu_access,
+            },
         };
 
         fn parse_exec_uuid(id: &str, include_schema: bool) -> Result<Uuid, ErrorWrapper> {
@@ -177,13 +179,13 @@ pub(crate) mod comparams {
             >,
             State(WebserverEcuState {
                 ecu_name,
+                ecu_path,
                 locks,
                 comparam_executions,
                 communication_access,
                 ..
             }): State<WebserverEcuState<T>>,
-            UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-            OriginalUri(uri): OriginalUri,
+            UseApi(base, _): UseApi<ExternalBase, String>,
             request_body: Option<Json<sovd_comparams::executions::update::Request>>,
         ) -> Response {
             require_ecu_access!(
@@ -193,7 +195,7 @@ pub(crate) mod comparams {
                 &locks,
                 query.include_schema
             );
-            let path = format!("http://{host}{uri}");
+            let path = base.url(&format!("{ecu_path}/operations/comparam/executions"));
             let body = if let Some(Json(body)) = request_body {
                 Some(body)
             } else {
@@ -462,12 +464,12 @@ pub(crate) mod comparams {
                 >,
                 State(WebserverEcuState {
                     ecu_name,
+                    ecu_path,
                     locks,
                     comparam_executions,
                     ..
                 }): State<WebserverEcuState<T>>,
-                UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-                OriginalUri(uri): OriginalUri,
+                UseApi(base, _): UseApi<ExternalBase, String>,
                 WithRejection(Json(request), _): WithRejection<
                     Json<sovd_comparams::executions::update::Request>,
                     ApiError,
@@ -479,7 +481,7 @@ pub(crate) mod comparams {
                     Ok(v) => v,
                     Err(e) => return e.into_response(),
                 };
-                let path = format!("http://{host}{uri}");
+                let path = base.url(&format!("{ecu_path}/operations/comparam/executions/{id}"));
                 // todo: (out of scope for now) handle timout and capability
 
                 // todo: validate that the passed in CP is actually a valid CP for the ECU
@@ -827,7 +829,7 @@ pub(crate) mod service {
         use axum::{
             Json,
             body::Bytes,
-            extract::{OriginalUri, Path, Query, State},
+            extract::{Path, Query, State},
             http::{HeaderMap, StatusCode, header},
             response::{IntoResponse as _, Response},
         };
@@ -841,7 +843,6 @@ pub(crate) mod service {
             util::std_ext::{lock_read, lock_write},
         };
         use cda_plugin_security::{Secured, SecurityPlugin};
-        use opensovd_axum_extra::ExtractHost;
         use sovd_interfaces::{
             common::operations::OperationIdItem,
             components::ecu::operations::{
@@ -852,6 +853,7 @@ pub(crate) mod service {
         use uuid::Uuid;
 
         use crate::{
+            external_base::ExternalBase,
             openapi,
             sovd::{
                 self, ExecutionReservation, ServiceExecution, StoredParameters, WebserverEcuState,
@@ -940,14 +942,14 @@ pub(crate) mod service {
             BinaryEncodingParam(binary_encoding): BinaryEncodingParam,
             State(WebserverEcuState {
                 ecu_name,
+                ecu_path,
                 uds,
                 locks,
                 service_executions,
                 communication_access,
                 ..
             }): State<WebserverEcuState<T>>,
-            UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-            OriginalUri(uri): OriginalUri,
+            UseApi(base, _): UseApi<ExternalBase, String>,
             headers: HeaderMap,
             body: Bytes,
         ) -> Response {
@@ -959,6 +961,7 @@ pub(crate) mod service {
                 query.include_schema
             );
             let ctx = OperationWriteContext::new(service_executions, communication_access);
+            let base_path = base.url(&format!("{ecu_path}/operations/{service}/executions"));
             ecu_operation_write_handler_with_activity::<T>(
                 WriteHandlerRequest {
                     service,
@@ -972,7 +975,7 @@ pub(crate) mod service {
                 WriteHandlerOptions {
                     include_schema: query.include_schema,
                     suppress_service: query.suppress_service,
-                    base_path: format!("http://{host}{uri}"),
+                    base_path,
                     binary_encoding,
                 },
             )
@@ -2053,14 +2056,13 @@ mod tests {
         use std::sync::Arc;
 
         use aide::UseApi;
-        use axum::extract::{OriginalUri, Path, Query, State};
+        use axum::extract::{Path, Query, State};
         use axum_extra::extract::WithRejection;
         use cda_interfaces::{HashMap, HashMapExtensions, mock::MockUdsEcu};
         use cda_plugin_security::{
             Secured, SecurityPlugin,
             mock::{MockAuthApi, MockClaims, MockSecurityPlugin, TestSecurityPlugin},
         };
-        use opensovd_axum_extra::ExtractHost;
         use sovd_interfaces::components::ecu::operations::comparams::{self, executions};
         use uuid::Uuid;
 
@@ -2161,13 +2163,8 @@ mod tests {
                 query(),
                 State(state),
                 UseApi(
-                    ExtractHost("localhost".to_owned()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                OriginalUri(
-                    "/components/TestECU/operations/comparams/executions"
-                        .parse()
-                        .unwrap(),
                 ),
                 None,
             )
@@ -2197,13 +2194,8 @@ mod tests {
                 query(),
                 State(state),
                 UseApi(
-                    ExtractHost("localhost".to_owned()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                OriginalUri(
-                    format!("/components/TestECU/operations/comparams/executions/{id}")
-                        .parse()
-                        .unwrap(),
                 ),
                 WithRejection(axum::Json(request()), std::marker::PhantomData),
             )
@@ -2257,13 +2249,8 @@ mod tests {
                 query(),
                 State(state),
                 UseApi(
-                    ExtractHost("localhost".to_owned()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                OriginalUri(
-                    "/components/TestECU/operations/comparams/executions"
-                        .parse()
-                        .unwrap(),
                 ),
                 Some(axum::Json(request())),
             )
@@ -2271,6 +2258,75 @@ mod tests {
 
             assert_eq!(response.status(), http::StatusCode::ACCEPTED);
             assert_eq!(executions.read().await.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn post_location_excludes_query() {
+            let state = create_test_webserver_state("TestECU".to_owned(), MockUdsEcu::new());
+            insert_test_ecu_lock(&state.locks, "TestECU").await;
+
+            let response = handlers::post::<MockUdsEcu>(
+                UseApi(
+                    Secured(Box::new(TestSecurityPlugin)),
+                    std::marker::PhantomData,
+                ),
+                query(),
+                State(state),
+                UseApi(
+                    crate::external_base::ExternalBase::for_tests(),
+                    std::marker::PhantomData,
+                ),
+                Some(axum::Json(request())),
+            )
+            .await;
+
+            assert_eq!(response.status(), http::StatusCode::ACCEPTED);
+            let location = response.headers()[http::header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                !location.contains('?'),
+                "Location contains query: {location}"
+            );
+        }
+
+        #[tokio::test]
+        async fn put_location_excludes_query() {
+            let state = create_test_webserver_state("TestECU".to_owned(), MockUdsEcu::new());
+            insert_test_ecu_lock(&state.locks, "TestECU").await;
+            let id = Uuid::new_v4();
+            state
+                .comparam_executions
+                .write()
+                .await
+                .insert(id, execution(&*state.communication_access));
+
+            let response = handlers::id::put::<MockUdsEcu>(
+                UseApi(
+                    Secured(Box::new(TestSecurityPlugin)),
+                    std::marker::PhantomData,
+                ),
+                Path(IdPathParam { id: id.to_string() }),
+                query(),
+                State(state),
+                UseApi(
+                    crate::external_base::ExternalBase::for_tests(),
+                    std::marker::PhantomData,
+                ),
+                WithRejection(axum::Json(request()), std::marker::PhantomData),
+            )
+            .await;
+
+            assert_eq!(response.status(), http::StatusCode::ACCEPTED);
+            let location = response.headers()[http::header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                !location.contains('?'),
+                "Location contains query: {location}"
+            );
         }
     }
 
@@ -3792,6 +3848,51 @@ mod tests {
             .await;
 
             assert_eq!(response.status(), StatusCode::CONFLICT);
+        }
+
+        #[tokio::test]
+        async fn test_post_location_excludes_query() {
+            let ecu_name = "TestECU".to_string();
+            let state = create_test_webserver_state::<MockUdsEcu>(ecu_name, MockUdsEcu::new());
+            insert_test_ecu_lock(&state.locks, "TestECU").await;
+
+            let response = handlers::post::<MockUdsEcu>(
+                UseApi(
+                    Secured(Box::new(TestSecurityPlugin)),
+                    std::marker::PhantomData,
+                ),
+                Path(handlers::OperationServicePathParam {
+                    service: "CalibrateSensor".to_string(),
+                }),
+                WithRejection(
+                    Query(
+                        sovd_interfaces::components::ecu::operations::OperationQuery {
+                            include_schema: false,
+                            suppress_service: true,
+                        },
+                    ),
+                    std::marker::PhantomData,
+                ),
+                crate::sovd::binary_encoding::hex_encoding(),
+                State(state),
+                UseApi(
+                    crate::external_base::ExternalBase::for_tests(),
+                    std::marker::PhantomData,
+                ),
+                make_post_headers(),
+                axum::body::Bytes::from_static(b"{\"parameters\":{}}"),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+            let location = response.headers()[axum::http::header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                !location.contains('?'),
+                "Location contains query: {location}"
+            );
         }
 
         fn make_post_headers() -> axum::http::HeaderMap {

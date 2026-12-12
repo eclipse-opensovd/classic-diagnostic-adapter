@@ -15,7 +15,7 @@ use aide::{UseApi, axum::IntoApiResponse, transform::TransformOperation};
 use axum::{
     Json,
     body::Bytes,
-    extract::{OriginalUri, Query, State},
+    extract::{Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -26,9 +26,9 @@ use cda_interfaces::{
 };
 use cda_plugin_security::{Secured, SecurityPlugin};
 use http::{HeaderMap, StatusCode};
-use opensovd_axum_extra::ExtractHost;
 
 use crate::{
+    external_base::ExternalBase,
     openapi,
     sovd::{
         IntoSovd, WebserverEcuState,
@@ -54,16 +54,20 @@ pub(crate) mod x_sovd2uds_download;
 
 // [[ dimpl~sovd-api-component-sdgsd, GET /components/{ecu} SDG handler ]]
 pub(crate) async fn get<T: UdsEcu + EmbeddedFilesProvider + Clone>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T>>,
+    State(WebserverEcuState {
+        ecu_name,
+        ecu_path,
+        uds,
+        ..
+    }): State<WebserverEcuState<T>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::components::ComponentQuery>,
         ApiError,
     >,
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-    OriginalUri(uri): OriginalUri,
+    UseApi(base, _): UseApi<ExternalBase, String>,
 ) -> impl IntoApiResponse {
     let include_schema = query.include_schema;
-    let base_path = format!("http://{host}{}", uri.path());
+    let base_path = base.url(&ecu_path);
     let variant = match get_variant(&ecu_name, &uds).await {
         Ok(v) => v,
         Err(e) => {

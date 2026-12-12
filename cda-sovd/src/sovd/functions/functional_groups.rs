@@ -20,7 +20,7 @@ use aide::{
 };
 use axum::{
     Json,
-    extract::{OriginalUri, Path, Query, State},
+    extract::{Path, Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -30,11 +30,11 @@ use cda_interfaces::{
     diagservices::{DiagServiceResponse, DiagServiceResponseType},
 };
 use http::StatusCode;
-use opensovd_axum_extra::ExtractHost;
 use sovd_interfaces::common::modes as mode_ids;
 
 use crate::{
     Routes, create_schema,
+    external_base::ExternalBase,
     sovd::{
         ExecutionLock, FgServiceExecution, WebserverState,
         error::{ApiError, ErrorWrapper, VendorErrorCode, nrc_to_api_error_response},
@@ -55,15 +55,31 @@ pub(crate) struct WebserverFgState<T: UdsEcu + Clone> {
     functional_group_name: String,
     fg_executions: Arc<ExecutionLock<FgServiceExecution>>,
     communication_access: Arc<dyn CommunicationAccess>,
+    // Internal path of the functional group, the root of every link of the group.
+    group_path: Arc<str>,
 }
 
 pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + Clone>(
     state: WebserverState<T>,
     functional_group_config: FunctionalDescriptionConfig,
 ) -> Routes {
+    let functions_path = state.api_config.path("/functions");
+    let groups_path = format!("{functions_path}/functionalgroups");
     let functions_router = Router::new().api_route(
         "/",
-        routing::get_with(functions_description, docs_functions),
+        routing::get_with(
+            {
+                let groups_path = groups_path.clone();
+                move |UseApi(base, _): UseApi<ExternalBase, String>,
+                      WithRejection(Query(query), _): WithRejection<
+                    Query<sovd_interfaces::IncludeSchemaQuery>,
+                    ApiError,
+                >| async move {
+                    functions_description(&base, &groups_path, query.include_schema)
+                }
+            },
+            docs_functions,
+        ),
     );
 
     if !state
@@ -129,18 +145,20 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
     let mut functional_groups_router = Routes::new(functions_router.api_route(
         "/functionalgroups",
         routing::get_with(
-            |UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-             OriginalUri(uri): OriginalUri,
-             WithRejection(Query(query), _): WithRejection<
-                Query<sovd_interfaces::IncludeSchemaQuery>,
-                ApiError,
-            >| async move {
-                functional_groups_description(
-                    query.include_schema,
-                    groups_resource,
-                    &host,
-                    uri.path(),
-                )
+            {
+                let groups_path = groups_path.clone();
+                move |UseApi(base, _): UseApi<ExternalBase, String>,
+                      WithRejection(Query(query), _): WithRejection<
+                    Query<sovd_interfaces::IncludeSchemaQuery>,
+                    ApiError,
+                >| async move {
+                    functional_groups_description(
+                        query.include_schema,
+                        groups_resource,
+                        &base,
+                        &groups_path,
+                    )
+                }
             },
             docs_functionalgroups,
         ),
@@ -152,6 +170,7 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
             functional_group_name: group.clone(),
             fg_executions: Arc::new(StdRwLock::new(HashMap::default())),
             communication_access: Arc::clone(&state.communication_access),
+            group_path: Arc::from(format!("{groups_path}/{group}").as_str()),
         };
         functional_groups_router = functional_groups_router.nest(
             &format!("/functionalgroups/{group}"),
@@ -256,15 +275,8 @@ fn create_error_fallback_route(router: Router, reason: String) -> Router {
     )
 }
 
-async fn functions_description(
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-    OriginalUri(uri): OriginalUri,
-    WithRejection(Query(query), _): WithRejection<
-        Query<sovd_interfaces::IncludeSchemaQuery>,
-        ApiError,
-    >,
-) -> Response {
-    let schema = if query.include_schema {
+fn functions_description(base: &ExternalBase, groups_path: &str, include_schema: bool) -> Response {
+    let schema = if include_schema {
         Some(crate::sovd::create_schema!(
             sovd_interfaces::ResourceResponse
         ))
@@ -275,7 +287,7 @@ async fn functions_description(
         StatusCode::OK,
         Json(sovd_interfaces::ResourceResponse {
             items: vec![sovd_interfaces::Resource {
-                href: format!("http://{host}{}/functionalgroups", uri.path()),
+                href: base.url(groups_path),
                 id: "functionalgroups".to_owned(),
                 name: "functionalgroups".to_owned(),
                 translation_id: None,
@@ -293,7 +305,7 @@ fn docs_functions(op: TransformOperation) -> TransformOperation {
 fn functional_groups_description(
     include_schema: bool,
     functional_groups: Vec<String>,
-    host: &str,
+    base: &ExternalBase,
     path: &str,
 ) -> Response {
     let schema = if include_schema {
@@ -309,7 +321,7 @@ fn functional_groups_description(
             items: functional_groups
                 .into_iter()
                 .map(|group| sovd_interfaces::Resource {
-                    href: format!("http://{host}{path}/{group}"),
+                    href: base.url(&format!("{path}/{group}")),
                     id: group.to_lowercase(),
                     name: group,
                     translation_id: None,
@@ -338,10 +350,10 @@ fn docs_functionalgroups(op: TransformOperation) -> TransformOperation {
 }
 
 async fn functional_group_description<T: UdsEcu + Clone>(
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-    OriginalUri(uri): OriginalUri,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     State(WebserverFgState {
         functional_group_name,
+        group_path,
         ..
     }): State<WebserverFgState<T>>,
     WithRejection(Query(query), _): WithRejection<
@@ -349,7 +361,7 @@ async fn functional_group_description<T: UdsEcu + Clone>(
         ApiError,
     >,
 ) -> Response {
-    let base_path = format!("http://{host}{}", uri.path());
+    let base_path = base.url(&group_path);
     let schema = if query.include_schema {
         Some(create_schema!(
             sovd_interfaces::functions::functional_groups::get::Response
@@ -534,6 +546,8 @@ pub(crate) mod tests {
         WebserverFgState {
             uds,
             locks,
+            group_path: format!("/sovd/v1/functions/functionalgroups/{functional_group_name}")
+                .into(),
             functional_group_name,
             fg_executions: Arc::new(std::sync::RwLock::new(HashMap::default())),
             communication_access: enabled_communication_access_for_test(),

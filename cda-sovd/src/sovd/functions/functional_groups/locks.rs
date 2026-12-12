@@ -12,7 +12,6 @@
  */
 
 use aide::{UseApi, transform::TransformOperation};
-use axum::extract::OriginalUri;
 use cda_interfaces::{DiagServiceError, UdsEcu, lock_priority_api::LockScope};
 use cda_plugin_security::Secured;
 use sovd_interfaces::error::ErrorCode;
@@ -134,7 +133,6 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
     UseApi(Secured(sec_plugin), _): UseApi<Secured, ()>,
     State(state): State<WebserverFgState<T>>,
     Query(query): Query<sovd_interfaces::IncludeSchemaQuery>,
-    OriginalUri(uri): OriginalUri,
     WithRejection(Json(body), _): WithRejection<Json<sovd_interfaces::locking::Request>, ApiError>,
 ) -> Response {
     let claims = sec_plugin.as_ref().as_auth_plugin().claims();
@@ -202,7 +200,7 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
             coverage,
         },
         request,
-        uri.path(),
+        &format!("{}/locks", state.group_path),
         query.include_schema,
         sec_plugin,
     )

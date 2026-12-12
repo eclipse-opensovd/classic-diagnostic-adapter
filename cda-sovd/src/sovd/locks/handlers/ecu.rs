@@ -14,7 +14,7 @@
 use aide::{UseApi, axum::IntoApiResponse, transform::TransformOperation};
 use axum::{
     Json,
-    extract::{OriginalUri, Path, Query, State},
+    extract::{Path, Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -138,12 +138,12 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
     UseApi(Secured(sec_plugin), _): UseApi<Secured, ()>,
     State(WebserverEcuState {
         ecu_name,
+        ecu_path,
         locks,
         uds,
         ..
     }): State<WebserverEcuState<T>>,
     Query(query): Query<sovd_interfaces::IncludeSchemaQuery>,
-    OriginalUri(uri): OriginalUri,
     WithRejection(Json(body), _): WithRejection<Json<sovd_interfaces::locking::Request>, ApiError>,
 ) -> impl IntoApiResponse {
     async fn rollback_and_respond(
@@ -225,7 +225,7 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
             coverage: LockCoverage::new([ecu_name.to_string()]),
         },
         request,
-        uri.path(),
+        &format!("{ecu_path}/locks"),
         query.include_schema,
         sec_plugin,
     )

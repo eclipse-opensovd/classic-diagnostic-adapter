@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use crate::external_base::ExternalBase;
+
 /// [[ dimpl~plugin-vehicle-topology-connect-ecu, Connect ECU directly operation, dimpl ]]
 ///
 /// Connects a gateway ECU directly to an IP address, bypassing VIR/VAM discovery.
@@ -607,11 +609,13 @@ pub(crate) mod runtimefilesupdate {
         runtime_update_api::{LockStateProvider, RuntimeFilesUpdatePlugin},
     };
     use cda_plugin_security::Secured;
-    use opensovd_axum_extra::ExtractHost;
     use sovd_interfaces::apps::sovd2uds::operations::runtimefilesupdate::ExecutionRequest;
 
-    use crate::sovd::apps::sovd2uds::bulk_data::runtimefiles::{
-        DbUpdateErrorResponse, RuntimeUpdateRouteState, require_vehicle_lock,
+    use crate::{
+        external_base::ExternalBase,
+        sovd::apps::sovd2uds::bulk_data::runtimefiles::{
+            DbUpdateErrorResponse, RuntimeUpdateRouteState, require_vehicle_lock,
+        },
     };
 
     pub(crate) async fn get<P: RuntimeFilesUpdatePlugin, L: LockStateProvider>(
@@ -629,7 +633,7 @@ pub(crate) mod runtimefilesupdate {
 
     pub(crate) async fn post<P: RuntimeFilesUpdatePlugin, L: LockStateProvider>(
         State(route_state): State<RuntimeUpdateRouteState<P, L>>,
-        UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+        UseApi(base, _): UseApi<ExternalBase, String>,
         Secured(sec_plugin): Secured,
         Json(body): Json<ExecutionRequest>,
     ) -> impl IntoResponse {
@@ -652,7 +656,7 @@ pub(crate) mod runtimefilesupdate {
                 |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
                 |id| {
                     super::execution_created_response(
-                        &host,
+                        &base,
                         &route_state
                             .api_config
                             .path("/apps/sovd2uds/operations/runtimefilesupdate/executions"),
@@ -931,7 +935,6 @@ pub(crate) mod networkreset {
     use axum_extra::extract::WithRejection;
     use cda_interfaces::topology::{NetworkResetError, VehicleTopologyPlugin};
     use cda_plugin_security::{Claims, Secured};
-    use opensovd_axum_extra::ExtractHost;
     use sovd_interfaces::{
         apps::sovd2uds::operations::networkreset::{
             ExecutionParameters, ExecutionRequest, ExecutionResponseParameters,
@@ -942,6 +945,7 @@ pub(crate) mod networkreset {
     };
 
     use crate::{
+        external_base::ExternalBase,
         openapi,
         sovd::{
             SovdLockStateProvider,
@@ -1122,7 +1126,7 @@ pub(crate) mod networkreset {
     /// [[ dimpl~plugin-vehicle-topology-reset-http, networkreset SOVD operation endpoints, dimpl ]]
     pub(crate) async fn post(
         State(state): State<VehicleTopologyRouteState>,
-        UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+        UseApi(base, _): UseApi<ExternalBase, String>,
         UseApi(Secured(sec_plugin), _): UseApi<Secured, ()>,
         UseApi(ExecutionRequestBody(request), _): UseApi<
             ExecutionRequestBody,
@@ -1168,7 +1172,7 @@ pub(crate) mod networkreset {
                 // The plugin returns the id of an admitted, running execution. Whether it
                 // succeeds is reported by GET on the execution (ISO 17978-3 Section 7.14.6).
                 super::execution_accepted_response(
-                    &host,
+                    &base,
                     &state
                         .api_config
                         .path("/apps/sovd2uds/operations/networkreset/executions"),
@@ -2465,13 +2469,13 @@ fn execution_list_response(ids: impl Iterator<Item = String>) -> axum::response:
 /// Response of an accepted `POST .../executions` of a built-in operation: 202 with the
 /// execution id and its URI in `Location`.
 fn execution_created_response(
-    host: &str,
+    base: &ExternalBase,
     executions_route: &str,
     id: String,
 ) -> axum::response::Response {
     let location_id = id.clone();
     execution_accepted_response(
-        host,
+        base,
         executions_route,
         &location_id,
         sovd_interfaces::common::operations::ExecutionCreatedResponse { id },
@@ -2480,14 +2484,14 @@ fn execution_created_response(
 
 /// 202 with `body` and the URI of the execution `id` in `Location`.
 fn execution_accepted_response(
-    host: &str,
+    base: &ExternalBase,
     executions_route: &str,
     id: &str,
     body: impl serde::Serialize,
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
 
-    let location = format!("http://{host}{executions_route}/{id}");
+    let location = base.url(&format!("{executions_route}/{id}"));
     (
         axum::http::StatusCode::ACCEPTED,
         [(axum::http::header::LOCATION, location)],

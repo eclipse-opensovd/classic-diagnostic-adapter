@@ -206,8 +206,8 @@ pub(crate) mod diag_service {
     use axum::{
         Json,
         body::Bytes,
-        extract::{OriginalUri, Path, Query, State},
-        http::{HeaderMap, StatusCode, Uri, header},
+        extract::{Path, Query, State},
+        http::{HeaderMap, StatusCode, header},
         response::{IntoResponse, Response},
     };
     use axum_extra::extract::WithRejection;
@@ -216,13 +216,14 @@ pub(crate) mod diag_service {
         subfunction_ids, util::std_ext::lock_write,
     };
     use cda_plugin_security::Secured;
-    use opensovd_axum_extra::ExtractHost;
     use sovd_interfaces::components::ecu::operations::{AsyncPostResponse, ExecutionStatus};
     use uuid::Uuid;
 
     use super::super::WebserverFgState;
     use crate::{
-        create_schema, openapi,
+        create_schema,
+        external_base::ExternalBase,
+        openapi,
         sovd::{
             ExecutionReservation, FgServiceExecution, StoredParameters,
             acquire_and_reserve_execution,
@@ -276,8 +277,8 @@ pub(crate) mod diag_service {
 
     #[derive(Clone, Copy)]
     struct AsyncResponseContext<'a> {
-        host: &'a str,
-        uri: &'a Uri,
+        base: &'a ExternalBase,
+        operation_path: &'a str,
         include_schema: bool,
     }
 
@@ -291,15 +292,15 @@ pub(crate) mod diag_service {
         reservation: ExecutionReservation<FgServiceExecution>,
     ) -> Response {
         let AsyncResponseContext {
-            host,
-            uri,
+            base,
+            operation_path,
             include_schema,
         } = ctx;
         let exec_id = reservation.commit_async(|exec| {
             exec.parameters = stored_parameters;
         });
 
-        let exec_url = format!("http://{host}{uri}/executions/{exec_id}");
+        let exec_url = base.url(&format!("{operation_path}/executions/{exec_id}"));
         let schema = if include_schema {
             Some(create_schema!(
                 AsyncPostResponse<
@@ -417,8 +418,7 @@ pub(crate) mod diag_service {
     pub(crate) async fn post<T: UdsEcu + Clone>(
         headers: HeaderMap,
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
-        UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-        OriginalUri(uri): OriginalUri,
+        UseApi(base, _): UseApi<ExternalBase, String>,
         Path(DiagServicePathParam { service: operation }): Path<DiagServicePathParam>,
         WithRejection(Query(query), _): WithRejection<
             Query<sovd_interfaces::functions::functional_groups::operations::service::Query>,
@@ -431,7 +431,7 @@ pub(crate) mod diag_service {
             functional_group_name,
             fg_executions,
             communication_access,
-            ..
+            group_path,
         }): State<WebserverFgState<T>>,
         body: Bytes,
     ) -> Response {
@@ -558,8 +558,8 @@ pub(crate) mod diag_service {
                 stored_parameters,
                 errors,
                 AsyncResponseContext {
-                    host: &host,
-                    uri: &uri,
+                    base: &base,
+                    operation_path: &format!("{group_path}/operations/{operation_lower}"),
                     include_schema,
                 },
                 reservation,
@@ -1239,13 +1239,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
@@ -1303,13 +1298,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
@@ -1366,13 +1356,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
@@ -1393,6 +1378,47 @@ pub(crate) mod diag_service {
                     .get("brakeselftest")
                     .map_or(0, IndexMap::len),
                 1
+            );
+        }
+
+        #[tokio::test]
+        async fn test_fg_post_async_location_excludes_query() {
+            let state = create_test_fg_state(MockUdsEcu::new(), "AllECUs".to_string());
+            insert_test_fg_lock(&state.locks, "AllECUs").await;
+
+            let response = post::<MockUdsEcu>(
+                make_post_headers(),
+                UseApi(
+                    Secured(Box::new(TestSecurityPlugin)),
+                    std::marker::PhantomData,
+                ),
+                UseApi(
+                    crate::external_base::ExternalBase::for_tests(),
+                    std::marker::PhantomData,
+                ),
+                axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
+                    service: "BrakeSelfTest".to_string(),
+                }),
+                WithRejection(
+                    axum::extract::Query(make_query(true, true)),
+                    std::marker::PhantomData,
+                ),
+                crate::sovd::binary_encoding::hex_encoding(),
+                State(state),
+                Bytes::from_static(b"{}"),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::ACCEPTED);
+            let location = response.headers()[http::header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            assert_eq!(
+                location,
+                "http://localhost/sovd/v1/functions/functionalgroups/AllECUs/operations/\
+                 brakeselftest/executions/".to_owned()
+                    + location.rsplit('/').next().unwrap()
             );
         }
 
@@ -1422,13 +1448,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/Unknown"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "Unknown".to_string(),
@@ -1494,13 +1515,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/Safety/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
@@ -1572,13 +1588,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
@@ -1655,13 +1666,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
@@ -1976,13 +1982,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/SomeDiag"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "SomeDiag".to_string(),
@@ -2025,13 +2026,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
@@ -2099,13 +2095,8 @@ pub(crate) mod diag_service {
                     std::marker::PhantomData,
                 ),
                 UseApi(
-                    opensovd_axum_extra::ExtractHost("localhost".to_string()),
+                    crate::external_base::ExternalBase::for_tests(),
                     std::marker::PhantomData,
-                ),
-                axum::extract::OriginalUri(
-                    "/functions/functionalgroups/AllECUs/operations/BrakeSelfTest"
-                        .parse()
-                        .unwrap(),
                 ),
                 axum::extract::Path(crate::sovd::components::ecu::DiagServicePathParam {
                     service: "BrakeSelfTest".to_string(),
