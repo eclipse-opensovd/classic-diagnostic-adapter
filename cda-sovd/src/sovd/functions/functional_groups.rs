@@ -57,6 +57,8 @@ pub(crate) struct WebserverFgState<T: UdsEcu + Clone> {
     communication_access: Arc<dyn CommunicationAccess>,
     // Internal path of the functional group, the root of every link of the group.
     group_path: Arc<str>,
+    // Source of the server URL of the documentation.
+    api_config: Arc<crate::api_config::SovdApiConfig>,
 }
 
 pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + Clone>(
@@ -171,6 +173,7 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
             fg_executions: Arc::new(StdRwLock::new(HashMap::default())),
             communication_access: Arc::clone(&state.communication_access),
             group_path: Arc::from(format!("{groups_path}/{group}").as_str()),
+            api_config: Arc::new(state.api_config.clone()),
         };
         functional_groups_router = functional_groups_router.nest(
             &format!("/functionalgroups/{group}"),
@@ -333,13 +336,19 @@ fn functional_groups_description(
         .into_response()
 }
 
+fn example_group() -> String {
+    format!(
+        "{}/functions/functionalgroups/group_a",
+        crate::openapi::EXAMPLE_BASE_URI
+    )
+}
+
 fn docs_functionalgroups(op: TransformOperation) -> TransformOperation {
     op.description("Get a list of available functional groups with their paths")
         .response_with::<200, Json<sovd_interfaces::ResourceResponse>, _>(|res| {
             res.example(sovd_interfaces::ResourceResponse {
                 items: vec![sovd_interfaces::Resource {
-                    href: "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a"
-                        .into(),
+                    href: example_group(),
                     id: "group_a".into(),
                     name: "Group_A".into(),
                     translation_id: None,
@@ -387,6 +396,7 @@ async fn functional_group_description<T: UdsEcu + Clone>(
 }
 
 fn docs_functional_group(op: TransformOperation) -> TransformOperation {
+    let example_group = example_group();
     op.description("Get functional group details")
         .response_with::<
             200,
@@ -394,18 +404,10 @@ fn docs_functional_group(op: TransformOperation) -> TransformOperation {
             >, _>(|res| {
             res.example(sovd_interfaces::functions::functional_groups::FunctionalGroup {
                 id: "group_a".into(),
-                locks:
-                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/locks"
-                    .into(),
-                operations:
-                "http://localhost:20002/sovd/v1/functions/\
-                        functionalgroups/group_a/operations".into(),
-                data:
-                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/data"
-                    .into(),
-                modes:
-                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/modes"
-                    .into(),
+                locks: format!("{example_group}/locks"),
+                operations: format!("{example_group}/operations"),
+                data: format!("{example_group}/data"),
+                modes: format!("{example_group}/modes"),
                 schema: None,
             })
         })
@@ -548,6 +550,7 @@ pub(crate) mod tests {
             locks,
             group_path: format!("/sovd/v1/functions/functionalgroups/{functional_group_name}")
                 .into(),
+            api_config: Arc::default(),
             functional_group_name,
             fg_executions: Arc::new(std::sync::RwLock::new(HashMap::default())),
             communication_access: enabled_communication_access_for_test(),

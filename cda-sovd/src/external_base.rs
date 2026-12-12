@@ -134,16 +134,6 @@ mod tests {
         assert!(parts.extract::<ExternalBase>().await.is_err());
     }
 
-    /// Files that still carry `OpenAPI` example links, replaced together with the `servers`
-    /// entry of the documentation.
-    const EXAMPLE_LINK_FILES: [&str; 5] = [
-        "sovd.rs",
-        "sovd/components/ecu.rs",
-        "sovd/components/ecu/status.rs",
-        "sovd/functions/functional_groups.rs",
-        "sovd/apps/sovd2uds/operations.rs",
-    ];
-
     fn rust_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -204,7 +194,7 @@ mod tests {
             let is_test_file = relative == "external_base.rs"
                 || relative.ends_with("tests.rs")
                 || relative.contains("/tests/");
-            if is_test_file || EXAMPLE_LINK_FILES.contains(&relative.as_str()) {
+            if is_test_file {
                 continue;
             }
             let source = std::fs::read_to_string(&file).unwrap();

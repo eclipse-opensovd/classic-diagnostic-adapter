@@ -43,6 +43,7 @@ pub(crate) mod doip_connect_ecu {
     };
 
     use crate::{
+        external_base::ExternalBase,
         openapi,
         sovd::{
             WebserverState, acquire_communication_activity, create_schema,
@@ -79,7 +80,7 @@ pub(crate) mod doip_connect_ecu {
                 )
                 .api_route(
                     &format!("{path}/docs"),
-                    routing::get_with(docs_endpoint, docs_endpoint_transform),
+                    routing::get_with(docs_endpoint::<T>, docs_endpoint_transform),
                 ),
         )
     }
@@ -109,9 +110,13 @@ pub(crate) mod doip_connect_ecu {
 
     /// `GET .../operations/doip-connect-ecu/docs`: the online capability description
     /// of the operation, a self-contained `OpenAPI` document.
-    pub(crate) async fn docs_endpoint() -> Json<OpenApi> {
+    pub(crate) async fn docs_endpoint<T: UdsEcu + Clone>(
+        State(state): State<WebserverState<T>>,
+        UseApi(base, _): UseApi<ExternalBase, String>,
+    ) -> Json<OpenApi> {
         super::operation_docs(
             OPERATION_ID,
+            &base.base_uri(&state.api_config),
             DOCS_BASE_PATH,
             false,
             create_schema!(ExecutionParameters),
@@ -478,6 +483,7 @@ pub(crate) mod doip_connect_ecu {
                     .oneshot(
                         axum::http::Request::builder()
                             .uri(DOCS_ROUTE)
+                            .header("host", "cda.example:20002")
                             .body(axum::body::Body::empty())
                             .unwrap(),
                     )
@@ -492,6 +498,10 @@ pub(crate) mod doip_connect_ecu {
                 let doc: serde_json::Value = crate::test_utils::axum_response_into(response)
                     .await
                     .unwrap();
+                assert_eq!(
+                    doc.pointer("/servers/0/url"),
+                    Some(&serde_json::json!("http://cda.example:20002/sovd/v1"))
+                );
                 let paths = doc.get("paths").expect("OpenAPI document must have paths");
                 let executions = paths
                     .get(format!("{DOCS_BASE_PATH}/executions"))
@@ -1042,9 +1052,13 @@ pub(crate) mod networkreset {
 
     /// `GET .../operations/networkreset/docs`: the online capability description of the
     /// operation, a self-contained `OpenAPI` document.
-    async fn docs_endpoint() -> Json<OpenApi> {
+    async fn docs_endpoint(
+        State(state): State<VehicleTopologyRouteState>,
+        UseApi(base, _): UseApi<ExternalBase, String>,
+    ) -> Json<OpenApi> {
         super::operation_docs(
             OPERATION_ID,
+            &base.base_uri(&state.api_config),
             DOCS_BASE_PATH,
             true,
             crate::create_schema!(ExecutionParameters),
@@ -1251,13 +1265,16 @@ pub(crate) mod networkreset {
         .response_with::<202, Json<ExecutionStartedResponse>, _>(
             |mut res: TransformResponse<'_, ExecutionStartedResponse>| {
                 res.inner().headers.insert(
-                        "Location".to_owned(),
-                        openapi::location_header(
-                            "URI of the created execution.",
-                            "http://localhost:20002/sovd/v1/apps/sovd2uds/operations/\
-                             networkreset/executions/550e8400-e29b-41d4-a716-446655440000",
+                    "Location".to_owned(),
+                    openapi::location_header(
+                        "URI of the created execution.",
+                        &format!(
+                            "{}/apps/sovd2uds/operations/networkreset/executions/\
+                             550e8400-e29b-41d4-a716-446655440000",
+                            openapi::EXAMPLE_BASE_URI
                         ),
-                    );
+                    ),
+                );
                 res.description("Execution accepted")
             },
         )
@@ -2102,6 +2119,10 @@ pub(crate) mod networkreset {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let doc = json(response).await;
+            assert_eq!(
+                doc.pointer("/servers/0/url"),
+                Some(&serde_json::json!("http://localhost/sovd/v1"))
+            );
             let paths = doc.get("paths").expect("OpenAPI document must have paths");
             let executions = paths
                 .get(format!("{DOCS_BASE_PATH}/executions"))
@@ -2541,6 +2562,7 @@ fn no_such_execution_response(include_schema: bool) -> axum::response::Response 
 /// operation docs.
 fn operation_docs(
     id: &str,
+    server_url: &str,
     base_path: &str,
     is_async: bool,
     request_params_schema: schemars::Schema,
@@ -2559,6 +2581,7 @@ fn operation_docs(
     let path_items = crate::sovd::docs::operations::build_path_items(base_path, &meta);
     axum::Json(crate::sovd::docs::build_openapi_doc(
         &format!("Operation: {id}"),
+        server_url,
         path_items,
     ))
 }

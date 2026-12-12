@@ -130,6 +130,8 @@ pub(crate) struct WebserverEcuState<T: UdsEcu + Clone> {
     ecu_name: Arc<str>,
     // Internal path of the ECU below the API base, the root of every link of the ECU.
     ecu_path: Arc<str>,
+    // Source of the server URL of the documentation.
+    api_config: Arc<crate::api_config::SovdApiConfig>,
     uds: T,
     locks: Arc<Locks>,
     // Map of Execution Id -> ComParamMap
@@ -999,7 +1001,7 @@ fn docs_components(op: TransformOperation) -> TransformOperation {
         .response_with::<200, Json<sovd_interfaces::ResourceResponse>, _>(|res| {
             res.example(sovd_interfaces::ResourceResponse {
                 items: vec![sovd_interfaces::Resource {
-                    href: "http://localhost:20002/sovd/v1/components/my_ecu".into(),
+                    href: format!("{}/components/my_ecu", crate::openapi::EXAMPLE_BASE_URI),
                     id: "my_ecu".into(),
                     name: "My ECU".into(),
                     translation_id: None,
@@ -1041,6 +1043,7 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
     let ecu_state = WebserverEcuState {
         ecu_name: Arc::from(ecu_lower.as_str()),
         ecu_path: Arc::from(ecu_path.as_str()),
+        api_config: Arc::new(state.api_config.clone()),
         uds: state.uds.clone(),
         locks: Arc::<Locks>::clone(&state.locks),
         comparam_executions: Arc::new(RwLock::new(IndexMap::new())),
@@ -2458,6 +2461,7 @@ pub(crate) mod tests {
     ) -> WebserverEcuState<T> {
         WebserverEcuState {
             ecu_path: format!("/sovd/v1/components/{ecu_name}").into(),
+            api_config: Arc::default(),
             ecu_name: ecu_name.into(),
             uds,
             locks: Arc::new(Locks::new()),

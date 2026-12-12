@@ -92,9 +92,10 @@ pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
         .response_with::<200, Json<get::Response>, _>(|res| {
             res.example(EntityStatusResponse {
                 status: EntityStatus::Ready,
-                restart: Some(
-                    "http://localhost:20002/sovd/v1/components/my_ecu/status/restart".to_owned(),
-                ),
+                restart: Some(format!(
+                    "{}/components/my_ecu/status/restart",
+                    openapi::EXAMPLE_BASE_URI
+                )),
                 state: sovd_interfaces::components::ecu::State::Online,
                 schema: None,
             })
