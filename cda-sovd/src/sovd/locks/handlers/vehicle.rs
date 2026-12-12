@@ -26,7 +26,7 @@ use super::super::{
     delete_handler, get_handler, get_id_handler, post_handler, put_handler, rollback_preemption,
     validate_vehicle_children,
 };
-use crate::{openapi, sovd::WebserverState};
+use crate::{external_base::ExternalBase, openapi, sovd::WebserverState};
 
 pub(crate) mod lock {
     use cda_interfaces::UdsEcu;
@@ -125,6 +125,7 @@ pub(crate) mod lock {
 
 pub(crate) async fn post<T: UdsEcu + Clone>(
     UseApi(Secured(sec_plugin), _): UseApi<Secured, ()>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     State(state): State<WebserverState<T>>,
     Query(query): Query<sovd_interfaces::IncludeSchemaQuery>,
     WithRejection(Json(body), _): WithRejection<Json<sovd_interfaces::locking::Request>, ApiError>,
@@ -166,7 +167,7 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
             coverage: LockCoverage::vehicle(),
         },
         request,
-        &state.api_config.path("/locks"),
+        &base.url(&state.api_config.path("/locks")),
         query.include_schema,
         sec_plugin,
     )

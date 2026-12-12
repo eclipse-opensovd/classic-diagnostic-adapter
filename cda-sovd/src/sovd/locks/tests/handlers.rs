@@ -115,7 +115,7 @@ async fn post_handler_commits_policy_preemption_end_to_end() {
             coverage: LockCoverage::vehicle(),
         },
         request,
-        "/sovd/v1/locks",
+        "http://localhost/sovd/v1/locks",
         false,
         Box::new(TestSecurityPlugin),
     )
@@ -132,7 +132,10 @@ async fn post_handler_commits_policy_preemption_end_to_end() {
     let response: sovd_interfaces::locking::post_put::Response = axum_response_into(response)
         .await
         .expect("Created lock response should decode");
-    assert_eq!(location, format!("/sovd/v1/locks/{}", response.id));
+    assert_eq!(
+        location,
+        format!("http://localhost/sovd/v1/locks/{}", response.id)
+    );
     assert!(response.x_sovd2uds_isexclusive);
     assert_eq!(cleanup_count.load(Ordering::SeqCst), 1);
     locks
@@ -977,14 +980,17 @@ mod acquisition_policy {
     use cda_plugin_security::Secured;
 
     use super::*;
-    use crate::sovd::{
-        WebserverEcuState,
-        functions::functional_groups::{
-            locks::post as fg_post, tests::create_test_fg_state_with_locks,
+    use crate::{
+        external_base::ExternalBase,
+        sovd::{
+            WebserverEcuState,
+            functions::functional_groups::{
+                locks::post as fg_post, tests::create_test_fg_state_with_locks,
+            },
+            lock_state,
+            locks::handlers::ecu::post as ecu_post,
+            tests::create_test_webserver_state,
         },
-        lock_state,
-        locks::handlers::ecu::post as ecu_post,
-        tests::create_test_webserver_state,
     };
 
     fn vehicle_lock_required() -> Arc<Locks> {
@@ -1013,6 +1019,7 @@ mod acquisition_policy {
                 Secured(Box::new(TestSecurityPlugin)),
                 std::marker::PhantomData,
             ),
+            UseApi(ExternalBase::for_tests(), std::marker::PhantomData),
             State(state),
             Query(sovd_interfaces::IncludeSchemaQuery {
                 include_schema: false,
@@ -1029,6 +1036,7 @@ mod acquisition_policy {
                 Secured(Box::new(TestSecurityPlugin)),
                 std::marker::PhantomData,
             ),
+            UseApi(ExternalBase::for_tests(), std::marker::PhantomData),
             State(create_test_fg_state_with_locks(
                 uds,
                 fg_name.to_owned(),

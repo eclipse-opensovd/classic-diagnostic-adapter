@@ -103,7 +103,7 @@ pub(crate) fn lock_created_response<T>(
         "Location".to_owned(),
         location_header(
             "URI of the created lock resource.",
-            "/sovd/v1/locks/550e8400-e29b-41d4-a716-446655440000",
+            &format!("{EXAMPLE_BASE_URI}/locks/550e8400-e29b-41d4-a716-446655440000"),
         ),
     );
     response
