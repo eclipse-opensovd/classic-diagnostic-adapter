@@ -13,7 +13,7 @@
 
 use aide::UseApi;
 use axum::{
-    extract::{OriginalUri, Query, State},
+    extract::{Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -24,12 +24,14 @@ use cda_interfaces::{
     },
 };
 use cda_plugin_security::{Secured, SecurityPlugin};
-use opensovd_axum_extra::ExtractHost;
 
-use crate::sovd::{
-    error::{ApiError, ErrorWrapper, api_error_from_diag_response},
-    locks::require_ecu_access,
-    resource_response,
+use crate::{
+    external_base::ExternalBase,
+    sovd::{
+        error::{ApiError, ErrorWrapper, api_error_from_diag_response},
+        locks::require_ecu_access,
+        resource_response,
+    },
 };
 
 /// Selects the functional class used to resolve a flash service.
@@ -130,14 +132,16 @@ async fn sovd_to_func_class_service_exec<T: UdsEcu + Clone>(
 pub(crate) async fn get<T: UdsEcu + Clone>(
     UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
     State(crate::sovd::WebserverEcuState {
-        ecu_name, locks, ..
+        ecu_name,
+        ecu_path,
+        locks,
+        ..
     }): State<crate::sovd::WebserverEcuState<T>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-    OriginalUri(uri): OriginalUri,
+    UseApi(base, _): UseApi<ExternalBase, String>,
 ) -> Response {
     require_ecu_access!(
         write,
@@ -147,8 +151,8 @@ pub(crate) async fn get<T: UdsEcu + Clone>(
         query.include_schema
     );
     resource_response(
-        &host,
-        &uri,
+        &base,
+        &format!("{ecu_path}/x-sovd2uds-download"),
         vec![
             ("RequestDownload", Some("requestdownload")),
             ("FlashTransfer", None),
