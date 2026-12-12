@@ -23,7 +23,7 @@ use cda_interfaces::runtime_update_api::{
 };
 use sovd_interfaces::error::ErrorCode;
 
-use crate::VendorErrorCode;
+use crate::{VendorErrorCode, external_base::ExternalBase};
 
 pub struct RuntimeUpdateRouteState<P, L> {
     pub api_config: crate::api_config::SovdApiConfig,
@@ -152,7 +152,7 @@ fn bulk_data_list_response(
 }
 
 fn bulk_data_created_response(
-    host: &str,
+    base: &ExternalBase,
     api_config: &crate::api_config::SovdApiConfig,
     result: cda_interfaces::runtime_update_api::BulkDataCreatedList,
 ) -> Response {
@@ -165,11 +165,11 @@ fn bulk_data_created_response(
         )
         .into_response();
     };
-    let location = format!(
-        "http://{host}{}/{}",
+    let location = base.url(&format!(
+        "{}/{}",
         api_config.path("/apps/sovd2uds/bulk-data/runtimefiles-nextupdate"),
         first.id
-    );
+    ));
     (StatusCode::CREATED, [(LOCATION, location)], Json(result)).into_response()
 }
 
@@ -233,9 +233,10 @@ pub(crate) mod nextupdate {
         LockStateProvider, RuntimeFilesUpdatePlugin, RuntimeUpdateError, UploadFile,
     };
     use cda_plugin_security::Secured;
-    use opensovd_axum_extra::ExtractHost;
 
-    use super::{DbUpdateErrorResponse, RuntimeUpdateRouteState, require_vehicle_lock};
+    use super::{
+        DbUpdateErrorResponse, ExternalBase, RuntimeUpdateRouteState, require_vehicle_lock,
+    };
 
     pub(crate) async fn get<P: RuntimeFilesUpdatePlugin, L: LockStateProvider>(
         State(route_state): State<RuntimeUpdateRouteState<P, L>>,
@@ -392,7 +393,7 @@ pub(crate) mod nextupdate {
     /// the `Content-Disposition` header (e.g. `attachment; filename="foo.mdd"`).
     pub(crate) async fn post<P: RuntimeFilesUpdatePlugin, L: LockStateProvider>(
         State(route_state): State<RuntimeUpdateRouteState<P, L>>,
-        UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+        UseApi(base, _): UseApi<ExternalBase, String>,
         Secured(sec_plugin): Secured,
         request: Request,
     ) -> impl IntoResponse {
@@ -404,10 +405,10 @@ pub(crate) mod nextupdate {
 
         match content_type.as_ref().map(|m| (m.type_(), m.subtype())) {
             Some((mime::MULTIPART, mime::FORM_DATA)) => {
-                handle_multipart_upload(route_state, sec_plugin, host, request).await
+                handle_multipart_upload(route_state, sec_plugin, base, request).await
             }
             Some((mime::APPLICATION, mime::OCTET_STREAM)) => {
-                handle_octet_stream_upload(route_state, sec_plugin, host, request).await
+                handle_octet_stream_upload(route_state, sec_plugin, base, request).await
             }
             _ => DbUpdateErrorResponse::new(
                 RuntimeUpdateError::ValidationFailed(
@@ -424,7 +425,7 @@ pub(crate) mod nextupdate {
     async fn handle_multipart_upload<P: RuntimeFilesUpdatePlugin, L: LockStateProvider>(
         route_state: RuntimeUpdateRouteState<P, L>,
         sec_plugin: cda_plugin_security::SecurityPluginData,
-        host: String,
+        base: ExternalBase,
         request: Request,
     ) -> Response {
         let mut multipart =
@@ -477,14 +478,14 @@ pub(crate) mod nextupdate {
 
         route_state.plugin.upload(files).await.map_or_else(
             |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
-            |result| super::bulk_data_created_response(&host, &route_state.api_config, result),
+            |result| super::bulk_data_created_response(&base, &route_state.api_config, result),
         )
     }
 
     async fn handle_octet_stream_upload<P: RuntimeFilesUpdatePlugin, L: LockStateProvider>(
         route_state: RuntimeUpdateRouteState<P, L>,
         sec_plugin: cda_plugin_security::SecurityPluginData,
-        host: String,
+        base: ExternalBase,
         request: Request,
     ) -> Response {
         let claims = sec_plugin.as_auth_plugin().claims();
@@ -534,7 +535,7 @@ pub(crate) mod nextupdate {
             .await
             .map_or_else(
                 |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
-                |result| super::bulk_data_created_response(&host, &route_state.api_config, result),
+                |result| super::bulk_data_created_response(&base, &route_state.api_config, result),
             )
     }
 

@@ -29,8 +29,8 @@ use cda_interfaces::{
 use cda_plugin_security::SecurityPluginLoader;
 use dynamic_router::DynamicRouter;
 pub use dynamic_router::{ApiRoutes, OpenApiPathsFilter, RouteGroupNotFound, RouteHandle, Routes};
+use external_base::ExternalBase;
 pub use http::Method;
-use opensovd_axum_extra::ExtractHost;
 use sovd::apps::sovd2uds::bulk_data::runtimefiles::RuntimeUpdateRouteState;
 pub use sovd_interfaces::version_info;
 use tokio::net::TcpListener;
@@ -47,6 +47,7 @@ pub use crate::sovd::{
 };
 pub mod api_config;
 pub mod dynamic_router;
+mod external_base;
 mod openapi;
 mod request_log;
 pub(crate) mod sovd;
@@ -469,12 +470,11 @@ pub async fn add_openapi_routes(dynamic_router: &DynamicRouter) {
             let dr = dr.clone();
             let swagger_route = swagger_route.clone();
             let openapi_route: axum::routing::MethodRouter =
-                routing::get(move |ExtractHost(host): ExtractHost| {
+                routing::get(move |base: ExternalBase| {
                     let dr = dr.clone();
                     async move {
-                        let server_url = format!("http://{host}");
                         match dr
-                            .openapi_json(|api| openapi::api_docs(api, server_url))
+                            .openapi_json(|api| openapi::api_docs(api, base.origin()))
                             .await
                         {
                             Ok(json) => (
