@@ -28,7 +28,9 @@ use super::super::{
     get_id_handler, post_handler, put_handler, rollback_preemption, validate_vehicle_owner,
 };
 use crate::{
-    VendorErrorCode, openapi,
+    VendorErrorCode,
+    external_base::ExternalBase,
+    openapi,
     sovd::{self, WebserverEcuState},
 };
 
@@ -136,6 +138,7 @@ pub(crate) mod lock {
 
 pub(crate) async fn post<T: UdsEcu + Clone>(
     UseApi(Secured(sec_plugin), _): UseApi<Secured, ()>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     State(WebserverEcuState {
         ecu_name,
         ecu_path,
@@ -225,7 +228,7 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
             coverage: LockCoverage::new([ecu_name.to_string()]),
         },
         request,
-        &format!("{ecu_path}/locks"),
+        &base.url(&format!("{ecu_path}/locks")),
         query.include_schema,
         sec_plugin,
     )

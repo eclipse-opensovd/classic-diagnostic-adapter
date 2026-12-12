@@ -364,7 +364,7 @@ pub(crate) async fn post_handler<T: UdsEcu + Clone>(
     uds: &T,
     context: LockContext<'_>,
     request: LockRequest,
-    lock_collection_path: &str,
+    lock_collection_url: &str,
     include_schema: bool,
     security_plugin: Box<dyn SecurityPlugin>,
 ) -> Response {
@@ -438,10 +438,7 @@ pub(crate) async fn post_handler<T: UdsEcu + Clone>(
     }) {
         Ok(lock_id) => (
             StatusCode::CREATED,
-            [(
-                header::LOCATION,
-                format!("{lock_collection_path}/{lock_id}"),
-            )],
+            [(header::LOCATION, format!("{lock_collection_url}/{lock_id}"))],
             Json(sovd_lock_response(&lock_id, exclusive, include_schema)),
         )
             .into_response(),

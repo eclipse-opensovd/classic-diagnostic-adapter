@@ -1226,8 +1226,9 @@ Locks
 
     ``id`` (UUID string), ``owned`` (boolean, always ``true`` for the creating client).
 
-    A POST that creates a lock returns HTTP 201 and a relative ``Location`` header for the new
-    lock resource. For compatibility with existing CDA clients, POST by the owner of the active
+    A POST that creates a lock returns HTTP 201 and an absolute ``Location`` header for the new
+    lock resource, built like every other link as ``{base_uri}/.../locks/{lock-id}`` (ISO 17978-3
+    Table 43). For compatibility with existing CDA clients, POST by the owner of the active
     lock renews that lock and returns HTTP 200 with its representation and no ``Location`` header.
     This does not create an independent lock resource. If the renewal request contains
     vendor-specific properties, they replace the lock's metadata after the priority mechanism has
