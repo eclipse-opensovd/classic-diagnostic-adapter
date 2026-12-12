@@ -23,7 +23,7 @@ pub mod operations;
 
 use aide::openapi::{
     Info, MediaType, OpenApi, Operation, PathItem, Paths, ReferenceOr, RequestBody, Response,
-    Responses, SchemaObject, StatusCode,
+    Responses, SchemaObject, Server, StatusCode,
 };
 use indexmap::IndexMap;
 use schemars::Schema;
@@ -31,9 +31,19 @@ use schemars::Schema;
 /// Build a minimal, self-contained `OpenAPI` 3.1 document.
 ///
 /// `title` - used as `info.title` (e.g. `"Operation: CalibrateSensors"`).
+/// `server_url` - the external SOVD base URI, the single entry of `servers` (ISO 17978-3
+/// Table 21). The keys of `paths` are relative to it.
 /// `paths` - the set of path items that describe the resource's API surface.
-pub fn build_openapi_doc(title: &str, paths: IndexMap<String, PathItem>) -> OpenApi {
+pub fn build_openapi_doc(
+    title: &str,
+    server_url: &str,
+    paths: IndexMap<String, PathItem>,
+) -> OpenApi {
     OpenApi {
+        servers: vec![Server {
+            url: server_url.to_owned(),
+            ..Default::default()
+        }],
         info: Info {
             title: title.to_owned(),
             version: "1.0.0".to_owned(),
@@ -124,4 +134,31 @@ pub fn error_schema() -> Schema {
             "message": { "type": "string" }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_openapi_doc_has_the_server_url_and_keeps_the_path_keys() {
+        let paths = IndexMap::from([(
+            "/components/ecu1/data/Sensor".to_owned(),
+            PathItem::default(),
+        )]);
+        let doc = build_openapi_doc("Data: Sensor", "https://gw.example/sovd/v1", paths);
+        let json = serde_json::to_value(&doc).unwrap();
+
+        assert_eq!(
+            json.pointer("/servers"),
+            Some(&serde_json::json!([{ "url": "https://gw.example/sovd/v1" }]))
+        );
+        let keys: Vec<_> = json
+            .pointer("/paths")
+            .and_then(serde_json::Value::as_object)
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(keys, ["/components/ecu1/data/Sensor"]);
+    }
 }
