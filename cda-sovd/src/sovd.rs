@@ -52,10 +52,9 @@ use cda_interfaces::{
 };
 use cda_plugin_security::{SecurityPluginLoader, security_plugin_middleware};
 use error::{ApiError, api_error_from_diag_response};
-use http::{Uri, header};
+use http::header;
 use indexmap::IndexMap;
 pub use locks::Locks;
-use opensovd_axum_extra::ExtractHost;
 use schemars::Schema;
 use sovd_interfaces::{
     IncludeSchemaQuery, Resource,
@@ -69,6 +68,7 @@ use uuid::Uuid;
 use crate::{
     VendorErrorCode,
     dynamic_router::{ApiRoutes, FinishedDocs, ResourceCatalog, Routes},
+    external_base::ExternalBase,
     sovd::components::ecu::{
         configurations, data, data_categories, faults, genericservice, modes, operations, status,
         x_single_ecu_jobs, x_sovd2uds_bulk_data, x_sovd2uds_download,
@@ -128,6 +128,8 @@ pub(crate) type ExecutionLock<E> = StdRwLock<HashMap<String, IndexMap<Uuid, E>>>
 pub(crate) struct WebserverEcuState<T: UdsEcu + Clone> {
     // Shared, as axum clones the state for every request.
     ecu_name: Arc<str>,
+    // Internal path of the ECU below the API base, the root of every link of the ECU.
+    ecu_path: Arc<str>,
     uds: T,
     locks: Arc<Locks>,
     // Map of Execution Id -> ComParamMap
@@ -707,20 +709,20 @@ pub(crate) struct WebserverState<T: UdsEcu + Clone> {
     doip_connect: Option<Arc<dyn DoipConnect>>,
 }
 
+/// Lists `resources` as links below the internal `collection_path`.
 pub(crate) fn resource_response(
-    host: &str,
-    uri: &Uri,
+    base: &ExternalBase,
+    collection_path: &str,
     resources: Vec<(&str, Option<&str>)>,
     include_schema: bool,
 ) -> Response {
-    let base_path = format!("http://{host}{uri}");
     let items = resources
         .into_iter()
         .map(|(name, path)| {
             let id = path.unwrap_or(name);
             sovd_interfaces::Resource {
                 name: name.to_string(),
-                href: format!("{base_path}/{id}"),
+                href: base.url(&format!("{collection_path}/{id}")),
                 id: id.to_string(),
                 translation_id: None,
             }
@@ -876,7 +878,7 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
     routes
         .entity(
             &state.api_config.path("/apps/sovd2uds"),
-            routing::get(apps::sovd2uds::get),
+            routing::get(apps::sovd2uds::get::<T>),
         )
         .api_route(
             &state.api_config.path("/locks"),
@@ -892,19 +894,22 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
                     locks::vehicle::lock::docs_delete,
                 ),
         )
-        .route(&state.api_config.base_path, routing::get(vehicle::get))
+        .route(&state.api_config.base_path, routing::get(vehicle::get::<T>))
         .route(
             &state.api_config.path("/data"),
             routing::get(vehicle::data_get),
         )
-        .route(&state.api_config.path("/apps"), routing::get(apps::get))
+        .route(
+            &state.api_config.path("/apps"),
+            routing::get(apps::get::<T>),
+        )
         .route(
             &state.api_config.path("/apps/sovd2uds/data"),
             routing::get(apps::sovd2uds::data_get),
         )
         .route(
             &state.api_config.path("/apps/sovd2uds/bulk-data"),
-            routing::get(apps::sovd2uds::bulk_data::get),
+            routing::get(apps::sovd2uds::bulk_data::get::<T>),
         )
         .route(
             &state.api_config.path("/apps/sovd2uds/operations"),
@@ -928,17 +933,18 @@ async fn vehicle_route<T: UdsEcu + SchemaProvider + Clone, S: SecurityPluginLoad
 async fn get_components<T: UdsEcu + SchemaProvider + Clone>(
     State(state): State<WebserverState<T>>,
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     WithRejection(Query(query), _): WithRejection<Query<IncludeSchemaQuery>, ApiError>,
 ) -> Response {
-    fn ecu_to_resource(ecu: String, base_path: &str, host: &str) -> Resource {
+    let ecu_to_resource = |ecu: String| {
+        let id = ecu.to_lowercase();
         Resource {
-            href: format!("http://{host}{base_path}/components/{ecu}"),
-            id: ecu.to_lowercase(),
+            href: base.url(&state.api_config.path(&format!("/components/{id}"))),
+            id,
             name: ecu,
             translation_id: None,
         }
-    }
+    };
     let ecus = catalog.entities(&state.api_config.path("/components"));
     let components_config = state.components_config.read().await;
     let mut additional_fields: HashMap<String, Vec<Resource>> = HashMap::new();
@@ -949,7 +955,7 @@ async fn get_components<T: UdsEcu + SchemaProvider + Clone>(
             .await
             .into_iter()
             .filter(|ecu| ecus.iter().any(|(id, _)| id.eq_ignore_ascii_case(ecu)))
-            .map(|ecu| ecu_to_resource(ecu, &state.api_config.base_path, &host))
+            .map(ecu_to_resource)
             .collect::<Vec<_>>();
         additional_fields.insert(key.to_owned(), items);
     }
@@ -975,10 +981,7 @@ async fn get_components<T: UdsEcu + SchemaProvider + Clone>(
             items: ecus
                 .into_iter()
                 .map(|(id, name)| Resource {
-                    href: format!(
-                        "http://{host}{}/components/{id}",
-                        state.api_config.base_path
-                    ),
+                    href: base.url(&state.api_config.path(&format!("/components/{id}"))),
                     id,
                     name,
                     translation_id: None,
@@ -1034,8 +1037,10 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
     state: &WebserverState<T>,
 ) -> (String, Routes) {
     let ecu_lower = ecu_name.to_lowercase();
+    let ecu_path = state.api_config.path(&format!("/components/{ecu_lower}"));
     let ecu_state = WebserverEcuState {
         ecu_name: Arc::from(ecu_lower.as_str()),
+        ecu_path: Arc::from(ecu_path.as_str()),
         uds: state.uds.clone(),
         locks: Arc::<Locks>::clone(&state.locks),
         comparam_executions: Arc::new(RwLock::new(IndexMap::new())),
@@ -1044,7 +1049,6 @@ fn ecu_route<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
         flash_data: Arc::clone(&state.flash_data),
         flash_functional_class_default: Arc::clone(&state.flash_functional_class_default),
     };
-    let ecu_path = state.api_config.path(&format!("/components/{ecu_lower}"));
 
     let router = Router::new()
         .api_route(
@@ -1298,7 +1302,11 @@ fn bulk_data_routes<T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone>(
         Routes::new(Router::new()),
         |router, (prefix, deprecated)| {
             router
-                .route(prefix, routing::get(x_sovd2uds_bulk_data::get))
+                .route(
+                    prefix,
+                    routing::get(x_sovd2uds_bulk_data::get::<T>)
+                        .layer(Extension(x_sovd2uds_bulk_data::BulkDataMount(prefix))),
+                )
                 .bulk_data(
                     &format!("{prefix}/mdd-embedded-files"),
                     routing::get_with(x_sovd2uds_bulk_data::mdd_embedded_files::get, move |op| {
@@ -1956,10 +1964,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn resource_response_includes_resource_ids() {
-        let uri = "/sovd/v1/apps".parse().expect("valid URI");
         let response = resource_response(
-            "example.com",
-            &uri,
+            &ExternalBase::for_tests(),
+            "/sovd/v1/apps",
             vec![("SOVD to UDS", Some("sovd2uds")), ("Default", None)],
             false,
         );
@@ -1982,6 +1989,26 @@ pub(crate) mod tests {
             default.get("id").and_then(serde_json::Value::as_str),
             Some("Default")
         );
+    }
+
+    #[tokio::test]
+    async fn resource_response_href_excludes_query() {
+        let response = resource_response(
+            &ExternalBase::new("http", "example.com"),
+            "/sovd/v1/apps",
+            vec![("SOVD to UDS", Some("sovd2uds"))],
+            true,
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("resource response body");
+        let response: serde_json::Value =
+            serde_json::from_slice(&body).expect("valid resource response");
+        let href = response
+            .pointer("/items/0/href")
+            .and_then(serde_json::Value::as_str)
+            .expect("href");
+        assert_eq!(href, "http://example.com/sovd/v1/apps/sovd2uds");
     }
 
     struct DeferredCommunicationAccess {
@@ -2399,11 +2426,38 @@ pub(crate) mod tests {
         );
     }
 
+    /// A mock whose clones are mocks again, so that it can be used as router state.
+    pub fn cloneable_mock_uds() -> cda_interfaces::mock::MockUdsEcu {
+        let mut mock = cda_interfaces::mock::MockUdsEcu::new();
+        mock.expect_clone().returning(cloneable_mock_uds);
+        mock
+    }
+
+    pub fn create_test_state() -> WebserverState<cda_interfaces::mock::MockUdsEcu> {
+        WebserverState {
+            api_config: crate::api_config::SovdApiConfig::default(),
+            uds: cloneable_mock_uds(),
+            locks: Arc::new(Locks::new()),
+            flash_data: Arc::new(RwLock::new(FileList {
+                files: Vec::new(),
+                path: None,
+                schema: None,
+            })),
+            flash_functional_class_default: Arc::from("default"),
+            components_config: Arc::new(RwLock::new(ComponentsConfig {
+                additional_fields: HashMap::default(),
+            })),
+            communication_access: enabled_communication_access_for_test(),
+            doip_connect: None,
+        }
+    }
+
     pub fn create_test_webserver_state<T: UdsEcu + Clone>(
         ecu_name: String,
         uds: T,
     ) -> WebserverEcuState<T> {
         WebserverEcuState {
+            ecu_path: format!("/sovd/v1/components/{ecu_name}").into(),
             ecu_name: ecu_name.into(),
             uds,
             locks: Arc::new(Locks::new()),

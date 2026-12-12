@@ -16,33 +16,35 @@ use std::sync::Arc;
 use aide::UseApi;
 use axum::{
     Extension, Json,
-    extract::{OriginalUri, Query},
+    extract::{OriginalUri, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
-use opensovd_axum_extra::ExtractHost;
+use cda_interfaces::UdsEcu;
 use sovd_interfaces::components::ecu::operations::OperationCollectionItem;
 
 use crate::{
     dynamic_router::ResourceCatalog,
-    sovd::{create_schema, data_list_response, error::ApiError},
+    external_base::ExternalBase,
+    sovd::{WebserverState, create_schema, data_list_response, error::ApiError},
 };
 
 pub(crate) mod bulk_data;
 pub(crate) mod data;
 pub(crate) mod operations;
 
-pub(crate) async fn get(
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-    OriginalUri(uri): OriginalUri,
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    State(state): State<WebserverState<T>>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
 ) -> Response {
-    let base_path = format!("http://{host}{}", uri.path());
+    let app_path = state.api_config.path("/apps/sovd2uds");
+    let base_path = base.url(&app_path);
     let schema = if query.include_schema {
         Some(create_schema!(
             sovd_interfaces::apps::sovd2uds::get::Response
@@ -58,7 +60,7 @@ pub(crate) async fn get(
             bulk_data: format!("{base_path}/bulk-data"),
             data: format!("{base_path}/data"),
             operations: (!catalog
-                .operations(&format!("{}/operations", uri.path()))
+                .operations(&format!("{app_path}/operations"))
                 .is_empty())
             .then(|| format!("{base_path}/operations")),
             schema,

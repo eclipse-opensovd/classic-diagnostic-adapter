@@ -17,7 +17,7 @@
 use aide::{UseApi, transform::TransformOperation};
 use axum::{
     Json,
-    extract::{OriginalUri, Query, State},
+    extract::{Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -27,10 +27,10 @@ use cda_interfaces::{
 };
 use cda_plugin_security::Secured;
 use http::{StatusCode, header};
-use opensovd_axum_extra::ExtractHost;
 use sovd_interfaces::components::ecu::status::{EntityStatus, EntityStatusResponse, get, restart};
 
 use crate::{
+    external_base::ExternalBase,
     openapi,
     sovd::{
         IntoSovd, WebserverEcuState,
@@ -44,10 +44,14 @@ use crate::{
 const RESTART_SEGMENT: &str = "/restart";
 
 pub(crate) async fn get<T: UdsEcu + Clone>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T>>,
+    State(WebserverEcuState {
+        ecu_name,
+        ecu_path,
+        uds,
+        ..
+    }): State<WebserverEcuState<T>>,
     WithRejection(Query(query), _): WithRejection<Query<get::Query>, ApiError>,
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-    OriginalUri(uri): OriginalUri,
+    UseApi(base, _): UseApi<ExternalBase, String>,
 ) -> Response {
     let include_schema = query.include_schema;
     let ecu_state = match uds.get_ecu_state(&ecu_name).await {
@@ -69,7 +73,7 @@ pub(crate) async fn get<T: UdsEcu + Clone>(
         .get_ecu_reset_services(&ecu_name)
         .await
         .is_ok_and(|services| !services.is_empty())
-        .then(|| format!("http://{host}{}{RESTART_SEGMENT}", uri.path()));
+        .then(|| base.url(&format!("{ecu_path}/status{RESTART_SEGMENT}")));
 
     (
         StatusCode::OK,
@@ -104,10 +108,9 @@ pub(crate) mod restart_entity {
 
     use super::{
         ApiError, DiagServiceResponse, DiagServiceResponseType, DynamicPlugin, ErrorWrapper,
-        ExtractHost, IntoResponse, Json, OriginalUri, RESTART_SEGMENT, Response, Secured, State,
-        StatusCode, TransformOperation, UdsEcu, UseApi, WebserverEcuState,
-        api_error_from_diag_response, header, openapi, require_ecu_access,
-        resolve_ecu_reset_service, restart,
+        ExternalBase, IntoResponse, Json, Response, Secured, State, StatusCode, TransformOperation,
+        UdsEcu, UseApi, WebserverEcuState, api_error_from_diag_response, header, openapi,
+        require_ecu_access, resolve_ecu_reset_service, restart,
     };
 
     // [[ dimpl~sovd-api-ecu-restart, PUT status/restart mapped to ECUReset ]]
@@ -115,12 +118,12 @@ pub(crate) mod restart_entity {
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         State(WebserverEcuState {
             ecu_name,
+            ecu_path,
             uds,
             locks,
             ..
         }): State<WebserverEcuState<T>>,
-        UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-        OriginalUri(uri): OriginalUri,
+        UseApi(base, _): UseApi<ExternalBase, String>,
         body: Bytes,
     ) -> Response {
         require_ecu_access!(write, security_plugin, &ecu_name, &locks, false);
@@ -156,17 +159,11 @@ pub(crate) mod restart_entity {
 
         match response.response_type() {
             DiagServiceResponseType::Negative => api_error_from_diag_response(&response, false),
-            DiagServiceResponseType::Positive => {
-                let status_path = uri
-                    .path()
-                    .strip_suffix(RESTART_SEGMENT)
-                    .unwrap_or(uri.path());
-                (
-                    StatusCode::ACCEPTED,
-                    [(header::LOCATION, format!("http://{host}{status_path}"))],
-                )
-                    .into_response()
-            }
+            DiagServiceResponseType::Positive => (
+                StatusCode::ACCEPTED,
+                [(header::LOCATION, base.url(&format!("{ecu_path}/status")))],
+            )
+                .into_response(),
         }
     }
 
@@ -255,7 +252,7 @@ mod tests {
     use aide::UseApi;
     use axum::{
         body::Bytes,
-        extract::{OriginalUri, Query, State},
+        extract::{Query, State},
         response::Response,
     };
     use axum_extra::extract::WithRejection;
@@ -266,12 +263,14 @@ mod tests {
     };
     use cda_plugin_security::{Secured, mock::TestSecurityPlugin};
     use http::{StatusCode, header};
-    use opensovd_axum_extra::ExtractHost;
     use serde_json::{Value, json};
     use sovd_interfaces::components::ecu::status::{EntityStatus, get};
 
     use super::restart_entity;
-    use crate::sovd::{locks::insert_test_ecu_lock, tests::create_test_webserver_state};
+    use crate::{
+        external_base::ExternalBase,
+        sovd::{locks::insert_test_ecu_lock, tests::create_test_webserver_state},
+    };
 
     const ECU: &str = "TestECU";
     const HOST: &str = "localhost:20002";
@@ -307,8 +306,7 @@ mod tests {
                 }),
                 PhantomData,
             ),
-            UseApi(ExtractHost(HOST.to_owned()), PhantomData),
-            OriginalUri(STATUS_PATH.parse().unwrap()),
+            UseApi(ExternalBase::new("http", HOST), PhantomData),
         )
         .await
     }
@@ -319,8 +317,7 @@ mod tests {
         restart_entity::put::<MockUdsEcu>(
             UseApi(Secured(Box::new(TestSecurityPlugin)), PhantomData),
             State(state),
-            UseApi(ExtractHost(HOST.to_owned()), PhantomData),
-            OriginalUri(format!("{STATUS_PATH}/restart").parse().unwrap()),
+            UseApi(ExternalBase::new("http", HOST), PhantomData),
             Bytes::from_static(body),
         )
         .await

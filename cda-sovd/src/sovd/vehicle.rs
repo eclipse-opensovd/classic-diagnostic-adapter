@@ -16,27 +16,28 @@ use std::sync::Arc;
 use aide::UseApi;
 use axum::{
     Extension, Json,
-    extract::{OriginalUri, Query},
+    extract::{OriginalUri, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
-use opensovd_axum_extra::ExtractHost;
+use cda_interfaces::UdsEcu;
 
 use crate::{
     dynamic_router::ResourceCatalog,
-    sovd::{create_schema, data_list_response, error::ApiError},
+    external_base::ExternalBase,
+    sovd::{WebserverState, create_schema, data_list_response, error::ApiError},
 };
 
-pub(crate) async fn get(
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
-    OriginalUri(uri): OriginalUri,
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    State(state): State<WebserverState<T>>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
 ) -> Response {
-    let base_path = format!("http://{host}{}", uri.path());
+    let base_path = base.base_uri(&state.api_config);
     let schema = if query.include_schema {
         Some(create_schema!(sovd_interfaces::vehicle::get::Response))
     } else {
