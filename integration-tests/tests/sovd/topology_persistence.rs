@@ -36,7 +36,7 @@ use crate::{
         TestingError,
         config::CDA_STORAGE_DIR,
         ecusim,
-        http::{CdaClient, poll_until, response_to_t, send_authenticated_cda_request},
+        http::{CdaClient, poll_until, response_to_t, send_authenticated_cda_request, vehicle_url},
         locks::{COMPONENTS_FLXC1000_LOCKS, Lock, default_timeout},
         test_env::{Lease, TestEnv, Transport, skip_unless, wait_for_ecus_online},
     },
@@ -657,6 +657,15 @@ async fn assert_networkreset_discoverable(cda: &impl CdaClient) {
     .await
     .expect("Operation capability description failed");
     let docs: OpenApi = response_to_t(&docs).expect("Invalid capability description");
+    // The keys are relative to the server URL, which the document must carry.
+    let server_url = vehicle_url(cda.config(), "");
+    assert_eq!(
+        docs.servers
+            .iter()
+            .map(|server| server.url.as_str())
+            .collect::<Vec<_>>(),
+        [server_url.trim_end_matches('/')]
+    );
     let mut paths = docs
         .paths
         .expect("Capability description has no paths")

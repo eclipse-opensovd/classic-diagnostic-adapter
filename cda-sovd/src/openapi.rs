@@ -25,6 +25,10 @@ use sovd_interfaces::error::ApiErrorResponse;
 
 use crate::sovd::error::VendorErrorCode;
 
+/// SOVD base URI used by every link in the `OpenAPI` response examples. The real links are
+/// built from the request by `ExternalBase`.
+pub(crate) const EXAMPLE_BASE_URI: &str = "https://cda.example/sovd/v1";
+
 pub(crate) fn lock_details_example() -> sovd_interfaces::locking::id::get::Response {
     sovd_interfaces::locking::id::get::Response {
         lock_expiration: "2025-01-01T00:00:00Z".to_owned(),
@@ -490,6 +494,23 @@ mod tests {
         openapi::{Operation, StatusCode},
         transform::TransformOperation,
     };
+
+    #[tokio::test]
+    async fn openapi_json_server_is_the_origin_of_the_external_base() {
+        let base = crate::external_base::ExternalBase::new("https", "gw.example:8443");
+        let doc: serde_json::Value = serde_json::from_slice(
+            &crate::dynamic_router::DynamicRouter::new()
+                .openapi_json(|api| super::api_docs(api, base.origin()))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            doc.pointer("/servers"),
+            Some(&serde_json::json!([{ "url": "https://gw.example:8443" }]))
+        );
+    }
 
     #[test]
     fn lock_responses_document_shared_json_error_schema() {

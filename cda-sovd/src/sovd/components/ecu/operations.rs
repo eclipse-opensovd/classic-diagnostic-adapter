@@ -733,6 +733,7 @@ pub(crate) mod service {
         use cda_plugin_security::Secured;
 
         use crate::{
+            external_base::ExternalBase,
             openapi,
             sovd::{
                 WebserverEcuState,
@@ -751,8 +752,10 @@ pub(crate) mod service {
                 ecu_name,
                 uds,
                 locks,
+                api_config,
                 ..
             }): State<WebserverEcuState<T>>,
+            UseApi(base, _): UseApi<ExternalBase, String>,
         ) -> Response {
             require_ecu_access!(read, security_plugin, &ecu_name, &locks, false);
             let security_plugin: DynamicPlugin = security_plugin;
@@ -805,7 +808,11 @@ pub(crate) mod service {
 
             let base_path = format!("/components/{ecu_name}/operations/{service}");
             let path_items = docs::operations::build_path_items(&base_path, &meta);
-            let doc = docs::build_openapi_doc(&format!("Operation: {service}"), path_items);
+            let doc = docs::build_openapi_doc(
+                &format!("Operation: {service}"),
+                &base.base_uri(&api_config),
+                path_items,
+            );
 
             (StatusCode::OK, Json(doc)).into_response()
         }
@@ -819,6 +826,67 @@ pub(crate) mod service {
                 res.description("Self-contained OpenAPI 3.1 specification for this operation.")
             })
             .with(openapi::error_not_found)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use cda_interfaces::{
+                datatypes::ComponentOperationsInfo,
+                mock::{MockUdsEcu, mock_ecu_state_online_variant_detected},
+            };
+            use cda_plugin_security::mock::TestSecurityPlugin;
+
+            use super::*;
+            use crate::sovd::tests::create_test_webserver_state;
+
+            #[tokio::test]
+            async fn docs_have_the_server_url_and_unchanged_keys() {
+                let mut uds = MockUdsEcu::new();
+                uds.expect_get_ecu_state()
+                    .returning(|_| Ok(mock_ecu_state_online_variant_detected()));
+                uds.expect_get_components_operations_info()
+                    .returning(|_, _| {
+                        Ok(vec![ComponentOperationsInfo {
+                            id: "Calibrate".to_owned(),
+                            name: "Calibrate".to_owned(),
+                            has_stop: false,
+                            has_request_results: false,
+                        }])
+                    });
+                let state = create_test_webserver_state::<MockUdsEcu>("TestECU".to_owned(), uds);
+
+                let response = get::<MockUdsEcu>(
+                    UseApi(
+                        Secured(Box::new(TestSecurityPlugin)),
+                        std::marker::PhantomData,
+                    ),
+                    Path(OperationNamePathParam {
+                        service: "Calibrate".to_owned(),
+                    }),
+                    State(state),
+                    UseApi(
+                        ExternalBase::new("https", "gw.example:8443"),
+                        std::marker::PhantomData,
+                    ),
+                )
+                .await;
+
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let doc: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(
+                    doc.pointer("/servers/0/url"),
+                    Some(&serde_json::json!("https://gw.example:8443/sovd/v1"))
+                );
+                assert!(
+                    doc.pointer("/paths")
+                        .and_then(|paths| paths
+                            .get("/components/TestECU/operations/Calibrate/executions"))
+                        .is_some()
+                );
+            }
         }
     }
 

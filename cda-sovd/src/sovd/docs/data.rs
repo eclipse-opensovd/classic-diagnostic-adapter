@@ -58,11 +58,13 @@ pub struct DataDocsMeta {
 /// * `service` - Short name of the data/configuration service
 /// * `resource_type` - Path segment identifying the resource kind (e.g. `"data"`
 ///   or `"configurations"`)
+/// * `server_url` - External SOVD base URI, emitted as the `servers` entry
 pub async fn build_docs_response<T: UdsEcu + SchemaProvider + Clone>(
     uds: &T,
     ecu_name: &str,
     service: &str,
     resource_type: &str,
+    server_url: &str,
 ) -> axum::response::Response {
     // Get the read (GET) response schema (ReadDataByIdentifier / 0x22)
     let read_service = DiagComm {
@@ -106,7 +108,11 @@ pub async fn build_docs_response<T: UdsEcu + SchemaProvider + Clone>(
 
     let base_path = format!("/components/{ecu_name}/{resource_type}/{service}");
     let path_items = build_path_items(&base_path, &meta);
-    let doc = super::build_openapi_doc(&format!("{title_prefix}: {service}"), path_items);
+    let doc = super::build_openapi_doc(
+        &format!("{title_prefix}: {service}"),
+        server_url,
+        path_items,
+    );
 
     (StatusCode::OK, Json(doc)).into_response()
 }
