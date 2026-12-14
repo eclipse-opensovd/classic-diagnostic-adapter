@@ -156,11 +156,33 @@ pub struct ServerConfig {
     /// `x-sovd2uds-binary-encoding` query parameter.
     #[serde(default)]
     pub binary_encoding: BinaryEncoding,
+    /// IP addresses or CIDR ranges (e.g. `["10.0.0.1", "192.168.0.0/16"]`) of
+    /// the reverse proxies in front of the CDA. The forwarding headers
+    /// `Forwarded`, `X-Forwarded-Host` and `X-Forwarded-Proto`, from which
+    /// the CDA takes scheme and host of the links it returns, are only
+    /// believed for requests whose TCP peer is in this list. For all other
+    /// requests (and on a Unix domain socket, which has no peer address) the
+    /// `Host` header and the scheme `http` are used.
+    ///
+    /// If not set, the forwarding headers are believed from every client,
+    /// which is how the CDA behaved before this option existed. Set it
+    /// whenever clients can reach the CDA without going through the proxy.
+    #[serde(default)]
+    pub trusted_proxies: Option<Vec<String>>,
 }
 
 impl ConfigSanity for ServerConfig {
     fn validate_sanity(&self) -> Result<(), ConfigSanityError> {
-        self.transport.validate_sanity()
+        self.transport.validate_sanity()?;
+        if let Some(entries) = &self.trusted_proxies {
+            cda_sovd::trusted_proxies::TrustedProxies::parse(entries).map_err(|e| {
+                ConfigSanityError::InvalidValue {
+                    field: "server.trusted_proxies".to_owned(),
+                    reason: e.to_string(),
+                }
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -564,6 +586,28 @@ impl ConfigSanity for Configuration {
 
 #[cfg(test)]
 mod tests {
+    /// [[ test~sovd-api-reverse-proxy-config, The trusted proxy list is optional and validated, test ]]
+    #[test]
+    fn trusted_proxies_unset_by_default_and_validated() {
+        assert!(ServerConfig::default().trusted_proxies.is_none());
+        assert!(ServerConfig::default().validate_sanity().is_ok());
+
+        let valid = ServerConfig {
+            trusted_proxies: Some(vec!["10.0.0.1".to_owned(), "fd00::/8".to_owned()]),
+            ..Default::default()
+        };
+        assert!(valid.validate_sanity().is_ok());
+
+        let invalid = ServerConfig {
+            trusted_proxies: Some(vec!["proxy.example".to_owned()]),
+            ..Default::default()
+        };
+        assert!(matches!(
+            invalid.validate_sanity(),
+            Err(ConfigSanityError::InvalidValue { field, .. }) if field == "server.trusted_proxies"
+        ));
+    }
+
     use cda_interfaces::{
         datatypes::DiagnosticServiceAffixPosition, lock_config::LockExclusivityPolicy,
     };

@@ -213,6 +213,7 @@ fn base_test_config(
             },
             // The existing integration tests expect hex coded binary data.
             binary_encoding: BinaryEncoding::Hex,
+            trusted_proxies: None,
         },
         doip: opensovd_cda_lib::config::configfile::DoipConfig {
             tester_address: host,

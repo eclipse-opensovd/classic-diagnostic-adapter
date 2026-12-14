@@ -76,6 +76,7 @@ unknown-registry = "warn"
 unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
+  "https://github.com/eclipse-opensovd/opensovd-core.git",
   "https://github.com/theswiftfox/doip-codec.git",
   "https://github.com/theswiftfox/doip-definitions.git",
   "https://github.com/theswiftfox/doip-sockets.git",

@@ -18,16 +18,31 @@
 //! `api_config.path("/components")`) to [`ExternalBase::url`]. They never derive a link from
 //! the request line, so how a client reaches the CDA is resolved here and nowhere else.
 
+use std::net::SocketAddr;
+
 use aide::OperationInput;
-use axum::{RequestPartsExt, extract::FromRequestParts};
-use http::request::Parts;
+use axum::{
+    RequestPartsExt,
+    extract::{ConnectInfo, FromRequestParts},
+};
+use http::{HeaderName, header::FORWARDED, request::Parts};
 use opensovd_axum_extra::{ExtractHost, ExtractHostRejection};
+use opensovd_server::forwarded;
 
-use crate::api_config::SovdApiConfig;
+use crate::{api_config::SovdApiConfig, trusted_proxies::TrustedProxies};
 
-/// Scheme used for every link, the CDA listener does not terminate TLS itself.
+const FORWARDING_HEADERS: [HeaderName; 3] = [
+    FORWARDED,
+    HeaderName::from_static("x-forwarded-host"),
+    HeaderName::from_static("x-forwarded-proto"),
+];
+
+/// Scheme used when the request does not carry a valid forwarded one, the CDA listener does
+/// not terminate TLS itself.
 const DEFAULT_SCHEME: &str = "http";
 
+/// [[ dimpl~sovd-api-reverse-proxy-links, Scheme and host of links from forwarding headers ]]
+///
 /// The scheme and authority under which the client reached the CDA.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExternalBase {
@@ -61,12 +76,46 @@ impl ExternalBase {
 
 impl OperationInput for ExternalBase {}
 
+/// Whether the forwarding headers of the request may be believed.
+///
+/// Without configured [`TrustedProxies`] every peer is trusted, which is the behavior from before
+/// the option existed. With it, the peer must be known and listed. The peer address is missing on
+/// listeners that have none (a unix socket), such a request is treated as untrusted because
+/// there is no way to tell who set the headers.
+fn forwarding_trusted(parts: &Parts) -> bool {
+    let Some(trusted) = parts.extensions.get::<TrustedProxies>() else {
+        return true;
+    };
+    parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(peer)| trusted.contains(peer.ip()))
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for ExternalBase {
     type Rejection = ExtractHostRejection;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let ExtractHost(authority) = parts.extract::<ExtractHost>().await?;
-        Ok(Self::new(DEFAULT_SCHEME, &authority))
+        // Forwarding headers are read by opensovd-server, the same code the OpenSOVD gateway
+        // uses, so the CDA and the gateway build the same links behind the same proxy.
+        let trusted = forwarding_trusted(parts);
+        let scheme = trusted
+            .then(|| forwarded::scheme(&parts.headers))
+            .flatten()
+            .unwrap_or(DEFAULT_SCHEME);
+        if let Some(host) = trusted.then(|| forwarded::host(&parts.headers)).flatten() {
+            return Ok(Self::new(scheme, &host));
+        }
+        // Without forwarding headers ExtractHost falls back to `Host` and the URI authority,
+        // whichever of its sources the build enables.
+        let mut plain = http::Request::new(()).into_parts().0;
+        plain.uri = parts.uri.clone();
+        plain.headers = parts.headers.clone();
+        for name in &FORWARDING_HEADERS {
+            plain.headers.remove(name);
+        }
+        let ExtractHost(host) = plain.extract::<ExtractHost>().await?;
+        Ok(Self::new(scheme, &host))
     }
 }
 
@@ -116,6 +165,68 @@ mod tests {
             .insert(http::header::FORWARDED, "host=gw.example".parse().unwrap());
         let base = parts.extract::<ExternalBase>().await.unwrap();
         assert_eq!(base.origin(), "http://gw.example");
+    }
+
+    const PROXY: &str = "10.1.2.3:4000";
+
+    async fn resolve_from_peer(
+        trusted: Option<&[&str]>,
+        peer: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> ExternalBase {
+        let mut parts = http::Request::new(()).into_parts().0;
+        for (name, value) in headers {
+            parts.headers.append(
+                http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        if let Some(trusted) = trusted {
+            parts
+                .extensions
+                .insert(TrustedProxies::parse(trusted).unwrap());
+        }
+        if let Some(peer) = peer {
+            parts
+                .extensions
+                .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        }
+        parts.extract::<ExternalBase>().await.unwrap()
+    }
+
+    const PROXIED: [(&str, &str); 4] = [
+        ("host", "internal:20002"),
+        ("forwarded", "host=gw.example;proto=https"),
+        ("x-forwarded-host", "xf.example"),
+        ("x-forwarded-proto", "https"),
+    ];
+
+    #[tokio::test]
+    async fn trusted_peer_forwarding_headers_count() {
+        let base = resolve_from_peer(Some(&["10.1.0.0/16"]), Some(PROXY), &PROXIED).await;
+        assert_eq!(base.origin(), "https://gw.example");
+    }
+
+    /// [[ test~sovd-api-reverse-proxy-trusted-peer, Forwarding headers only count from trusted peers, test ]]
+    #[tokio::test]
+    async fn untrusted_peer_forwarding_headers_are_ignored() {
+        let base = resolve_from_peer(Some(&["10.2.0.0/16"]), Some(PROXY), &PROXIED).await;
+        assert_eq!(base.origin(), "http://internal:20002");
+    }
+
+    #[tokio::test]
+    async fn unknown_peer_is_untrusted_when_a_list_is_set() {
+        let base = resolve_from_peer(Some(&["10.1.0.0/16"]), None, &PROXIED).await;
+        assert_eq!(base.origin(), "http://internal:20002");
+    }
+
+    /// [[ test~sovd-api-reverse-proxy-unset, Without a trusted proxy list every peer is trusted, test ]]
+    #[tokio::test]
+    async fn without_a_list_every_peer_is_trusted() {
+        let base = resolve_from_peer(None, Some("203.0.113.9:1"), &PROXIED).await;
+        assert_eq!(base.origin(), "https://gw.example");
+        let base = resolve_from_peer(None, None, &PROXIED).await;
+        assert_eq!(base.origin(), "https://gw.example");
     }
 
     #[tokio::test]

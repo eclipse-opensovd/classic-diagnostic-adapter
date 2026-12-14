@@ -384,6 +384,69 @@ mod tests {
         );
     }
 
+    async fn base_behind_proxy() -> ExternalBase {
+        use axum::RequestPartsExt as _;
+        let mut parts = http::Request::new(()).into_parts().0;
+        parts
+            .headers
+            .insert(header::HOST, "internal:20002".parse().unwrap());
+        parts.headers.insert(
+            header::FORWARDED,
+            "host=gw.example;proto=https".parse().unwrap(),
+        );
+        parts.extract::<ExternalBase>().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn href_starts_with_https_behind_a_proxy() {
+        let state = create_test_webserver_state(
+            ECU.to_owned(),
+            uds_with(Connectivity::Online, vec!["HardReset".to_owned()]),
+        );
+        let response = super::get::<MockUdsEcu>(
+            State(state),
+            WithRejection(
+                Query(get::Query {
+                    include_schema: false,
+                }),
+                PhantomData,
+            ),
+            UseApi(base_behind_proxy().await, PhantomData),
+        )
+        .await;
+
+        let body = body_json(response).await;
+        assert_eq!(
+            body.get("restart"),
+            Some(&json!(format!("https://gw.example{STATUS_PATH}/restart")))
+        );
+    }
+
+    /// [[ test~sovd-api-reverse-proxy-handler, Hrefs and Location headers use the forwarded scheme, test ]]
+    #[tokio::test]
+    async fn location_starts_with_https_behind_a_proxy() {
+        let mut uds = uds_with(Connectivity::Online, vec!["HardReset".to_owned()]);
+        uds.expect_send()
+            .times(1)
+            .returning(|_, _, _, _, _| Ok(positive_response()));
+        let state = create_test_webserver_state(ECU.to_owned(), uds);
+        insert_test_ecu_lock(&state.locks, ECU).await;
+
+        let response = restart_entity::put::<MockUdsEcu>(
+            UseApi(Secured(Box::new(TestSecurityPlugin)), PhantomData),
+            State(state),
+            UseApi(base_behind_proxy().await, PhantomData),
+            Bytes::from_static(br#"{"parameters":{"ResetType":"HardReset"}}"#),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            response.headers().get(header::LOCATION).unwrap(),
+            &format!("https://gw.example{STATUS_PATH}")
+        );
+    }
+
     #[tokio::test]
     async fn put_restart_negative_ecu_response_is_bad_gateway_with_nrc() {
         let mut uds = uds_with(Connectivity::Online, vec!["HardReset".to_owned()]);

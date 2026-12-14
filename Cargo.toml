@@ -46,6 +46,8 @@ members = [
 
 [workspace.dependencies]
 opensovd-axum-extra = { path = "opensovd-axum-extra", default-features = false }
+# Reverse proxy support shared with the OpenSOVD gateway (eclipse-opensovd/opensovd-core#349).
+opensovd-server = { git = "https://github.com/eclipse-opensovd/opensovd-core.git", rev = "bb0796801ca45d419c0352f4e0953f594a521913", default-features = false }
 opensovd_cda_lib = { path = "cda-main", package = "opensovd-cda" }
 cda-interfaces = { path = "cda-interfaces" }
 cda-core = { path = "cda-core" }

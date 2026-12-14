@@ -70,6 +70,7 @@ fn reference_config_instance() -> Configuration {
     // `server` defaults to the `Tcp` transport already (see `ServerTransport::default`),
     // so no extra example value is needed here. The `unix_socket` alternative is
     // documented on the `ServerTransport::UnixSocket` variant's doc comments.
+    config.server.trusted_proxies = Some(vec!["10.0.0.1".to_owned(), "192.168.0.0/16".to_owned()]);
 
     // We're defining a partial toml here, because we want the default config only to contain
     // a few examples. The full object is build during parsing with figment.

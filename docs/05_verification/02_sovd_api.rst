@@ -92,3 +92,13 @@ SOVD-API
 
     Verifies encoding and decoding of ``A_BYTEFIELD`` values as base64 or hex, the configured default and
     the per request selection via the ``x-sovd2uds-binary-encoding`` query parameter.
+
+
+.. testset:: Reverse Proxy Support
+    :id: testset~sovd-api-reverse-proxy
+    :links: test~sovd-api-reverse-proxy-trusted-peer, test~sovd-api-reverse-proxy-unset, test~sovd-api-reverse-proxy-tcp-peer, test~sovd-api-reverse-proxy-handler, test~sovd-api-reverse-proxy-config
+    :status: draft
+
+    Verifies that links use the scheme and host that ``opensovd_server::forwarded`` resolves from the
+    forwarding headers, and that the headers only count for peers in ``[server] trusted_proxies`` (or from
+    every peer if the option is not set). How the headers are parsed is tested in opensovd-server.

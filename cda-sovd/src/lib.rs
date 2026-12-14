@@ -51,6 +51,7 @@ mod external_base;
 mod openapi;
 mod request_log;
 pub(crate) mod sovd;
+pub mod trusted_proxies;
 
 // Consts for HTTP
 pub const SWAGGER_UI_ROUTE: &str = "/swagger-ui";
@@ -109,12 +110,18 @@ where
         config,
         binary_encoding,
         &api_config::SovdApiConfig::default(),
+        None,
         shutdown_signal,
     )
     .await
 }
 
 /// Like [`launch_webserver`], using the supplied SOVD API configuration.
+///
+/// With `trusted_proxies` set, the forwarding headers only count for requests whose TCP peer is
+/// listed, see [`trusted_proxies::TrustedProxies`]. Requests on a unix socket have no peer
+/// address and never count as coming from a trusted proxy then. Without it, forwarding headers
+/// are believed from every peer.
 ///
 /// # Errors
 /// Will return `Err` in case that the webserver couldn't be launched.
@@ -123,6 +130,7 @@ pub async fn launch_webserver_with_api_config<F>(
     config: WebServerConfig,
     binary_encoding: cda_interfaces::BinaryEncoding,
     api_config: &api_config::SovdApiConfig,
+    trusted_proxies: Option<trusted_proxies::TrustedProxies>,
     shutdown_signal: F,
 ) -> Result<(DynamicRouter, tokio::task::JoinHandle<()>), DoipGatewaySetupError>
 where
@@ -145,9 +153,12 @@ where
     let binary_encoding_layer = axum::Extension(sovd::binary_encoding::DefaultBinaryEncoding(
         binary_encoding,
     ));
+    let trusted_proxies_layer = tower::util::option_layer(trusted_proxies.map(axum::Extension));
     let service_with_middleware = middleware.layer(
-        trim_trailing_slash_middleware
-            .layer(binary_encoding_layer.layer(query_config_layer().layer(service))),
+        trim_trailing_slash_middleware.layer(
+            trusted_proxies_layer
+                .layer(binary_encoding_layer.layer(query_config_layer().layer(service))),
+        ),
     );
 
     let serve_future: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = match config {
@@ -185,7 +196,12 @@ where
             })?;
             tracing::info!("SOVD HTTP server listening on {listen_address}");
             Box::pin(async move {
-                let _ = axum::serve(listener, tower::make::Shared::new(service_with_middleware))
+                // The peer address is what tells trusted proxies from other clients, a unix
+                // socket listener has none.
+                let make_service = axum::ServiceExt::<Request<axum::body::Body>>::into_make_service_with_connect_info::<
+                    std::net::SocketAddr,
+                >(service_with_middleware);
+                let _ = axum::serve(listener, make_service)
                     .with_graceful_shutdown(shutdown_signal)
                     .await;
             })
@@ -457,7 +473,7 @@ impl VersionRegistrar {
 ///
 /// The server URL embedded in `openapi.json` is derived dynamically from each
 /// request's `Host` header (with `X-Forwarded-Host` / `Forwarded` taking
-/// precedence for reverse-proxy deployments), so the Swagger-UI always reflects
+/// precedence for reverse-proxy deployments, see `[server] trusted_proxies`), so the Swagger-UI always reflects
 /// the address the client actually used to reach CDA.
 pub async fn add_openapi_routes(dynamic_router: &DynamicRouter) {
     let dr = dynamic_router.clone();
@@ -837,5 +853,115 @@ mod webserver_bind_tests {
             result.is_err(),
             "expected launch_webserver to fail when the stale socket path is a directory"
         );
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests {
+    use std::time::Duration;
+
+    use futures::FutureExt;
+
+    use super::*;
+    use crate::{external_base::ExternalBase, trusted_proxies::TrustedProxies};
+
+    /// Starts a server that answers every request with the origin it would put into links,
+    /// and returns the origin the request got for the given forwarding headers.
+    async fn origin_behind_proxy(
+        trusted: Option<&[&str]>,
+        listen: WebServerConfig,
+        client: reqwest::Client,
+        authority: String,
+    ) -> String {
+        let (tx, mut rx) = tokio::sync::broadcast::channel::<()>(1);
+        let shutdown_signal = async move {
+            rx.recv().await.ok();
+        }
+        .shared();
+        let (dynamic_router, task) = launch_webserver_with_api_config(
+            listen,
+            cda_interfaces::BinaryEncoding::default(),
+            &api_config::SovdApiConfig::default(),
+            trusted.map(|entries| TrustedProxies::parse(entries).unwrap()),
+            shutdown_signal,
+        )
+        .await
+        .expect("failed to launch webserver");
+        dynamic_router
+            .add_routes(aide::axum::ApiRouter::new().route(
+                "/sovd/v1/origin",
+                aide::axum::routing::get(|base: ExternalBase| async move { base.origin() }),
+            ))
+            .await;
+
+        let body = client
+            .get(format!("http://{authority}/sovd/v1/origin"))
+            .header("forwarded", "host=gw.example;proto=https")
+            .send()
+            .await
+            .expect("request failed")
+            .text()
+            .await
+            .expect("no body");
+
+        let _ = tx.send(());
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("webserver task didn't shut down in time")
+            .expect("webserver task panicked");
+        body
+    }
+
+    async fn over_tcp(trusted: Option<&[&str]>) -> String {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        origin_behind_proxy(
+            trusted,
+            WebServerConfig::Tcp {
+                host: "127.0.0.1".to_owned(),
+                port,
+            },
+            reqwest::Client::new(),
+            format!("127.0.0.1:{port}"),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn tcp_peer_in_the_trusted_list_is_believed() {
+        assert_eq!(over_tcp(Some(&["127.0.0.0/8"])).await, "https://gw.example");
+    }
+
+    /// [[ test~sovd-api-reverse-proxy-tcp-peer, The TCP peer address decides whether forwarding headers count, test ]]
+    #[tokio::test]
+    async fn tcp_peer_outside_the_trusted_list_is_not_believed() {
+        let origin = over_tcp(Some(&["10.0.0.0/8"])).await;
+        assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+    }
+
+    #[tokio::test]
+    async fn without_a_trusted_list_every_peer_is_believed() {
+        assert_eq!(over_tcp(None).await, "https://gw.example");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_socket_peer_is_untrusted_when_a_list_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cda.sock").to_string_lossy().to_string();
+        let origin = origin_behind_proxy(
+            Some(&["0.0.0.0/0", "::/0"]),
+            WebServerConfig::UnixSocket { path: path.clone() },
+            reqwest::Client::builder()
+                .unix_socket(path)
+                .build()
+                .unwrap(),
+            "cda.local".to_owned(),
+        )
+        .await;
+        assert_eq!(origin, "http://cda.local");
     }
 }
