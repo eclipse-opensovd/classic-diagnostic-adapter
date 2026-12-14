@@ -26,7 +26,8 @@ use axum::{
     extract::{ConnectInfo, FromRequestParts},
 };
 use http::{HeaderName, header::FORWARDED, request::Parts};
-use opensovd_axum_extra::{ExtractHostRejection, ExtractSchemeAndHost};
+use opensovd_axum_extra::{ExtractHost, ExtractHostRejection};
+use opensovd_server::forwarded;
 
 use crate::{api_config::SovdApiConfig, trusted_proxies::TrustedProxies};
 
@@ -95,23 +96,26 @@ impl<S: Send + Sync> FromRequestParts<S> for ExternalBase {
     type Rejection = ExtractHostRejection;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let ExtractSchemeAndHost { scheme, host } = if forwarding_trusted(parts) {
-            parts.extract::<ExtractSchemeAndHost>().await?
-        } else {
-            let mut plain = http::Request::new(()).into_parts().0;
-            plain.uri = parts.uri.clone();
-            plain.headers = parts.headers.clone();
-            for name in &FORWARDING_HEADERS {
-                plain.headers.remove(name);
-            }
-            plain.extract::<ExtractSchemeAndHost>().await?
-        };
-        Ok(Self::new(
-            scheme
-                .as_ref()
-                .map_or(DEFAULT_SCHEME, |scheme| scheme.as_str()),
-            &host,
-        ))
+        // Forwarding headers are read by opensovd-server, the same code the OpenSOVD gateway
+        // uses, so the CDA and the gateway build the same links behind the same proxy.
+        let trusted = forwarding_trusted(parts);
+        let scheme = trusted
+            .then(|| forwarded::scheme(&parts.headers))
+            .flatten()
+            .unwrap_or(DEFAULT_SCHEME);
+        if let Some(host) = trusted.then(|| forwarded::host(&parts.headers)).flatten() {
+            return Ok(Self::new(scheme, &host));
+        }
+        // Without forwarding headers ExtractHost falls back to `Host` and the URI authority,
+        // whichever of its sources the build enables.
+        let mut plain = http::Request::new(()).into_parts().0;
+        plain.uri = parts.uri.clone();
+        plain.headers = parts.headers.clone();
+        for name in &FORWARDING_HEADERS {
+            plain.headers.remove(name);
+        }
+        let ExtractHost(host) = plain.extract::<ExtractHost>().await?;
+        Ok(Self::new(scheme, &host))
     }
 }
 
@@ -253,7 +257,7 @@ mod tests {
         assert_eq!(base.origin(), "https://cda.example");
     }
 
-    /// [[ test~sovd-api-reverse-proxy-precedence, Forwarded wins and the first hop is used, test ]]
+    /// [[ test~sovd-api-reverse-proxy-precedence, Forwarded wins and the last hop is used, test ]]
     #[tokio::test]
     async fn forwarded_wins_over_x_forwarded() {
         let base = resolve(&[
@@ -266,13 +270,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn first_forwarded_element_is_client_facing() {
+    async fn last_forwarded_element_is_the_proxys() {
         let base = resolve(&[(
             "forwarded",
             "host=client.example;proto=https, host=hop.example;proto=http",
         )])
         .await;
-        assert_eq!(base.origin(), "https://client.example");
+        assert_eq!(base.origin(), "http://hop.example");
+    }
+
+    #[tokio::test]
+    async fn open_quote_cannot_hide_the_proxys_element() {
+        let base = resolve(&[(
+            "forwarded",
+            "host=evil.example;proto=http;for=\", host=gw.example;proto=https",
+        )])
+        .await;
+        assert_eq!(base.origin(), "https://gw.example");
     }
 
     /// [[ test~sovd-api-reverse-proxy-invalid-scheme, Schemes other than http and https are ignored, test ]]
