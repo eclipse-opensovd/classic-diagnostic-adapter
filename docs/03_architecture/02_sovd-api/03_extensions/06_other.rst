@@ -49,8 +49,8 @@ Reverse Proxy Support
 
     **Scheme and host**
 
-    Every link is built by one component from the incoming request. It resolves host and scheme from the same
-    source, the first of the following that carries a host:
+    Every link is built by one component from the incoming request. Host and scheme are resolved
+    independently, each from the first of its sources that carries a valid value:
 
     .. list-table:: Sources of host and scheme
        :header-rows: 1
@@ -59,21 +59,25 @@ Reverse Proxy Support
          - Host
          - Scheme
        * - ``Forwarded`` (RFC 7239)
-         - ``host=``
-         - ``proto=`` of the same element only
+         - ``host=`` of the last element
+         - ``proto=`` of the last element
        * - ``X-Forwarded-Host`` / ``X-Forwarded-Proto``
-         - ``X-Forwarded-Host``
-         - ``Forwarded`` ``proto=`` if present, else ``X-Forwarded-Proto``
+         - last ``X-Forwarded-Host`` value
+         - last ``X-Forwarded-Proto`` value
        * - ``Host`` header
          - ``Host``
-         - ``Forwarded`` ``proto=`` if present, else ``X-Forwarded-Proto``
+         - ``http``
        * - Authority of the request URI
          - authority
-         - as for the ``Host`` header
+         - ``http``
 
-    If the request does not carry a valid scheme, ``http`` is used. Only ``http`` and ``https`` are accepted,
-    any other value (e.g. ``ftp``) is ignored. With several ``Forwarded`` elements (one per proxy hop) or
-    comma-separated ``X-Forwarded-*`` values only the first, client-facing one is used.
+    The last ``Forwarded`` element and the last comma-separated ``X-Forwarded-*`` value are the ones the
+    trusted proxy appended, so a proxy must append its values to incoming forwarding headers, not prepend
+    them. Only ``http`` and ``https`` are accepted as scheme, any other value (e.g. ``ftp``) is ignored. A
+    host that is not a plain ``host[:port]`` is ignored, and so is a malformed last ``Forwarded`` element.
+
+    The forwarding headers are evaluated by ``opensovd_server::forwarded`` of opensovd-core, the code the
+    OpenSOVD gateway uses, so both build the same links behind the same proxy.
 
     A path prefix added by the proxy is not derived from request headers (``X-Forwarded-Prefix`` is not
     evaluated), the base path is configured with ``[sovd_api] base_path`` instead.
