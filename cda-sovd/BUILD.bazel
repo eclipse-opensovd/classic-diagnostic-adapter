@@ -23,6 +23,7 @@ workspace_rust_library(
         "http",
         "indexmap",
         "mime",
+        "opensovd-server",
         "percent-encoding",
         "regex",
         "schemars",

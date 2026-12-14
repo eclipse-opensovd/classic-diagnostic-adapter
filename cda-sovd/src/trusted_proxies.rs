@@ -16,73 +16,18 @@
 
 use std::{net::IpAddr, sync::Arc};
 
+use opensovd_server::forwarded::{self, ParseTrustedProxyError, TrustedProxy};
+
 /// Error for an entry that is neither an IP address nor a CIDR range.
 #[derive(Debug, thiserror::Error)]
-#[error("'{entry}' is neither an IP address nor a CIDR range: {reason}")]
-pub struct InvalidTrustedProxy {
-    entry: String,
-    reason: &'static str,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Cidr {
-    network: IpAddr,
-    prefix_len: u8,
-}
-
-impl Cidr {
-    fn parse(entry: &str) -> Result<Self, InvalidTrustedProxy> {
-        let invalid = |reason| InvalidTrustedProxy {
-            entry: entry.to_owned(),
-            reason,
-        };
-        let (address, prefix_len) = match entry.trim().split_once('/') {
-            Some((address, prefix_len)) => (address, Some(prefix_len)),
-            None => (entry.trim(), None),
-        };
-        let network: IpAddr = address.parse().map_err(|_| invalid("invalid IP address"))?;
-        let max_len: u8 = if network.is_ipv4() { 32 } else { 128 };
-        let prefix_len = match prefix_len {
-            None => max_len,
-            Some(len) => len
-                .parse::<u8>()
-                .ok()
-                .filter(|len| *len <= max_len)
-                .ok_or_else(|| invalid("invalid prefix length"))?,
-        };
-        Ok(Self {
-            network: network.to_canonical(),
-            prefix_len,
-        })
-    }
-
-    fn contains(&self, ip: IpAddr) -> bool {
-        // An IPv4 peer on a dual-stack listener shows up as an IPv4-mapped IPv6 address.
-        match (self.network, ip.to_canonical()) {
-            (IpAddr::V4(network), IpAddr::V4(ip)) => prefix_matches(
-                u32::from(network).into(),
-                u32::from(ip).into(),
-                32,
-                self.prefix_len,
-            ),
-            (IpAddr::V6(network), IpAddr::V6(ip)) => {
-                prefix_matches(network.into(), ip.into(), 128, self.prefix_len)
-            }
-            _ => false,
-        }
-    }
-}
-
-fn prefix_matches(network: u128, ip: u128, bits: u32, prefix_len: u8) -> bool {
-    let host_bits = bits.saturating_sub(u32::from(prefix_len));
-    network.checked_shr(host_bits).unwrap_or(0) == ip.checked_shr(host_bits).unwrap_or(0)
-}
+#[error(transparent)]
+pub struct InvalidTrustedProxy(#[from] ParseTrustedProxyError);
 
 /// [[ dimpl~sovd-api-reverse-proxy-trusted, Addresses and CIDR ranges of trusted reverse proxies ]]
 ///
 /// Addresses and CIDR ranges of the reverse proxies the CDA trusts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrustedProxies(Arc<[Cidr]>);
+pub struct TrustedProxies(Arc<[TrustedProxy]>);
 
 impl TrustedProxies {
     /// Parses entries like `10.0.0.1`, `192.168.0.0/16` or `fd00::/8`.
@@ -92,14 +37,15 @@ impl TrustedProxies {
     pub fn parse<S: AsRef<str>>(entries: &[S]) -> Result<Self, InvalidTrustedProxy> {
         entries
             .iter()
-            .map(|entry| Cidr::parse(entry.as_ref()))
+            .map(|entry| entry.as_ref().trim().parse::<TrustedProxy>())
             .collect::<Result<Vec<_>, _>>()
             .map(|ranges| Self(ranges.into()))
+            .map_err(InvalidTrustedProxy)
     }
 
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
-        self.0.iter().any(|range| range.contains(ip))
+        forwarded::is_trusted(&self.0, Some(ip))
     }
 }
 

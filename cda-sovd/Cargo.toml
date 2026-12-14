@@ -41,6 +41,7 @@ opensovd-axum-extra = { workspace = true, features = [
   "host-header",
   "uri-authority",
 ] }
+opensovd-server = { workspace = true }
 sovd-interfaces = { workspace = true }
 
 # external
