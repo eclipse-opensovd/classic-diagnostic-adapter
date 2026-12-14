@@ -37,7 +37,6 @@ cda-tracing = { workspace = true }
 opensovd-axum-extra = { workspace = true, features = [
   "forwarded",
   "x-forwarded-host",
-  "x-forwarded-proto",
   "host-header",
   "uri-authority",
 ] }
