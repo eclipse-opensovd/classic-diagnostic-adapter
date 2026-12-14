@@ -96,9 +96,9 @@ SOVD-API
 
 .. testset:: Reverse Proxy Support
     :id: testset~sovd-api-reverse-proxy
-    :links: test~sovd-api-reverse-proxy-scheme, test~sovd-api-reverse-proxy-precedence, test~sovd-api-reverse-proxy-invalid-scheme, test~sovd-api-reverse-proxy-trusted-peer, test~sovd-api-reverse-proxy-unset, test~sovd-api-reverse-proxy-tcp-peer, test~sovd-api-reverse-proxy-handler, test~sovd-api-reverse-proxy-config
+    :links: test~sovd-api-reverse-proxy-trusted-peer, test~sovd-api-reverse-proxy-unset, test~sovd-api-reverse-proxy-tcp-peer, test~sovd-api-reverse-proxy-handler, test~sovd-api-reverse-proxy-config
     :status: draft
 
-    Verifies that scheme and host of links come from ``Forwarded`` and ``X-Forwarded-*``, that only ``http``
-    and ``https`` are accepted, and that the headers only count for peers in ``[server] trusted_proxies``
-    (or from every peer if the option is not set).
+    Verifies that links use the scheme and host that ``opensovd_server::forwarded`` resolves from the
+    forwarding headers, and that the headers only count for peers in ``[server] trusted_proxies`` (or from
+    every peer if the option is not set). How the headers are parsed is tested in opensovd-server.

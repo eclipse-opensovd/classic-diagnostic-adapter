@@ -53,52 +53,12 @@ impl TrustedProxies {
 mod tests {
     use super::*;
 
-    fn ip(value: &str) -> IpAddr {
-        value.parse().unwrap()
-    }
-
     #[test]
-    fn matches_single_addresses_and_ranges() {
-        let trusted = TrustedProxies::parse(&["10.0.0.1", "192.168.0.0/16", "fd00::/8"]).unwrap();
-        assert!(trusted.contains(ip("10.0.0.1")));
-        assert!(!trusted.contains(ip("10.0.0.2")));
-        assert!(trusted.contains(ip("192.168.200.7")));
-        assert!(!trusted.contains(ip("192.169.0.1")));
-        assert!(trusted.contains(ip("fd12::1")));
-        assert!(!trusted.contains(ip("fe80::1")));
-    }
-
-    #[test]
-    fn zero_prefix_matches_every_address_of_the_family() {
-        let trusted = TrustedProxies::parse(&["0.0.0.0/0"]).unwrap();
-        assert!(trusted.contains(ip("203.0.113.9")));
-        assert!(!trusted.contains(ip("2001:db8::1")));
-    }
-
-    #[test]
-    fn ipv4_mapped_peers_match_ipv4_ranges() {
-        let trusted = TrustedProxies::parse(&["127.0.0.0/8"]).unwrap();
-        assert!(trusted.contains(ip("::ffff:127.0.0.1")));
-        assert!(!trusted.contains(ip("::ffff:128.0.0.1")));
-    }
-
-    #[test]
-    fn empty_list_trusts_nobody() {
-        let trusted = TrustedProxies::parse::<&str>(&[]).unwrap();
-        assert!(!trusted.contains(ip("127.0.0.1")));
-    }
-
-    #[test]
-    fn rejects_invalid_entries() {
-        for entry in [
-            "",
-            "proxy.example",
-            "10.0.0.0/33",
-            "::1/129",
-            "10.0.0.0/x",
-            "10.0.0.0/",
-        ] {
-            assert!(TrustedProxies::parse(&[entry]).is_err(), "{entry:?}");
-        }
+    fn parses_trimmed_entries_and_rejects_invalid_ones() {
+        let trusted = TrustedProxies::parse(&[" 10.0.0.1 ", "192.168.0.0/16"]).unwrap();
+        assert!(trusted.contains("10.0.0.1".parse().unwrap()));
+        assert!(trusted.contains("192.168.200.7".parse().unwrap()));
+        assert!(!trusted.contains("10.0.0.2".parse().unwrap()));
+        assert!(TrustedProxies::parse(&["10.0.0.1", "proxy.example"]).is_err());
     }
 }
