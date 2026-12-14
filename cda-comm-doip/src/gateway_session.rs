@@ -43,6 +43,32 @@ pub(crate) async fn ecu_addresses_by_gateway<T: EcuAddresses>(
     gateway_ecu_map
 }
 
+/// The addresses of one database ECU.
+///
+/// Copied out under the ECU data read guard, so a VIR round, which waits for
+/// announcements, does not hold the guard while it waits.
+pub(crate) struct EcuAddressing {
+    pub(crate) name: String,
+    pub(crate) logical_address: u16,
+    pub(crate) gateway_address: u16,
+}
+
+/// The addresses of every ECU in `ecus`, in the map's iteration order.
+pub(crate) async fn ecu_addressing<T: EcuAddresses>(
+    ecus: &HashMap<String, RwLock<T>>,
+) -> Vec<EcuAddressing> {
+    let mut addressing = Vec::with_capacity(ecus.len());
+    for (name, ecu_lock) in ecus {
+        let ecu = ecu_lock.read().await;
+        addressing.push(EcuAddressing {
+            name: name.clone(),
+            logical_address: ecu.logical_address(),
+            gateway_address: ecu.logical_gateway_address(),
+        });
+    }
+    addressing
+}
+
 /// Gateway logical address -> lowercase names of the ECUs reached through it.
 pub(crate) async fn ecu_names_by_gateway<T: EcuAddresses>(
     ecus: &HashMap<String, RwLock<T>>,

@@ -252,7 +252,8 @@ pub(crate) fn discovered_at(name: &str, logical_address: u16, ip: &str) -> Disco
 
 /// A transport with the gateway `gw` at 0x1000 and the ECUs `ecu_a` and
 /// `ecu_b` behind it.
-pub(crate) async fn gateway_with_two_ecus() -> DoipDiagGateway<TestEcu> {
+pub(crate) async fn gateway_with_two_ecus() -> DoipDiagGateway<TestEcu, RecordingConnectivityHandler>
+{
     let ecus = HashMap::from_iter([
         (
             "gw".to_owned(),
@@ -267,17 +268,18 @@ pub(crate) async fn gateway_with_two_ecus() -> DoipDiagGateway<TestEcu> {
             RwLock::new(TestEcu::new(0x1002, 0x1000).named("ecu_b")),
         ),
     ]);
-    DoipDiagGateway::<TestEcu>::new(
+    DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
         &DoipConfig::default(),
-        Arc::new(ecus),
+        test_ecu_data(ecus),
         VariantDetectionSender::new(mpsc::channel(16).0),
-        Arc::new(RecordingConnectivityHandler::default()),
     )
     .await
     .unwrap()
 }
 
-pub(crate) async fn gateway_with_gateways(gateways: &[(&str, u16)]) -> DoipDiagGateway<TestEcu> {
+pub(crate) async fn gateway_with_gateways(
+    gateways: &[(&str, u16)],
+) -> DoipDiagGateway<TestEcu, RecordingConnectivityHandler> {
     let mut ecus = HashMap::new();
     for (name, logical_address) in gateways {
         ecus.insert(
@@ -285,11 +287,10 @@ pub(crate) async fn gateway_with_gateways(gateways: &[(&str, u16)]) -> DoipDiagG
             RwLock::new(TestEcu::new(*logical_address, *logical_address)),
         );
     }
-    DoipDiagGateway::<TestEcu>::new(
+    DoipDiagGateway::<TestEcu, RecordingConnectivityHandler>::new(
         &DoipConfig::default(),
-        Arc::new(ecus),
+        test_ecu_data(ecus),
         VariantDetectionSender::new(mpsc::channel(16).0),
-        Arc::new(RecordingConnectivityHandler::default()),
     )
     .await
     .unwrap()
@@ -415,6 +416,21 @@ impl EcuConnectivityHandler for OrderRecorder {
     }
 
     async fn on_ecu_replied(&self, _ecu_name: &str) {}
+}
+
+/// Shared ECU data used by transport test gateways.
+pub(crate) fn test_ecu_data(
+    ecus: HashMap<String, RwLock<TestEcu>>,
+) -> cda_interfaces::Reloadable<
+    cda_interfaces::ecu_data::EcuData<TestEcu, RecordingConnectivityHandler>,
+> {
+    cda_interfaces::ReloadableOwner::new(cda_interfaces::ecu_data::EcuData::new(
+        ecus,
+        &cda_interfaces::FunctionalDescriptionConfig::default(),
+        cda_interfaces::datatypes::FaultConfig::default(),
+        Arc::new(RecordingConnectivityHandler::default()),
+    ))
+    .reader()
 }
 
 #[cfg(test)]

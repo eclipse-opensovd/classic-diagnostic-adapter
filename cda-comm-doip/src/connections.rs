@@ -35,19 +35,102 @@ use crate::{
 
 pub(crate) type ConnectionResetReason = String;
 
+/// What a gateway connect needs from the ECU databases.
+///
+/// Copied out under the ECU data read guard, so the connect (TCP, routing
+/// activation, retries) does not hold the guard across network I/O.
+pub(crate) struct GatewayEcus {
+    /// Tester address of the gateway ECU, used for the routing activation.
+    tester_address: u16,
+    /// Connection timeouts of the gateway ECU.
+    ecu_timeouts: EcuTimeouts,
+    /// Logical addresses of the ECUs reachable behind the gateway.
+    ecu_ids: Vec<u16>,
+    /// Names of the ECUs with one of `ecu_ids`, sorted.
+    ecu_names: Vec<String>,
+    /// The same names by logical address.
+    ecu_names_by_address: HashMap<u16, Vec<String>>,
+    /// Lowercase names of the ECUs routed through the gateway, with their
+    /// logical functional address.
+    routed_ecus: HashMap<String, u16>,
+}
+
+impl GatewayEcus {
+    /// Resolves what connecting `gateway` needs from `ecus`.
+    pub(crate) async fn resolve<T: EcuAddresses + DoipComParams>(
+        ecus: &HashMap<String, RwLock<T>>,
+        gateway: &DiscoveredGateway,
+    ) -> Result<Self, EcuError> {
+        let gateway_ecu = ecus
+            .get(&gateway.ecu_name)
+            .ok_or_else(|| {
+                EcuError::ResourceNotFound(format!("ECU '{}' not found", gateway.ecu_name))
+            })?
+            .read()
+            .await;
+        let tester_address = gateway_ecu.tester_address();
+        let ecu_timeouts = EcuTimeouts {
+            routing_activation: gateway_ecu.routing_activation_timeout(),
+            retry_delay: gateway_ecu.connection_retry_delay(),
+            connection: gateway_ecu.connection_timeout(),
+            max_retry_attempts: gateway_ecu.connection_retry_attempts(),
+        };
+        // Released before the other ECUs are read, so the gateway ECU is not
+        // locked twice by this task.
+        drop(gateway_ecu);
+
+        let ecu_ids = crate::gateway_session::ecu_addresses_by_gateway(ecus)
+            .await
+            .remove(&gateway.logical_address)
+            .ok_or_else(|| {
+                EcuError::ResourceNotFound(format!(
+                    "No ECUs found for gateway address {}. Skipping, as the gateway cannot be \
+                     used.",
+                    gateway.logical_address
+                ))
+            })?;
+
+        // Build list of ECU names behind this gateway for notifications
+        let mut ecu_names = Vec::new();
+        let mut ecu_names_by_address: HashMap<u16, Vec<String>> = HashMap::new();
+        let mut routed_ecus = HashMap::new();
+        for (name, ecu_lock) in ecus {
+            let ecu = ecu_lock.read().await;
+            let logical_address = ecu.logical_address();
+            if ecu_ids.contains(&logical_address) {
+                ecu_names.push(name.clone());
+                ecu_names_by_address
+                    .entry(logical_address)
+                    .or_default()
+                    .push(name.clone());
+            }
+            if ecu.logical_gateway_address() == gateway.logical_address {
+                routed_ecus.insert(name.to_lowercase(), ecu.logical_functional_address());
+            }
+        }
+        ecu_names.sort_unstable();
+
+        Ok(Self {
+            tester_address,
+            ecu_timeouts,
+            ecu_ids,
+            ecu_names,
+            ecu_names_by_address,
+            routed_ecus,
+        })
+    }
+}
+
 /// Runtime state for managing active gateway connections and ECU mappings.
-pub(crate) struct GatewayState<T> {
+pub(crate) struct GatewayState {
     /// All established gateway connections. A connection is appended once its
     /// gateway is connected; its index is what `logical_address_to_connection` refers to.
     pub doip_connections: Arc<RwLock<Vec<Arc<DoipConnection>>>>,
     /// Routes a gateway's logical address to its index in `doip_connections`.
     /// Registered together with the connection, before the ECUs are announced online.
     pub logical_address_to_connection: Arc<RwLock<HashMap<u16, usize>>>,
-    /// All known ECUs by name, each behind its own lock.
-    pub ecus: Arc<HashMap<String, RwLock<T>>>,
-    /// Maps a gateway's logical address to the logical addresses of the ECUs
-    /// reachable behind it.
-    pub gateway_ecu_map: HashMap<u16, Vec<u16>>,
+    /// The ECUs of the gateway being connected.
+    pub gateway_ecus: GatewayEcus,
     /// Owns the sender, receiver and reset tasks of all connections, so they
     /// are stopped together on shutdown.
     pub connection_tasks: Arc<ConnectionTasks>,
@@ -129,25 +212,22 @@ impl From<EcuError> for DiagServiceError {
         dlt_context = dlt_ctx!("DOIP")
     )
 )]
-pub(crate) async fn handle_gateway_connection<T>(
+pub(crate) async fn handle_gateway_connection(
     discovered_gateway: DiscoveredGateway,
     transport: &DoipTransportConfig,
-    state: &GatewayState<T>,
+    state: &GatewayState,
     connectivity_handler: Arc<dyn EcuConnectivityHandler>,
     variant_detection: VariantDetectionSender,
     control: Option<&ConnectControl>,
-) -> Result<Vec<String>, EcuError>
-where
-    T: EcuAddresses + DoipComParams,
-{
-    let tester_address = state
-        .ecus
-        .get(&discovered_gateway.ecu_name)
-        .map(|ecu| async { ecu.read().await.tester_address() })
-        .ok_or_else(|| {
-            EcuError::ResourceNotFound(format!("ECU '{}' not found", discovered_gateway.ecu_name))
-        })?
-        .await;
+) -> Result<Vec<String>, EcuError> {
+    let GatewayEcus {
+        tester_address,
+        ecu_timeouts,
+        ecu_ids,
+        ecu_names: ecu_names_for_gateway,
+        ecu_names_by_address,
+        routed_ecus,
+    } = &state.gateway_ecus;
 
     let routing_activation_request = RoutingActivationRequest {
         source_address: tester_address.to_be_bytes(),
@@ -155,64 +235,22 @@ where
         buffer: [0, 0, 0, 0],
     };
 
-    let ecu_ids: Vec<u16> = if let Some(ecu_ids) = state
-        .gateway_ecu_map
-        .get(&discovered_gateway.logical_address)
-    {
-        ecu_ids.clone()
-    } else {
-        return Err(EcuError::ResourceNotFound(format!(
-            "No ECUs found for gateway address {}. Skipping, as the gateway cannot be used.",
-            discovered_gateway.logical_address
-        )));
-    };
-
-    // Build list of ECU names behind this gateway for notifications
-    let mut ecu_names_for_gateway: Vec<String> = Vec::new();
-    let mut ecu_names_by_address: HashMap<u16, Vec<String>> = HashMap::new();
-    for (name, ecu_lock) in state.ecus.iter() {
-        let logical_address = ecu_lock.read().await.logical_address();
-        if ecu_ids.contains(&logical_address) {
-            ecu_names_for_gateway.push(name.clone());
-            ecu_names_by_address
-                .entry(logical_address)
-                .or_default()
-                .push(name.clone());
-        }
-    }
-    ecu_names_for_gateway.sort_unstable();
-    let activity =
-        EcuActivityReporter::new(Arc::clone(&connectivity_handler), ecu_names_by_address);
-
-    let gateway_ecu = match state.ecus.get(&discovered_gateway.ecu_name) {
-        Some(ecu) => ecu.read().await,
-        None => {
-            return Err(EcuError::ResourceNotFound(
-                "Failed to find gateway ECU".to_owned(),
-            ));
-        }
-    };
-    let routing_activation_timeout = gateway_ecu.routing_activation_timeout();
-    let connection_retry_delay = gateway_ecu.connection_retry_delay();
-    let connection_timeout = gateway_ecu.connection_timeout();
-    let connection_retry_attempts = gateway_ecu.connection_retry_attempts();
+    let activity = EcuActivityReporter::new(
+        Arc::clone(&connectivity_handler),
+        ecu_names_by_address.clone(),
+    );
 
     let gateway = GatewaySetup {
         connection: GatewayConnectionConfig {
             doip: GatewayDoipConfig {
                 gateway_ip: discovered_gateway.ip.clone(),
                 name: logical_address_hex(discovered_gateway.logical_address),
-                tester_address: gateway_ecu.tester_address().to_be_bytes(),
+                tester_address: tester_address.to_be_bytes(),
                 protocol_version: discovered_gateway.doip_protocol_version,
                 transport: transport.clone(),
             },
             routing_activation_request,
-            ecu_timeouts: EcuTimeouts {
-                routing_activation: routing_activation_timeout,
-                retry_delay: connection_retry_delay,
-                connection: connection_timeout,
-                max_retry_attempts: connection_retry_attempts,
-            },
+            ecu_timeouts: *ecu_timeouts,
         },
         ecus: ecu_ids.clone(),
         ecu_names: ecu_names_for_gateway.clone(),
@@ -238,7 +276,7 @@ where
         return Err(EcuError::EcuConnectionError(ConnectionError::Closed));
     }
 
-    let doip_ecus = create_ecu_receiver_map(ecu_ids, &sender, &receivers);
+    let doip_ecus = create_ecu_receiver_map(ecu_ids.clone(), &sender, &receivers);
     // Without a route the gateway is not reachable.
     if !doip_ecus.contains_key(&discovered_gateway.logical_address) {
         tracing::warn!("Gateway has no route after connecting, treating it as not connected");
@@ -263,12 +301,13 @@ where
             .insert(discovered_gateway.logical_address, connections.len());
         connections.push(Arc::new(DoipConnection {
             ecus: doip_ecus,
+            routed_ecus: routed_ecus.clone(),
             ip: discovered_gateway.ip,
             activity,
         }));
     }
 
-    Ok(ecu_names_for_gateway)
+    Ok(ecu_names_for_gateway.clone())
 }
 
 #[tracing::instrument(skip_all,

@@ -43,6 +43,16 @@ impl<T> Reloadable<T> {
     pub async fn read(&self) -> RwLockReadGuard<'_, T> {
         self.data.read().await
     }
+
+    /// Borrows the current vehicle data only if that needs no waiting.
+    ///
+    /// Returns `None` while an update holds or waits for the write lock. For
+    /// callers whose work concerns the data being replaced and may be dropped
+    /// instead of blocking the update or the caller.
+    #[must_use]
+    pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
+        self.data.try_read().ok()
+    }
 }
 
 impl<T> Clone for Reloadable<T> {

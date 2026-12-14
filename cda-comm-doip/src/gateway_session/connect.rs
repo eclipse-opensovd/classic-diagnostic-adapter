@@ -27,16 +27,16 @@
 use std::sync::Arc;
 
 use cda_interfaces::{
-    DoipComParams, EcuAddresses, VariantDetectionRequest,
+    DoipComParams, EcuAddresses, EcuConnectivityHandler, VariantDetectionRequest,
     topology::{KnownGateway, TopologyState, logical_address_hex},
 };
 use thiserror::Error;
 use tokio::sync::oneshot;
 
-use super::{GatewaySession, ecu_addresses_by_gateway, ecu_names_by_gateway};
+use super::{GatewaySession, ecu_names_by_gateway};
 use crate::{
     DiscoveredGateway, DoipGatewayState,
-    connections::{ConnectControl, EcuError, GatewayState, handle_gateway_connection},
+    connections::{ConnectControl, EcuError, GatewayEcus, GatewayState, handle_gateway_connection},
     spawn_commit_task, spawn_connection_task,
 };
 
@@ -105,7 +105,7 @@ impl GatewayConnectGuard {
     }
 }
 
-impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
+impl<T: EcuAddresses + DoipComParams, C: EcuConnectivityHandler> DoipGatewayState<T, C> {
     /// Spawns a connect task for `gateway` in the session, without waiting for it.
     /// [[ dimpl~doip-discovery-connect-waits-for-direct-connect, A discovery connect waits for a direct connect in flight and connects itself if that failed, dimpl ]]
     pub(crate) fn spawn_gateway_connect(
@@ -192,7 +192,8 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
         if session.cancel_token.is_cancelled() {
             return;
         }
-        let gateway_ecu_name_map = ecu_names_by_gateway(&self.ecus).await;
+        // Released before the handler runs: it reads the ECU data itself.
+        let gateway_ecu_name_map = ecu_names_by_gateway(self.ecu_data.read().await.ecus()).await;
         for logical_address in missing {
             tracing::warn!(
                 logical_address = %logical_address_hex(logical_address),
@@ -225,36 +226,20 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
             "the connect lock held is not the one of the gateway"
         );
         let session = held.session();
-        let gateway_ecu_map = ecu_addresses_by_gateway(&self.ecus).await;
-        let gateway_ecu_name_map = ecu_names_by_gateway(&self.ecus).await;
         let logical_address = gateway.logical_address;
         let known_gateway = KnownGateway::from(&gateway);
-        let gateway_ecu_names = gateway_ecu_name_map
-            .get(&logical_address)
-            .cloned()
-            .unwrap_or_default();
-        let gateway_state = GatewayState {
-            doip_connections: Arc::clone(&self.doip_connections),
-            logical_address_to_connection: Arc::clone(&self.logical_address_to_connection),
-            ecus: Arc::clone(&self.ecus),
-            gateway_ecu_map,
-            connection_tasks: Arc::clone(&session.connection_tasks),
-            cancel_token: session.cancel_token.clone(),
+        // Copied out and released before connecting: the connect waits on the
+        // network, and an update must not wait for it.
+        let (gateway_ecus, gateway_ecu_names) = {
+            let data = self.ecu_data.read().await;
+            let gateway_ecus = GatewayEcus::resolve(data.ecus(), &gateway).await;
+            let gateway_ecu_names = ecu_names_by_gateway(data.ecus())
+                .await
+                .remove(&logical_address)
+                .unwrap_or_default();
+            (gateway_ecus, gateway_ecu_names)
         };
-        let control = match request {
-            ConnectRequest::Discovered => None,
-            ConnectRequest::Direct(control) => Some(control),
-        };
-        let connected_ecu_names = handle_gateway_connection::<T>(
-            gateway,
-            &session.transport_config,
-            &gateway_state,
-            Arc::clone(&session.connectivity_handler),
-            session.variant_detection.clone(),
-            control,
-        )
-        .await
-        .map_err(|error| {
+        let log_failure = |error: EcuError| {
             tracing::warn!(
                 gateway = %logical_address_hex(logical_address),
                 error = %error,
@@ -265,7 +250,28 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
             } else {
                 ConnectFailure::Error(error)
             }
-        })?;
+        };
+        let gateway_state = GatewayState {
+            doip_connections: Arc::clone(&self.doip_connections),
+            logical_address_to_connection: Arc::clone(&self.logical_address_to_connection),
+            gateway_ecus: gateway_ecus.map_err(log_failure)?,
+            connection_tasks: Arc::clone(&session.connection_tasks),
+            cancel_token: session.cancel_token.clone(),
+        };
+        let control = match request {
+            ConnectRequest::Discovered => None,
+            ConnectRequest::Direct(control) => Some(control),
+        };
+        let connected_ecu_names = handle_gateway_connection(
+            gateway,
+            &session.transport_config,
+            &gateway_state,
+            Arc::clone(&session.connectivity_handler),
+            session.variant_detection.clone(),
+            control,
+        )
+        .await
+        .map_err(log_failure)?;
         // The rest runs in a task a stop does not abort, so a connect cut short
         // midway cannot leave reported ECU states behind.
         let (result_sender, result_receiver) = oneshot::channel();
@@ -433,7 +439,7 @@ mod tests {
         discovery: DiscoveryMode,
     ) -> (
         FakeGateway,
-        DoipDiagGateway<TestEcu>,
+        DoipDiagGateway<TestEcu, cda_interfaces::util::test_utils::RecordingConnectivityHandler>,
         Arc<GatewaySession>,
         Arc<OrderRecorder>,
     ) {
@@ -448,11 +454,14 @@ mod tests {
 
     /// Announces `announced` while a connect of the gateway is in flight.
     async fn announce(
-        gateway: &DoipDiagGateway<TestEcu>,
+        gateway: &DoipDiagGateway<
+            TestEcu,
+            cda_interfaces::util::test_utils::RecordingConnectivityHandler,
+        >,
         session: &Arc<GatewaySession>,
         announced: DiscoveredGateway,
     ) {
-        let names = super::ecu_names_by_gateway(&gateway.state.ecus).await;
+        let names = super::ecu_names_by_gateway(gateway.state.ecu_data.read().await.ecus()).await;
         tokio::time::timeout(
             Duration::from_secs(1),
             handle_announcement(
@@ -510,7 +519,10 @@ mod tests {
     /// Announces gateway 0x1000 with a refused connect while a reconnect
     /// covering `reconnect_covers` is running, and waits until the attempt has ended.
     async fn announce_refused_during_reconnect(
-        gateway: &DoipDiagGateway<TestEcu>,
+        gateway: &DoipDiagGateway<
+            TestEcu,
+            cda_interfaces::util::test_utils::RecordingConnectivityHandler,
+        >,
         session: &Arc<GatewaySession>,
         fake: &FakeGateway,
         reconnect_covers: u16,

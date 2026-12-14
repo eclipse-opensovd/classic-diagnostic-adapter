@@ -483,7 +483,11 @@ fn load_ecu_from_file<S: SecurityPlugin>(
         || ctx.protocol.clone(),
         |name| Protocol::new(name.to_owned()),
     );
-    let ecu_type = if ctx.func_description_cfg.description_database == ctx.ecu_name {
+    let ecu_type = if ctx
+        .func_description_cfg
+        .description_database
+        .eq_ignore_ascii_case(&ctx.ecu_name)
+    {
         EcuManagerType::FunctionalDescription
     } else {
         EcuManagerType::Ecu
