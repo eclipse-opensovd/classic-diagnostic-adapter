@@ -92,6 +92,35 @@ Physical ISO-TP Exchange
         @enduml
 
 
+ISO-TP Flow Control
+^^^^^^^^^^^^^^^^^^^
+
+.. arch:: CAN ISO-TP Flow Control
+    :id: arch~can-isotp-flow-control
+    :links: testset~can-isotp-flow-control
+    :status: draft
+
+    While the gateway receives a segmented response, it sends ISO-TP Flow Control frames
+    (ISO 15765-2) that tell the ECU how fast it may send the consecutive frames. The values
+    are resolved per ECU like the CAN IDs:
+
+    - ``CP_BlockSize``: block size (``BS``), the number of consecutive frames before the
+      next Flow Control frame. ``0`` means no limit; values above 255 are treated as ``255``,
+      so the ECU is still paced.
+    - ``CP_STmin``: minimum separation time (``STmin``) in microseconds. It is rounded up
+      to the next value ISO 15765-2 can encode (100-900 us, or whole milliseconds up to
+      127 ms).
+
+    Both come from the ECU MDD communication parameters, unless the configuration sets
+    them with ``precedence = "Config"``, globally in ``[com_params.can]`` or per ECU in
+    ``[ecu.<name>.com_params.can]``. Without a value the defaults (``BS`` 0, ``STmin`` 0)
+    let the ECU send all consecutive frames without pause, as before.
+
+    The maximum number of Flow Control WAIT frames is not configurable, because neither
+    the kernel nor the userspace ISO-TP backend uses it. When the gateway sends a
+    segmented request, it follows the Flow Control frames of the ECU instead.
+
+
 NRC Classification
 ^^^^^^^^^^^^^^^^^^
 

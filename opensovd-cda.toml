@@ -84,6 +84,18 @@
 # `DoipComParams::logical_response_id_table_name`).
 # unique_resp_id_table_name = "CP_UniqueRespIdTable"
 
+# Block size (`BS`) the tester sends in its ISO-TP Flow Control frames
+# while it receives a segmented response (ISO 15765-2). `0` means no
+# limit; values above 255 are treated as 255.
+[com_params.can.block_size]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_BlockSize"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0
+
 # Functional CAN ID for broadcast requests
 [com_params.can.functional_id]
 # Communication parameter identifier (`CP_xxx` name from the database).
@@ -113,6 +125,19 @@
 # precedence = "Database"
 # Value used when the database does not provide one, or precedence is set to `Config`.
 # value = 2024
+
+# Minimum separation time (`STmin`) in microseconds the tester sends in
+# its ISO-TP Flow Control frames. Rounded up to the next value
+# ISO 15765-2 can encode (100-900 us, or whole milliseconds up to
+# 127 ms).
+[com_params.can.st_min]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_STmin"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0
 
 # DoIP-specific communication parameters.
 [com_params.doip]
@@ -815,6 +840,11 @@
 # uses this setting as well.
 # vir_source_port = "49152-65535"
 
+# [ecu.FLXC1000.com_params.can.block_size]
+# name = "CP_BlockSize"
+# precedence = "Config"
+# value = 8
+
 # [ecu.FLXC1000.com_params.can.functional_id]
 # name = "CP_CanFuncReqId"
 # precedence = "Config"
@@ -829,6 +859,11 @@
 # name = "CP_CanRespUSDTId"
 # precedence = "Config"
 # value = 2024
+
+# [ecu.FLXC1000.com_params.can.st_min]
+# name = "CP_STmin"
+# precedence = "Config"
+# value = 20000
 
 # [ecu.FLXC1000.com_params.doip.routing_activation_timeout]
 # name = "CP_DoIPRoutingActivationTimeout"
