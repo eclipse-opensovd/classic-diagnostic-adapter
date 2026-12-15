@@ -1011,18 +1011,22 @@ Functional Communication
     **CAN Transport**
 
     The UDS layer asks the transport router which transport each ECU is pinned or bound to
-    (without probing it). ECUs bound to CAN do not take part in the grouping by gateway
-    address, also when their database carries ``DoIP`` addressing; CAN-only databases share
-    the fallback logical address anyway. All of them go into one extra group that is sent
-    once. A second online ECU with the same request lock key (same CAN IDs) is logged and
-    reported with a resource error. The group takes the longest ``CP_P6Max`` of its ECUs
+    (without probing it) and groups the ECUs by that transport first. ECUs bound to CAN
+    or K-Line do not take part in the grouping by gateway address, also when their database
+    carries ``DoIP`` addressing; CAN-only databases share the fallback logical address
+    anyway. The ECUs bound to CAN go into one extra group that is sent once, and so do the
+    ECUs bound to K-Line. ECUs bound to ``DoIP``, or not bound yet, are grouped by gateway
+    address. A second online ECU with the same request lock key is logged and reported with a
+    resource error. The group takes the longest ``CP_P6Max`` of its ECUs
     as timeout and its other parameters from the first ECU by name, so they do not depend
     on map order.
 
     The UDS layer names the transport of every group in the transmission parameters
-    (``CAN`` for this group, ``DoIP`` for the gateway groups). The router sends the request
-    to that transport only; if it is not configured, the request fails instead of being
-    sent over the other transport.
+    (``CAN`` or ``K-Line`` for these groups, ``DoIP`` for the gateway groups). The router
+    sends the request to that transport only; if it is not configured, the request fails
+    instead of being sent over another transport. Functional communication over K-Line is
+    not implemented yet, so the router rejects a K-Line group as not supported without
+    using any gateway, and every ECU of that group gets this error.
 
     The response window and the rule for silent ECUs are shared with ``DoIP``
     (``functional_response_window`` and ``record_functional_silence`` in
@@ -1037,7 +1041,11 @@ Functional Communication
        ``DoIP``. ECUs with extended addressing are reported as not supported, as the
        functional frame is sent with normal addressing.
     3. Opens one ISO-TP socket per ECU on its physical request/response IDs without sending
-       anything, so that no early response is missed.
+       anything, so that no early response is missed. Only the first ECU by name gets a
+       socket on a response ID of an interface: two sockets on it would both receive every
+       answer and both send flow control for a segmented one. This also covers ECUs whose
+       request lock keys differ, e.g. two databases with ``DoIP`` addressing describing the
+       same CAN node. The others are logged and reported with a resource error.
     4. Sends the request once on the functional ID, using the same broadcast socket as the
        functional tester present.
     5. Reads the response of every ECU in parallel within the response window (the full

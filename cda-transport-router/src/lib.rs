@@ -1588,8 +1588,8 @@ mod tests {
         assert_eq!(kline.shutdown_calls.load(Ordering::Relaxed), 1);
     }
 
-    async fn send_functional_for(
-        router: &DiagnosticTransportRouter<FakeGateway, FakeGateway>,
+    async fn send_functional_for<K: EcuGateway + TransportProbe>(
+        router: &DiagnosticTransportRouter<FakeGateway, FakeGateway, K>,
         transport: Option<TransportType>,
     ) -> Result<HashMap<String, Result<ServicePayload, DiagServiceError>>, DiagServiceError> {
         let params = TransmissionParameters {
@@ -1618,16 +1618,18 @@ mod tests {
             .await
     }
 
-    fn router_with_both(
+    fn router_with_all(
         doip: &FakeGateway,
         can: &FakeGateway,
-    ) -> DiagnosticTransportRouter<FakeGateway, FakeGateway> {
+        kline: &FakeGateway,
+    ) -> DiagnosticTransportRouter<FakeGateway, FakeGateway, FakeGateway> {
         DiagnosticTransportRouter::new(HashMap::from_iter([(
             "ecu_a".to_owned(),
             TransportType::Can,
         )]))
         .with_doip(doip.clone())
         .with_can(can.clone())
+        .with_kline(kline.clone())
     }
 
     /// A functional request for CAN goes to the CAN gateway only.
@@ -1637,7 +1639,8 @@ mod tests {
     async fn functional_request_for_can_goes_to_can() {
         let doip = FakeGateway::new(false);
         let can = FakeGateway::new(false);
-        let router = router_with_both(&doip, &can);
+        let kline = FakeGateway::new(false);
+        let router = router_with_all(&doip, &can, &kline);
         router.enable().await.expect("enable router");
 
         let result = send_functional_for(&router, Some(TransportType::Can)).await;
@@ -1645,6 +1648,7 @@ mod tests {
         assert!(result.expect("CAN gateway accepts the request").is_empty());
         assert_eq!(can.functional_calls.load(Ordering::Relaxed), 1);
         assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(kline.functional_calls.load(Ordering::Relaxed), 0);
     }
 
     /// A functional request for `DoIP` goes to the `DoIP` gateway only, even
@@ -1655,7 +1659,8 @@ mod tests {
     async fn functional_request_for_doip_goes_to_doip() {
         let doip = FakeGateway::new(false);
         let can = FakeGateway::new(false);
-        let router = router_with_both(&doip, &can);
+        let kline = FakeGateway::new(false);
+        let router = router_with_all(&doip, &can, &kline);
         router.enable().await.expect("enable router");
 
         let result = send_functional_for(&router, Some(TransportType::DoIP)).await;
@@ -1663,6 +1668,31 @@ mod tests {
         assert!(result.expect("DoIP gateway accepts the request").is_empty());
         assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 1);
         assert_eq!(can.functional_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(kline.functional_calls.load(Ordering::Relaxed), 0);
+    }
+
+    /// Functional communication over K-Line is not implemented yet: a
+    /// functional request for K-Line is rejected as not supported, even with
+    /// a K-Line gateway configured, and reaches no gateway.
+    ///
+    /// [[ test~router-functional-kline-unsupported, Functional request for K-Line reaches no gateway, test ]]
+    #[tokio::test]
+    async fn functional_request_for_kline_is_not_supported() {
+        let doip = FakeGateway::new(false);
+        let can = FakeGateway::new(false);
+        let kline = FakeGateway::new(false);
+        let router = router_with_all(&doip, &can, &kline);
+        router.enable().await.expect("enable router");
+
+        let result = send_functional_for(&router, Some(TransportType::KLine)).await;
+
+        assert!(matches!(
+            result,
+            Err(DiagServiceError::RequestNotSupported(_))
+        ));
+        assert_eq!(doip.functional_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(can.functional_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(kline.functional_calls.load(Ordering::Relaxed), 0);
     }
 
     /// Functional requests fail without a transport, without a gateway for
@@ -1706,7 +1736,8 @@ mod tests {
     async fn ecu_transport_reports_override_and_binding_only() {
         let doip = FakeGateway::new(false);
         let can = FakeGateway::new(false);
-        let router = router_with_both(&doip, &can);
+        let kline = FakeGateway::new(false);
+        let router = router_with_all(&doip, &can, &kline);
 
         assert_eq!(
             router.ecu_transport("ECU_A").await,
@@ -1719,6 +1750,11 @@ mod tests {
         assert_eq!(
             router.ecu_transport("ecu_b").await,
             Some(TransportType::DoIP)
+        );
+        router.bind("ecu_c", TransportType::KLine).await;
+        assert_eq!(
+            router.ecu_transport("ecu_c").await,
+            Some(TransportType::KLine)
         );
     }
 }

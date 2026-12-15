@@ -24,8 +24,8 @@
 use std::{sync::Arc, time::Duration};
 
 use cda_interfaces::{
-    DiagServiceError, EcuConnectivityHandler, HashMap, ServicePayload, functional_response_window,
-    record_functional_silence, util::tracing::UdsHex,
+    CanId, DiagServiceError, EcuConnectivityHandler, HashMap, ServicePayload,
+    functional_response_window, record_functional_silence, util::tracing::UdsHex,
 };
 use tracing::Instrument as _;
 
@@ -73,13 +73,13 @@ impl CanDiagGateway {
 
         let (functional_id, targets) = self.functional_targets(&expected_ecus).await;
 
-        // 1. Listen first: open one ISO-TP socket per ECU before anything is
-        //    sent, so no fast answer is missed.
+        // Listen first: open one ISO-TP socket per ECU before anything is
+        // sent, so no fast answer is missed.
         let listeners = self.open_functional_listeners(targets, &mut results).await;
 
         if !listeners.is_empty() {
-            // 2. Send the request once on the functional broadcast ID, on the
-            //    same socket kind as the keep-alive broadcast.
+            // Send the request once on the functional broadcast ID, on the same
+            // socket kind as the keep-alive broadcast.
             let sent_sid = message.data.first().copied().unwrap_or_default();
             let socket = keepalive::open_broadcast_socket(&self.interface, functional_id)
                 .map_err(|e| DiagServiceError::SendFailed(e.to_string()))?;
@@ -96,7 +96,7 @@ impl CanDiagGateway {
                 ))
             })?;
 
-            // 3. Collect all answers in parallel.
+            // Collect all answers in parallel.
             let window = functional_response_window(timeout, expect_positive_response);
             let tester_address = message.source_address;
             let connectivity_handler = self.connectivity_handler.as_ref();
@@ -131,13 +131,14 @@ impl CanDiagGateway {
 
     /// Resolves the addressing and logical address of every expected ECU and
     /// the functional ID under one topology guard, then releases it before
-    /// any bus I/O (see `CanDiagGateway::topology`).
+    /// any bus I/O (see `CanDiagGateway::topology`). The targets are sorted
+    /// by ECU name, so the result does not depend on map order.
     async fn functional_targets(
         &self,
         expected_ecus: &HashMap<u16, String>,
-    ) -> (cda_interfaces::CanId, Vec<FunctionalTarget>) {
+    ) -> (CanId, Vec<FunctionalTarget>) {
         let topology = self.topology.read().await;
-        let targets = expected_ecus
+        let mut targets: Vec<FunctionalTarget> = expected_ecus
             .values()
             .map(|ecu_name| {
                 let key = ecu_name.to_lowercase();
@@ -152,19 +153,31 @@ impl CanDiagGateway {
                 (ecu_name.clone(), target)
             })
             .collect();
-        (topology.functional_id(), targets)
+        let functional_id = topology.functional_id();
+        drop(topology);
+        targets.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        (functional_id, targets)
     }
 
     /// Opens a listening ISO-TP socket for every target that can answer.
     ///
     /// Unknown and undiscovered ECUs are skipped, like on `DoIP`. ECUs with
     /// extended addressing and failed sockets get an error in `results`.
+    ///
+    /// Only one ECU per response ID of an interface gets a socket. Two sockets
+    /// on the same response ID would both receive every answer, and both send
+    /// flow control for a segmented one, which corrupts the transfer. That
+    /// happens when two databases describe the same node (for example
+    /// alternative ECUs of which only one is installed), whatever their
+    /// request lock keys are. The first ECU by name keeps the ID; the others
+    /// get an error in `results`.
     async fn open_functional_listeners(
         &self,
         targets: Vec<FunctionalTarget>,
         results: &mut FunctionalResults,
     ) -> Vec<(String, u16, CanExchange)> {
         let mut listeners = Vec::new();
+        let mut listening_on: HashMap<(String, CanId), String> = HashMap::default();
         for (ecu_name, target) in targets {
             let Some((addressing, logical_addr)) = target else {
                 continue;
@@ -182,6 +195,7 @@ impl CanDiagGateway {
                 );
                 continue;
             }
+            let response_key = (addressing.interface.clone(), addressing.response_id);
             let conn = CanEcuConnection::new(addressing);
             if !self
                 .is_ecu_discovered_by_name(&ecu_name.to_lowercase(), DiscoveredAs::from(&conn))
@@ -189,6 +203,25 @@ impl CanDiagGateway {
             {
                 continue;
             }
+            if let Some(listening_ecu) = listening_on.get(&response_key) {
+                tracing::error!(
+                    ecu_name = %ecu_name,
+                    listening_ecu = %listening_ecu,
+                    interface = %response_key.0,
+                    response_id = %response_key.1,
+                    "Multiple online CAN ECUs with the same response ID detected for \
+                    functional request. Only using the first one."
+                );
+                results.insert(
+                    ecu_name.clone(),
+                    Err(DiagServiceError::ResourceError(format!(
+                        "ECU {ecu_name} is online, but another ECU with the same CAN addressing \
+                         exists and is online."
+                    ))),
+                );
+                continue;
+            }
+            listening_on.insert(response_key, ecu_name.clone());
             match conn.open_listener() {
                 Ok(exchange) => listeners.push((ecu_name, logical_addr, exchange)),
                 Err(e) => {
@@ -604,5 +637,49 @@ mod tests {
             results.get("ECU3"),
             Some(Err(DiagServiceError::RequestNotSupported(_)))
         ));
+    }
+
+    /// Two online ECUs on the same CAN response ID get one listener only, also
+    /// when their request lock keys differ (here: different logical
+    /// addresses) or their request IDs differ. The first ECU by name keeps the
+    /// ID; ECUs on other IDs are not affected.
+    ///
+    /// [[ test~can-functional-duplicate-can-ids, ECUs sharing a CAN response ID get one listener, test ]]
+    #[tokio::test]
+    async fn ecus_sharing_a_response_id_get_one_listener() {
+        let gw = gateway(
+            &[
+                ("ECU_A", 0x1001, 0x700, 0x708),
+                ("ECU_B", 0x1002, 0x700, 0x708),
+                ("ECU_C", 0x1003, 0x701, 0x708),
+                ("ECU_D", 0x1004, 0x702, 0x70A),
+            ],
+            vec!["ECU_A", "ECU_B", "ECU_C", "ECU_D"],
+        );
+        let (_, targets) = gw
+            .functional_targets(&expected(&[
+                (0x1004, "ECU_D"),
+                (0x1003, "ECU_C"),
+                (0x1002, "ECU_B"),
+                (0x1001, "ECU_A"),
+            ]))
+            .await;
+        let mut results = FunctionalResults::default();
+
+        // Whether a socket on the test interface opens does not matter here:
+        // the duplicates are rejected without opening a socket of their own.
+        let _listeners = gw.open_functional_listeners(targets, &mut results).await;
+
+        let duplicate = |ecu: &str| {
+            matches!(
+                results.get(ecu),
+                Some(Err(DiagServiceError::ResourceError(message)))
+                    if message.contains("same CAN addressing")
+            )
+        };
+        assert!(duplicate("ECU_B"));
+        assert!(duplicate("ECU_C"));
+        assert!(!duplicate("ECU_A"));
+        assert!(!duplicate("ECU_D"));
     }
 }

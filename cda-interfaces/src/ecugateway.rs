@@ -124,8 +124,10 @@ pub trait PhysicalTransport: Shutdown + Clone + Send + Sync + 'static {
 }
 
 /// Functional diagnostic send.
-/// `DoIP` implements this; CAN returns `RequestNotSupported` until functional
-/// addressing is implemented.
+/// The `DoIP` and CAN gateways implement this. The transport router sends a
+/// request to the transport named in [`TransmissionParameters::transport`] and
+/// returns `RequestNotSupported` for K-Line, as functional communication over
+/// K-Line is not implemented yet.
 pub trait FunctionalTransport: PhysicalTransport {
     /// Send a functional request to a gateway using functional addressing.
     /// The gateway will broadcast the request to all ECUs behind it.

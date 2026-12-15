@@ -1057,8 +1057,9 @@ Functional Communication
       addressing their database carries.
     - The parameters of this request shall not depend on the order of the ECUs: the
       response timeout shall be the longest ``CP_P6Max`` of its ECUs.
-    - An ECU with the same CAN addressing as another online ECU of the group shall be
-      reported with an error instead of being addressed twice.
+    - An ECU with the same CAN response ID on the same interface as another online ECU of
+      the group shall be reported with an error instead of being addressed twice, whatever
+      addressing its database carries otherwise.
     - The request shall fit into one ISO-TP single frame. Longer requests shall be rejected
       before anything is sent, because a segmented request has no single receiver for the
       flow control.
@@ -1074,6 +1075,12 @@ Functional Communication
       A response to another service shall still count as a reply of the ECU.
     - ECUs that are unknown in the CAN topology or not discovered shall be handled as on
       ``DoIP``: a timeout error when a positive response is expected, no result otherwise.
+
+    **K-Line Transport**
+
+    - Functional communication over K-Line is not supported. ECUs of the group that are
+      bound to the K-Line transport shall not be addressed over ``DoIP`` or CAN, whatever
+      addressing their database carries, and shall be reported with a "not supported" error.
 
     .. uml::
         :caption: Functional Communication Flow
