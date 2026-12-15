@@ -74,3 +74,14 @@ Communication
     - A request that times out while waiting fails with a timeout error and is not sent.
     - Multi-ECU (functional group) acquisitions wait for the latest holder deadline of the
       involved ECUs.
+
+.. testset:: CAN ISO-TP Flow Control
+    :id: testset~can-isotp-flow-control
+    :links: test~can-isotp-flow-control-stmin-encoding, test~can-isotp-flow-control-stmin-rounding, test~can-isotp-flow-control-micros-com-param, test~can-isotp-flow-control-from-mdd, test~can-isotp-flow-control-defaults, test~can-isotp-flow-control-config-precedence, test~can-isotp-flow-control-out-of-range, test~can-isotp-flow-control-per-ecu, test~can-isotp-flow-control-socket-options
+    :status: draft
+
+    Verifies the ISO-TP flow control the CAN gateway sends while it receives a segmented
+    response: the ISO 15765-2 encoding and rounding of ``STmin``, the microsecond com-param,
+    resolution from the MDD com-params ``CP_BlockSize`` and ``CP_STmin`` with config
+    precedence, safe fallback for out-of-range values, the unchanged defaults, and that each
+    ISO-TP socket uses the values of its ECU.

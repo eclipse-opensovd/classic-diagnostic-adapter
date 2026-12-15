@@ -111,6 +111,16 @@ value = 2024
 name = "CP_CanFuncReqId"
 precedence = "Config"
 value = 2015
+
+[can.block_size]
+name = "CP_BlockSize"
+precedence = "Config"
+value = 8
+
+[can.st_min]
+name = "CP_STmin"
+precedence = "Config"
+value = 20000
 "#,
     )
     .expect("valid partial com_params TOML");

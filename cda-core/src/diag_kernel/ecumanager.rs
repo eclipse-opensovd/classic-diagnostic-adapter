@@ -100,6 +100,9 @@ pub struct EcuManager<S: SecurityPlugin> {
     pub(in crate::diag_kernel) can_ids: Option<cda_interfaces::CanIds>,
     pub(in crate::diag_kernel) can_functional_id: Option<cda_interfaces::CanId>,
     pub(in crate::diag_kernel) kline_addressing: Option<cda_interfaces::KLineAddressing>,
+    /// ISO-TP flow control values from the MDD com-params `CP_BlockSize` and
+    /// `CP_STmin` (or config override); see [`Self::resolve_can_flow_control`].
+    pub(in crate::diag_kernel) can_flow_control: cda_interfaces::CanFlowControl,
 
     pub(in crate::diag_kernel) nack_number_of_retries: HashMap<u8, u32>,
     pub(in crate::diag_kernel) diagnostic_ack_timeout: Duration,
@@ -209,6 +212,10 @@ impl<S: SecurityPlugin> cda_interfaces::CanComParamProvider for EcuManager<S> {
 
     fn can_functional_id(&self) -> Option<cda_interfaces::CanId> {
         self.can_functional_id
+    }
+
+    fn can_flow_control(&self) -> cda_interfaces::CanFlowControl {
+        self.can_flow_control
     }
 }
 
@@ -527,6 +534,60 @@ impl<S: SecurityPlugin> EcuManager<S> {
             })
     }
 
+    /// Resolves the ISO-TP flow control values from `CP_BlockSize` and
+    /// `CP_STmin`: config override (`precedence = "Config"`) > database
+    /// com-param > config value. A value that cannot be read or does not fit
+    /// falls back to a safe value, so it cannot fail the ECU load.
+    fn resolve_can_flow_control(
+        database: &datatypes::DiagnosticDatabase,
+        data_protocol: Option<&datatypes::Protocol<'_>>,
+        com_params: &ComParams,
+    ) -> cda_interfaces::CanFlowControl {
+        let can = &com_params.can;
+        let block_size = database
+            .find_com_param(data_protocol, &can.block_size)
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    param_name = %can.block_size.name,
+                    error = %e,
+                    "Failed to read com-param, using the configured value"
+                );
+                can.block_size.value
+            });
+        // A block size that does not fit is capped at the largest one, which
+        // still paces the ECU, like STmin is capped at 127 ms; 0 would mean no
+        // limit, the opposite of what a configured block size asks for.
+        let block_size = u8::try_from(block_size).unwrap_or_else(|_| {
+            tracing::warn!(
+                param_name = %can.block_size.name,
+                value = block_size,
+                "Block size does not fit in one byte, using 255"
+            );
+            u8::MAX
+        });
+        let st_min = database
+            .find_com_param(data_protocol, &can.st_min)
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    param_name = %can.st_min.name,
+                    error = %e,
+                    "Failed to read com-param, using the configured value"
+                );
+                can.st_min.value
+            });
+        if st_min.0 > 127_000 {
+            tracing::warn!(
+                param_name = %can.st_min.name,
+                micros = st_min.0,
+                "STmin above 127 ms cannot be encoded, using 127 ms"
+            );
+        }
+        cda_interfaces::CanFlowControl {
+            block_size,
+            st_min: cda_interfaces::CanFlowControl::st_min_from_micros(st_min.0),
+        }
+    }
+
     /// Resolve a logical address, keeping track of whether it was actually
     /// resolved (config override or database hit) as opposed to falling back
     /// to the com-param default.
@@ -759,6 +820,9 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 .ok()
         });
 
+        let can_flow_control =
+            Self::resolve_can_flow_control(&database, data_protocol_ref, com_params);
+
         let kline = &com_params.kline;
         let kline_address = |config: &ComParamConfig<Option<u32>>| {
             kline_address_byte(
@@ -795,6 +859,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             can_ids,
             can_functional_id,
             kline_addressing,
+            can_flow_control,
             nack_number_of_retries,
             diagnostic_ack_timeout: database
                 .find_com_param(data_protocol_ref, &com_params.doip.diagnostic_ack_timeout)?,
@@ -927,6 +992,8 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 .and_then(|id| cda_interfaces::CanId::try_from(id).ok()),
             // Functional descriptions are not physical K-Line nodes.
             kline_addressing: None,
+            // Functional descriptions receive no physical CAN responses.
+            can_flow_control: cda_interfaces::CanFlowControl::default(),
             nack_number_of_retries,
             diagnostic_ack_timeout: com_params.doip.diagnostic_ack_timeout.value,
             retry_period: com_params.doip.retry_period.value,
@@ -1679,5 +1746,74 @@ mod tests {
             EcuManagerType::FunctionalDescription,
         );
         assert_eq!(ecu.kline_addressing(), None);
+    }
+
+    /// [[ test~can-isotp-flow-control-from-mdd, Flow control is read from the MDD com-params, test ]]
+    #[tokio::test]
+    async fn can_flow_control_is_read_from_the_mdd_com_params() {
+        use cda_interfaces::{CanComParamProvider as _, CanFlowControl};
+
+        let ecu = ecu_manager_with_com_param_refs(
+            &[("CP_BlockSize", "8"), ("CP_STmin", "20000")],
+            &ComParams::default(),
+        );
+        assert_eq!(
+            ecu.can_flow_control(),
+            CanFlowControl {
+                block_size: 8,
+                st_min: 0x14,
+            }
+        );
+    }
+
+    /// [[ test~can-isotp-flow-control-defaults, Flow control defaults to no limit and no pause, test ]]
+    #[tokio::test]
+    async fn can_flow_control_defaults_to_no_limit_and_no_pause() {
+        use cda_interfaces::{CanComParamProvider as _, CanFlowControl};
+
+        let ecu = ecu_manager_with_com_param_refs(&[], &ComParams::default());
+        assert_eq!(ecu.can_flow_control(), CanFlowControl::default());
+    }
+
+    /// [[ test~can-isotp-flow-control-config-precedence, Configured flow control wins with config precedence, test ]]
+    #[tokio::test]
+    async fn can_flow_control_config_value_wins_with_config_precedence() {
+        use cda_interfaces::{CanComParamProvider as _, CanFlowControl, datatypes::ComParamMicros};
+
+        let mut com_params = ComParams::default();
+        com_params.can.block_size.value = 4;
+        com_params.can.block_size.precedence = ComParamPrecedence::Config;
+        com_params.can.st_min.value = ComParamMicros(500);
+        com_params.can.st_min.precedence = ComParamPrecedence::Config;
+        let ecu = ecu_manager_with_com_param_refs(
+            &[("CP_BlockSize", "8"), ("CP_STmin", "20000")],
+            &com_params,
+        );
+        assert_eq!(
+            ecu.can_flow_control(),
+            CanFlowControl {
+                block_size: 4,
+                st_min: 0xF5,
+            }
+        );
+    }
+
+    /// [[ test~can-isotp-flow-control-out-of-range, Out-of-range flow control values fall back safely, test ]]
+    #[tokio::test]
+    async fn can_flow_control_out_of_range_values_fall_back_safely() {
+        use cda_interfaces::{CanComParamProvider as _, CanFlowControl};
+
+        let ecu = ecu_manager_with_com_param_refs(
+            &[("CP_BlockSize", "300"), ("CP_STmin", "200000")],
+            &ComParams::default(),
+        );
+        // Both are capped at their largest value, so the ECU is still paced.
+        assert_eq!(
+            ecu.can_flow_control(),
+            CanFlowControl {
+                block_size: u8::MAX,
+                st_min: 0x7F,
+            }
+        );
     }
 }
