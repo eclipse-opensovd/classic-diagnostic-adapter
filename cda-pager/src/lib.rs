@@ -47,14 +47,30 @@ mod global {
 
     use crate::{PagedRegionHandle, PagerConfig, PagerError, PagerHub};
 
-    static HUB: OnceLock<Arc<PagerHub>> = OnceLock::new();
+    static HUB: OnceLock<(PagerConfig, Arc<PagerHub>)> = OnceLock::new();
+
+    /// The hub is process-wide, so the CDA may be started again in the same
+    /// process (e.g. in tests) as long as the pager configuration is unchanged.
+    fn ensure_same_config(active: &PagerConfig, config: &PagerConfig) -> Result<(), PagerError> {
+        if active == config {
+            Ok(())
+        } else {
+            Err(PagerError::AlreadyInitialized)
+        }
+    }
 
     pub fn init(config: &PagerConfig) -> Result<(), PagerError> {
         if !config.enabled {
             return Ok(());
         }
+        if let Some((active, _)) = HUB.get() {
+            return ensure_same_config(active, config);
+        }
         let hub = PagerHub::new(*config)?;
-        HUB.set(hub).map_err(|_| PagerError::AlreadyInitialized)?;
+        if HUB.set((*config, hub)).is_err() {
+            let (active, _) = HUB.get().ok_or(PagerError::AlreadyInitialized)?;
+            return ensure_same_config(active, config);
+        }
         tracing::info!(
             pool_size = %config.pool_size,
             page_size = %config.page_size,
@@ -66,11 +82,11 @@ mod global {
     }
 
     pub fn open_file(path: &str) -> Result<Option<PagedRegionHandle>, PagerError> {
-        HUB.get().map(|hub| hub.open_file(path)).transpose()
+        HUB.get().map(|(_, hub)| hub.open_file(path)).transpose()
     }
 
     pub fn stats() -> Option<crate::PagerStats> {
-        HUB.get().map(|hub| hub.stats())
+        HUB.get().map(|(_, hub)| hub.stats())
     }
 }
 
@@ -96,11 +112,12 @@ mod global {
 }
 
 /// Creates the process-wide pager hub. Does nothing if `config.enabled` is
-/// `false`.
+/// `false` or the hub is already running with the same configuration.
 ///
 /// # Errors
 /// Returns an error if the configuration is invalid, userfaultfd is not
-/// available, the pager was already initialized, or the platform is not Linux.
+/// available, the pager was already initialized with a different
+/// configuration, or the platform is not Linux.
 pub fn init(config: &PagerConfig) -> Result<(), PagerError> {
     global::init(config)
 }

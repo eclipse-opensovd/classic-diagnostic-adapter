@@ -24,7 +24,7 @@ const DEFAULT_PAGE_SIZE: usize = 4096;
 /// Tunables for the global pager. All values are process-wide: a single hub
 /// serves every opened MDD file and `pool_size` caps the number of
 /// resident pages across all of them combined.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 #[allow(
     clippy::struct_excessive_bools,

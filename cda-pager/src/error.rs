@@ -22,6 +22,6 @@ pub enum PagerError {
     Syscall(String),
     #[error("The userfaultfd pager is only supported on Linux")]
     Unsupported,
-    #[error("The pager was already initialized")]
+    #[error("The pager was already initialized with a different configuration")]
     AlreadyInitialized,
 }
