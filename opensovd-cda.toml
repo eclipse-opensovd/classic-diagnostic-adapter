@@ -986,16 +986,19 @@
 # Minimum fraction (0.0..=1.0) of the pool to evict whenever eviction
 # is triggered. Batching amortizes the eviction overhead.
 # eviction_batch_fraction = 0.0
-# Pager page size in bytes. Must be a power of two and at least 4096.
-# page_size = 4096
-# Global budget for resident pages across all open MDD files, in bytes.
-# pool_size_bytes = 104857600
+# Pager page size. Must be a power of two and at least 4096 bytes.
+# Accepts bytes or a size with a binary unit, e.g. `"4K"`.
+# page_size = "4K"
+# Global budget for resident pages across all open MDD files. Accepts
+# bytes or a size with a binary unit, e.g. `"100M"`.
+# pool_size = "100M"
 # Load the prefetch batch preceding the faulting page instead of the
 # pages following it.
 # prefetch_backward = false
-# Number of contiguous pages speculatively loaded per fault. Capped at
-# the pool size in pages.
-# prefetch_pages = 32
+# Amount of contiguous data speculatively loaded per fault, rounded down
+# to whole pages. Must be at least one page and is capped at the pool
+# size. Accepts bytes or a size with a binary unit, e.g. `"128K"`.
+# prefetch_size = "128K"
 
 # Configuration for update plugin, i.e. storage paths
 [runtime_update_config]

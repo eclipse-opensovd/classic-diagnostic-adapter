@@ -36,3 +36,6 @@ libc = { workspace = true }
 nix = { workspace = true }
 userfaultfd = { workspace = true }
 userfaultfd-sys = { workspace = true }
+
+[dev-dependencies]
+toml = { workspace = true }

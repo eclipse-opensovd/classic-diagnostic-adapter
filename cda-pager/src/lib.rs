@@ -22,12 +22,14 @@
 //! file that is paged by the hub. When the pager is not enabled, [`open_file`]
 //! returns `Ok(None)` and callers are expected to fall back to `mmap`.
 
+mod byte_size;
 mod config;
 mod error;
 #[cfg(target_os = "linux")]
 mod hub;
 pub mod replacement;
 
+pub use byte_size::ByteSize;
 pub use config::PagerConfig;
 pub use error::PagerError;
 #[cfg(target_os = "linux")]
@@ -54,9 +56,9 @@ mod global {
         let hub = PagerHub::new(*config)?;
         HUB.set(hub).map_err(|_| PagerError::AlreadyInitialized)?;
         tracing::info!(
-            pool_size_bytes = config.pool_size_bytes,
-            page_size = config.page_size,
-            prefetch_pages = config.prefetch_pages,
+            pool_size = %config.pool_size,
+            page_size = %config.page_size,
+            prefetch_size = %config.prefetch_size,
             eviction = config.eviction.as_str(),
             "Userfaultfd pager enabled"
         );

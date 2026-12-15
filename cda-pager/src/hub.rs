@@ -23,7 +23,7 @@
 //!   [`PagerHub::open_file`]); each gets its own anonymous mmap "arena" sized
 //!   to the file, registered against the shared `userfaultfd`.
 //! - Residency and eviction bookkeeping (the replacement policy and the
-//!   `loaded_count` counter) are *global*, not per file: `pool_size_bytes`
+//!   `loaded_count` counter) are *global*, not per file: `pool_size`
 //!   caps the number of resident pages across all currently-open files
 //!   combined, so pages from one file can evict pages from another.
 //! - *Which* page gets evicted is delegated to a pluggable
@@ -205,19 +205,21 @@ impl PagerHub {
         // SAFETY: `sysconf` has no preconditions.
         let system_page =
             usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
-        if config.page_size < system_page {
+        let page_size = config.page_size.bytes();
+        if page_size < system_page {
             return Err(PagerError::InvalidConfig(format!(
                 "page size {} is smaller than the system page size {system_page}",
                 config.page_size
             )));
         }
 
-        let pool_size_pages = (config.pool_size_bytes / config.page_size).max(1);
+        let pool_size_pages = (config.pool_size.bytes() / page_size).max(1);
         // A batch larger than the pool could never be resident at once.
-        let prefetch_pages = config.prefetch_pages.min(pool_size_pages);
-        if prefetch_pages < config.prefetch_pages {
+        let configured_prefetch_pages = config.prefetch_pages();
+        let prefetch_pages = configured_prefetch_pages.min(pool_size_pages);
+        if prefetch_pages < configured_prefetch_pages {
             tracing::warn!(
-                configured = config.prefetch_pages,
+                configured = configured_prefetch_pages,
                 capped = prefetch_pages,
                 "Prefetch batch exceeds the pool size, capping it"
             );
@@ -230,7 +232,7 @@ impl PagerHub {
         let hub = Arc::new(Self {
             uffd,
             pool_size_pages,
-            page_size: config.page_size,
+            page_size,
             prefetch_pages,
             prefetch_backward: config.prefetch_backward,
             eviction_batch_pages,
@@ -240,7 +242,7 @@ impl PagerHub {
                 policy: replacement::build(config.eviction),
                 victim_buf: Vec::with_capacity(prefetch_pages.max(eviction_batch_pages)),
                 loaded_count: 0,
-                io_buf: AlignedBuf::new(prefetch_pages * config.page_size, config.page_size),
+                io_buf: AlignedBuf::new(prefetch_pages * page_size, page_size),
                 stat_loads: 0,
                 stat_evicts: 0,
                 stat_misses: 0,
@@ -791,7 +793,7 @@ mod tests {
     use std::io::Write;
 
     use super::*;
-    use crate::EvictionKind;
+    use crate::{ByteSize, EvictionKind};
 
     fn write_temp_file(name: &str, len: usize) -> String {
         let path = std::env::temp_dir().join(format!(
@@ -831,9 +833,9 @@ mod tests {
 
     fn config(page_size: usize, cap_pages: usize, eviction: EvictionKind) -> PagerConfig {
         PagerConfig {
-            pool_size_bytes: page_size * cap_pages,
-            page_size,
-            prefetch_pages: 16,
+            pool_size: ByteSize(page_size * cap_pages),
+            page_size: ByteSize(page_size),
+            prefetch_size: ByteSize(page_size * 16),
             prefetch_backward: false,
             eviction,
             eviction_batch_fraction: 0.0,
@@ -991,7 +993,7 @@ mod tests {
         std::fs::write(&path, &contents).unwrap();
 
         let mut cfg = config(page_size, total_pages, EvictionKind::Fifo);
-        cfg.prefetch_pages = 4;
+        cfg.prefetch_size = ByteSize(page_size * 4);
         cfg.prefetch_backward = true;
         let Some(hub) = new_hub(cfg) else {
             return;
