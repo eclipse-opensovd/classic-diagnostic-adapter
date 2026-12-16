@@ -409,6 +409,16 @@ fn parse_json_to_f64(
     if let Some(s) = value.as_str()
         && let Some(phys_type) = physical_type
     {
+        // Parse Float32 strings as f64 for scaling, matching JSON numbers. Rounding to f32
+        // first can change the integer result after inverse scaling and truncation.
+        let phys_type = if phys_type.base_type == DataType::Float32 {
+            PhysicalType {
+                base_type: DataType::Float64,
+                ..phys_type
+            }
+        } else {
+            phys_type
+        };
         let base_bytes = decode_numeric_val_from_str_with_bit_len(s, phys_type, None)?;
         let val = match phys_type.base_type {
             DataType::Int32 => {
@@ -2474,6 +2484,47 @@ mod tests {
             let result =
                 super::parse_json_to_f64(&serde_json::json!("600"), physical_type).unwrap();
             assert_eq!(result, 600.0);
+        }
+    }
+
+    #[test]
+    fn test_float32_physical_string_and_number_scale_consistently() {
+        let coded_type = create_diag_coded_type_stl(DataType::UInt32, Some(8));
+        let physical_type = Some(PhysicalType {
+            precision: None,
+            base_type: DataType::Float32,
+            display_radix: None,
+        });
+        for category in [CompuCategory::Linear, CompuCategory::ScaleLinear] {
+            let method = CompuMethod {
+                category,
+                internal_to_phys: CompuFunction {
+                    scales: vec![CompuScale {
+                        rational_coefficients: Some(CompuRationalCoefficients {
+                            numerator: vec![0.0, 4.2],
+                            denominator: vec![1.0],
+                        }),
+                        consts: None,
+                        lower_limit: None,
+                        upper_limit: None,
+                        inverse_values: None,
+                    }],
+                },
+            };
+            for value in [serde_json::json!("4.2"), serde_json::json!(4.2)] {
+                let result = super::json_value_to_uds_data(
+                    &coded_type,
+                    Some(method.clone()),
+                    physical_type,
+                    &value,
+                    BinaryEncoding::Hex,
+                );
+                assert_eq!(
+                    result,
+                    Ok(1u32.to_be_bytes().to_vec()),
+                    "{category:?}: {value}"
+                );
+            }
         }
     }
 
