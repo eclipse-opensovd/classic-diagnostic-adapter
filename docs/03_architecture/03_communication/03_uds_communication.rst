@@ -1011,15 +1011,16 @@ Functional Communication
     **CAN Transport**
 
     The UDS layer asks the transport router which transport each ECU is pinned or bound to
-    (without probing it) and groups the ECUs by that transport first. ECUs bound to CAN
-    or K-Line do not take part in the grouping by gateway address, also when their database
+    (without probing it) and groups the ECUs by that transport first. ECUs bound to CAN or
+    K-Line do not take part in the grouping by gateway address, also when their database
     carries ``DoIP`` addressing; CAN-only databases share the fallback logical address
     anyway. The ECUs bound to CAN go into one extra group that is sent once, and so do the
     ECUs bound to K-Line. ECUs bound to ``DoIP``, or not bound yet, are grouped by gateway
-    address. A second online ECU with the same request lock key is logged and reported with a
-    resource error. The group takes the longest ``CP_P6Max`` of its ECUs
-    as timeout and its other parameters from the first ECU by name, so they do not depend
-    on map order.
+    address. The ECUs of the group are processed in name order, so the grouping does not
+    depend on map order: of several online ECUs with the same request lock key, the first by
+    name is used, and the others are logged and reported with a resource error. The group
+    takes the longest ``CP_P6Max`` of its ECUs as timeout and its other parameters from the
+    first ECU by name, so they do not depend on map order.
 
     The UDS layer names the transport of every group in the transmission parameters
     (``CAN`` or ``K-Line`` for these groups, ``DoIP`` for the gateway groups). The router
@@ -1041,11 +1042,12 @@ Functional Communication
        ``DoIP``. ECUs with extended addressing are reported as not supported, as the
        functional frame is sent with normal addressing.
     3. Opens one ISO-TP socket per ECU on its physical request/response IDs without sending
-       anything, so that no early response is missed. Only the first ECU by name gets a
-       socket on a response ID of an interface: two sockets on it would both receive every
-       answer and both send flow control for a segmented one. This also covers ECUs whose
-       request lock keys differ, e.g. two databases with ``DoIP`` addressing describing the
-       same CAN node. The others are logged and reported with a resource error.
+       anything, so that no early response is missed. Only the first ECU by name whose
+       socket opens gets a response ID of an interface: two sockets on it would both receive
+       every answer and both send flow control for a segmented one. An ID whose socket
+       failed to open stays free for the next ECU. This also covers ECUs whose request lock
+       keys differ, e.g. two databases with ``DoIP`` addressing describing the same CAN
+       node. The others are logged and reported with a resource error.
     4. Sends the request once on the functional ID, using the same broadcast socket as the
        functional tester present.
     5. Reads the response of every ECU in parallel within the response window (the full

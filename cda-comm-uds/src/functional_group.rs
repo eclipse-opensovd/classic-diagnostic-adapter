@@ -339,9 +339,12 @@ impl<S: EcuGateway, T: EcuManager> UdsFunctionalGroup for UdsManager<S, T> {
         payload: Option<UdsPayloadData>,
         map_to_json: bool,
     ) -> HashMap<String, Result<Self::Response, DiagServiceError>> {
-        let ecu_list = self
+        let mut ecu_list = self
             .ecus_for_functional_group(functional_group, false)
             .await;
+        // The list comes from map iteration; sorted by name, the grouping and
+        // the winner among ECUs with the same addressing do not depend on it.
+        ecu_list.sort_unstable();
 
         if ecu_list.is_empty() {
             tracing::warn!(
@@ -1147,7 +1150,8 @@ mod tests {
 
     /// CAN-only ECUs share the fallback logical address. They must still get
     /// one functional send together; an ECU with the same CAN IDs as another
-    /// online ECU is reported instead of sent twice.
+    /// online ECU is reported instead of sent twice. The first ECU by name is
+    /// sent, whatever the map order.
     ///
     /// [[ test~uds-functional-can-only-ecus-one-send, CAN-only ECUs share one functional send, test ]]
     #[tokio::test]
@@ -1184,16 +1188,10 @@ mod tests {
             panic!("expected one functional send, got {}", targets.len());
         };
         assert_eq!(*transport, Some(TransportType::Can));
-        // Which of the twins is sent depends on map order; the other is rejected.
-        assert_eq!(sent.len(), 2);
-        assert!(sent.contains(&"front".to_owned()));
-        let rejected = if sent.contains(&"rear".to_owned()) {
-            "rear_twin"
-        } else {
-            "rear"
-        };
+        // "rear" comes first by name, so its twin is the one rejected.
+        assert_eq!(sent, &["front".to_owned(), "rear".to_owned()]);
         assert!(matches!(
-            results.get(rejected),
+            results.get("rear_twin"),
             Some(Err(DiagServiceError::ResourceError(message)))
                 if message.contains("same CAN addressing")
         ));

@@ -75,7 +75,9 @@ impl CanDiagGateway {
 
         // Listen first: open one ISO-TP socket per ECU before anything is
         // sent, so no fast answer is missed.
-        let listeners = self.open_functional_listeners(targets, &mut results).await;
+        let listeners = self
+            .open_functional_listeners(targets, &mut results, CanEcuConnection::open_listener)
+            .await;
 
         if !listeners.is_empty() {
             // Send the request once on the functional broadcast ID, on the same
@@ -169,13 +171,18 @@ impl CanDiagGateway {
     /// flow control for a segmented one, which corrupts the transfer. That
     /// happens when two databases describe the same node (for example
     /// alternative ECUs of which only one is installed), whatever their
-    /// request lock keys are. The first ECU by name keeps the ID; the others
-    /// get an error in `results`.
-    async fn open_functional_listeners(
+    /// request lock keys are. The first ECU by name whose socket opens keeps
+    /// the ID; later ECUs on it get an error in `results`. An ID whose socket
+    /// failed to open stays free for the next ECU.
+    ///
+    /// `open` opens the socket of one ECU (`CanEcuConnection::open_listener`;
+    /// tests pass a stand-in).
+    async fn open_functional_listeners<E>(
         &self,
         targets: Vec<FunctionalTarget>,
         results: &mut FunctionalResults,
-    ) -> Vec<(String, u16, CanExchange)> {
+        mut open: impl FnMut(&CanEcuConnection) -> Result<E, CanError>,
+    ) -> Vec<(String, u16, E)> {
         let mut listeners = Vec::new();
         let mut listening_on: HashMap<(String, CanId), String> = HashMap::default();
         for (ecu_name, target) in targets {
@@ -221,9 +228,12 @@ impl CanDiagGateway {
                 );
                 continue;
             }
-            listening_on.insert(response_key, ecu_name.clone());
-            match conn.open_listener() {
-                Ok(exchange) => listeners.push((ecu_name, logical_addr, exchange)),
+            match open(&conn) {
+                Ok(exchange) => {
+                    // Reserved only now: a socket that failed to open owns no ID.
+                    listening_on.insert(response_key, ecu_name.clone());
+                    listeners.push((ecu_name, logical_addr, exchange));
+                }
                 Err(e) => {
                     results.insert(ecu_name, Err(DiagServiceError::NoResponse(e.to_string())));
                 }
@@ -641,8 +651,9 @@ mod tests {
 
     /// Two online ECUs on the same CAN response ID get one listener only, also
     /// when their request lock keys differ (here: different logical
-    /// addresses) or their request IDs differ. The first ECU by name keeps the
-    /// ID; ECUs on other IDs are not affected.
+    /// addresses) or their request IDs differ. The ID is reserved only by a
+    /// socket that opened: when the first ECU's socket fails, the next ECU on
+    /// the ID gets it. ECUs on other IDs are not affected.
     ///
     /// [[ test~can-functional-duplicate-can-ids, ECUs sharing a CAN response ID get one listener, test ]]
     #[tokio::test]
@@ -665,21 +676,32 @@ mod tests {
             ]))
             .await;
         let mut results = FunctionalResults::default();
-
-        // Whether a socket on the test interface opens does not matter here:
-        // the duplicates are rejected without opening a socket of their own.
-        let _listeners = gw.open_functional_listeners(targets, &mut results).await;
-
-        let duplicate = |ecu: &str| {
-            matches!(
-                results.get(ecu),
-                Some(Err(DiagServiceError::ResourceError(message)))
-                    if message.contains("same CAN addressing")
-            )
+        // Stand-in for the socket: the first one (ECU_A, by name) fails to open.
+        let mut opened = 0u32;
+        let open = |_: &CanEcuConnection| {
+            opened = opened.saturating_add(1);
+            if opened == 1 {
+                Err(CanError::SocketError("no such device".to_owned()))
+            } else {
+                Ok(())
+            }
         };
-        assert!(duplicate("ECU_B"));
-        assert!(duplicate("ECU_C"));
-        assert!(!duplicate("ECU_A"));
-        assert!(!duplicate("ECU_D"));
+
+        let listeners = gw
+            .open_functional_listeners(targets, &mut results, open)
+            .await;
+
+        let listening: Vec<&str> = listeners.iter().map(|(ecu, _, ())| ecu.as_str()).collect();
+        assert_eq!(listening, ["ECU_B", "ECU_D"]);
+        assert!(matches!(
+            results.get("ECU_A"),
+            Some(Err(DiagServiceError::NoResponse(_)))
+        ));
+        assert!(matches!(
+            results.get("ECU_C"),
+            Some(Err(DiagServiceError::ResourceError(message)))
+                if message.contains("same CAN addressing")
+        ));
+        assert_eq!(results.len(), 2);
     }
 }
