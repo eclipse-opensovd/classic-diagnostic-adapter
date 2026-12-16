@@ -318,7 +318,7 @@ fn decode_numeric_val_from_str_with_bit_len(
             // 0x -> hex, 0o -> octal, 0b -> binary, else -> decimal.
             // display_radix from the physical type is ignored.
             let lowercase = value.to_lowercase();
-            if lowercase.starts_with("0x") {
+            let decoded = if lowercase.starts_with("0x") {
                 let decoded = decode_hex_with_optional_prefix(value)?;
                 // Leading zero bytes do not change the value, strip them before
                 // checking that the value fits into an u32.
@@ -334,31 +334,22 @@ fn decode_numeric_val_from_str_with_bit_len(
                             "Input value {value} is too large for UInt32"
                         ))
                     })?;
-                let u32_val = u32::from_be_bytes(bytes);
-                if let Some(bit_len) = bit_len {
-                    validate_bit_len_unsigned(u32_val, bit_len)?;
-                }
-                Ok(u32_val.to_be_bytes().to_vec())
+                u32::from_be_bytes(bytes)
             } else if lowercase.starts_with("0o") {
-                decode_u32_octal_with_optional_prefix(value)
+                decode_u32_octal_with_optional_prefix(value)?
             } else if lowercase.starts_with("0b") {
-                decode_u32_binary_with_optional_prefix(value)
+                decode_u32_binary_with_optional_prefix(value)?
             } else {
-                value
-                    .parse::<u32>()
-                    .map_err(|_| {
-                        DiagServiceError::ParameterConversionError(format!(
-                            "Invalid value for UInt32: {value}"
-                        ))
-                    })
-                    .and_then(|v| {
-                        if let Some(bit_len) = bit_len {
-                            validate_bit_len_unsigned(v, bit_len)?;
-                        }
-                        Ok(v)
-                    })
-                    .map(|v| v.to_be_bytes().to_vec())
+                value.parse::<u32>().map_err(|_| {
+                    DiagServiceError::ParameterConversionError(format!(
+                        "Invalid value for UInt32: {value}"
+                    ))
+                })?
+            };
+            if let Some(bit_len) = bit_len {
+                validate_bit_len_unsigned(decoded, bit_len)?;
             }
+            Ok(decoded.to_be_bytes().to_vec())
         }
         // when parsing str -> float we can ignore the precision
         // as that only specifies how many decimal places are displayed
@@ -510,7 +501,14 @@ fn linear_scaled_value_to_bytes(
             validate_bit_len_unsigned(converted, diag_type.bit_len().unwrap_or(32))?;
             Ok(converted.to_be_bytes().to_vec())
         }
-        DataType::Float32 => Ok((value as f32).to_be_bytes().to_vec()),
+        DataType::Float32 => {
+            if value.is_finite() && value.abs() > f64::from(f32::MAX) {
+                return Err(DiagServiceError::ParameterConversionError(format!(
+                    "Invalid Float32 value: {value}"
+                )));
+            }
+            Ok((value as f32).to_be_bytes().to_vec())
+        }
         DataType::Float64 => Ok(value.to_be_bytes().to_vec()),
         _ => Err(DiagServiceError::InvalidDatabase(
             "Database only supports Int32, UInt32, Float32 and Float64 for linear scaling"
@@ -834,32 +832,28 @@ pub(in crate::diag_kernel) fn json_value_to_uds_data(
     }
 }
 
-fn decode_u32_octal_with_optional_prefix(value: &str) -> Result<Vec<u8>, DiagServiceError> {
+fn decode_u32_octal_with_optional_prefix(value: &str) -> Result<u32, DiagServiceError> {
     let stripped = value.strip_prefix("0o").unwrap_or(value);
     if !stripped.chars().all(|c| ('0'..='7').contains(&c)) {
         return Err(DiagServiceError::ParameterConversionError(
             "Non-octal character found".to_owned(),
         ));
     }
-    u32::from_str_radix(stripped, 8)
-        .map_err(|_| {
-            DiagServiceError::ParameterConversionError(format!("Invalid octal value: {value}"))
-        })
-        .map(|v| v.to_be_bytes().to_vec())
+    u32::from_str_radix(stripped, 8).map_err(|_| {
+        DiagServiceError::ParameterConversionError(format!("Invalid octal value: {value}"))
+    })
 }
 
-fn decode_u32_binary_with_optional_prefix(value: &str) -> Result<Vec<u8>, DiagServiceError> {
+fn decode_u32_binary_with_optional_prefix(value: &str) -> Result<u32, DiagServiceError> {
     let stripped = value.strip_prefix("0b").unwrap_or(value);
     if !stripped.chars().all(|c| c == '0' || c == '1') {
         return Err(DiagServiceError::ParameterConversionError(
             "Non-binary character found".to_owned(),
         ));
     }
-    u32::from_str_radix(stripped, 2)
-        .map_err(|_| {
-            DiagServiceError::ParameterConversionError(format!("Invalid binary value: {value}"))
-        })
-        .map(|v| v.to_be_bytes().to_vec())
+    u32::from_str_radix(stripped, 2).map_err(|_| {
+        DiagServiceError::ParameterConversionError(format!("Invalid binary value: {value}"))
+    })
 }
 
 fn process_numeric_json_value(
@@ -1860,6 +1854,41 @@ mod tests {
     }
 
     #[test]
+    fn test_octal_and_binary_values_respect_coded_bit_length() {
+        let coded_type = create_diag_coded_type_stl(DataType::UInt32, Some(8));
+        let physical_type = Some(PhysicalType {
+            precision: None,
+            base_type: DataType::UInt32,
+            display_radix: None,
+        });
+        for value in ["0o377", "0b11111111"] {
+            assert_eq!(
+                super::json_value_to_uds_data(
+                    &coded_type,
+                    None,
+                    physical_type,
+                    &serde_json::json!(value),
+                    BinaryEncoding::Hex,
+                ),
+                Ok(255u32.to_be_bytes().to_vec()),
+                "{value}"
+            );
+        }
+        for value in ["0o400", "0b100000000"] {
+            assert!(matches!(
+                super::json_value_to_uds_data(
+                    &coded_type,
+                    None,
+                    physical_type,
+                    &serde_json::json!(value),
+                    BinaryEncoding::Hex,
+                ),
+                Err(super::DiagServiceError::ParameterConversionError(_))
+            ));
+        }
+    }
+
+    #[test]
     fn test_validate_bit_len_signed() {
         // Test with bit len = 0 (invalid)
         assert!(super::validate_bit_len_signed(0i16, 0).is_err());
@@ -2617,6 +2646,23 @@ mod tests {
         }
         for value in [-129.0, 128.0, f64::INFINITY, f64::NAN] {
             assert!(super::linear_scaled_value_to_bytes(value, &coded_type).is_err());
+        }
+    }
+
+    #[test]
+    fn test_linear_conversion_float32_coded_bounds() {
+        let coded_type = create_diag_coded_type_stl(DataType::Float32, None);
+        for value in [f32::MIN, f32::MAX] {
+            assert_eq!(
+                super::linear_scaled_value_to_bytes(f64::from(value), &coded_type),
+                Ok(value.to_be_bytes().to_vec())
+            );
+        }
+        for value in [-3.5e38, 3.5e38] {
+            assert!(matches!(
+                super::linear_scaled_value_to_bytes(value, &coded_type),
+                Err(super::DiagServiceError::ParameterConversionError(_))
+            ));
         }
     }
 
