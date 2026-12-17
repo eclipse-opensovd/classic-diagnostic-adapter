@@ -59,11 +59,12 @@ const PERMIT_AQUISITION_TIMEOUT: Duration = Duration::from_secs(10);
 async fn request_permits(
     registry: &Mutex<HashMap<String, Arc<Semaphore>>>,
     mut keys: Vec<String>,
+    timeout: Duration,
 ) -> Result<Box<[OwnedSemaphorePermit]>, DiagServiceError> {
     keys.sort_unstable();
     keys.dedup();
 
-    tokio::time::timeout(PERMIT_AQUISITION_TIMEOUT, async {
+    tokio::time::timeout(timeout, async {
         let semaphores = {
             let mut registry = registry.lock().await;
             keys.into_iter()
@@ -162,7 +163,15 @@ impl<S: EcuGateway, T: UdsEcuDb> UdsManager<S, T> {
         &self,
         keys: Vec<String>,
     ) -> Result<Box<[OwnedSemaphorePermit]>, DiagServiceError> {
-        request_permits(&self.ecu_semaphores, keys).await
+        request_permits(&self.ecu_semaphores, keys, PERMIT_AQUISITION_TIMEOUT).await
+    }
+
+    async fn request_ecu_permits_with_timeout(
+        &self,
+        keys: Vec<String>,
+        timeout: Duration,
+    ) -> Result<Box<[OwnedSemaphorePermit]>, DiagServiceError> {
+        request_permits(&self.ecu_semaphores, keys, timeout).await
     }
 
     fn uds_ecu_db(&self, ecu_name: &str) -> Result<&RwLock<T>, DiagServiceError> {
@@ -563,6 +572,8 @@ mod request_gate_tests {
 
     use super::request_permits;
 
+    const TEST_PERMIT_TIMEOUT: Duration = Duration::from_secs(10);
+
     fn registry(keys: &[&str]) -> Arc<Mutex<HashMap<String, Arc<Semaphore>>>> {
         Arc::new(Mutex::new(
             keys.iter()
@@ -581,9 +592,13 @@ mod request_gate_tests {
     #[tokio::test]
     async fn duplicate_keys_acquire_one_permit() {
         let registry = registry(&["same"]);
-        let permits = request_permits(&registry, vec!["same".to_owned(), "same".to_owned()])
-            .await
-            .expect("duplicate request keys should acquire successfully");
+        let permits = request_permits(
+            &registry,
+            vec!["same".to_owned(), "same".to_owned()],
+            TEST_PERMIT_TIMEOUT,
+        )
+        .await
+        .expect("duplicate request keys should acquire successfully");
 
         assert_eq!(permits.len(), 1);
         assert_eq!(semaphore(&registry, "same").await.available_permits(), 0);
@@ -592,14 +607,43 @@ mod request_gate_tests {
     }
 
     #[tokio::test]
+    async fn request_permit_timeout_is_enforced() {
+        let registry = registry(&["same"]);
+
+        let first = request_permits(&registry, vec!["same".to_owned()], TEST_PERMIT_TIMEOUT)
+            .await
+            .expect("first request should acquire the permit");
+
+        let second = request_permits(
+            &registry,
+            vec!["same".to_owned()],
+            Duration::from_millis(50),
+        )
+        .await;
+
+        assert!(matches!(second, Err(super::DiagServiceError::Timeout)));
+
+        drop(first);
+    }
+
+    #[tokio::test]
     async fn reverse_key_order_does_not_deadlock() {
         let registry = registry(&["a", "b"]);
-        let first = request_permits(&registry, vec!["b".to_owned(), "a".to_owned()])
-            .await
-            .expect("first request should acquire permits");
+        let first = request_permits(
+            &registry,
+            vec!["b".to_owned(), "a".to_owned()],
+            TEST_PERMIT_TIMEOUT,
+        )
+        .await
+        .expect("first request should acquire permits");
         let second_registry = Arc::clone(&registry);
         let second = tokio::spawn(async move {
-            request_permits(&second_registry, vec!["a".to_owned(), "b".to_owned()]).await
+            request_permits(
+                &second_registry,
+                vec!["a".to_owned(), "b".to_owned()],
+                TEST_PERMIT_TIMEOUT,
+            )
+            .await
         });
 
         drop(first);
@@ -613,15 +657,23 @@ mod request_gate_tests {
     #[tokio::test]
     async fn overlapping_key_sets_serialize() {
         let registry = registry(&["a", "b", "c"]);
-        let first = request_permits(&registry, vec!["a".to_owned(), "b".to_owned()])
-            .await
-            .expect("first request should acquire permits");
+        let first = request_permits(
+            &registry,
+            vec!["b".to_owned(), "a".to_owned()],
+            TEST_PERMIT_TIMEOUT,
+        )
+        .await
+        .expect("first request should acquire permits");
         let second_registry = Arc::clone(&registry);
         let (acquired_tx, mut acquired_rx) = mpsc::channel(1);
         let second = tokio::spawn(async move {
-            let permits = request_permits(&second_registry, vec!["b".to_owned(), "c".to_owned()])
-                .await
-                .expect("second request should acquire permits");
+            let permits = request_permits(
+                &second_registry,
+                vec!["b".to_owned(), "c".to_owned()],
+                TEST_PERMIT_TIMEOUT,
+            )
+            .await
+            .expect("second request should acquire permits");
             acquired_tx
                 .send(())
                 .await
@@ -645,11 +697,11 @@ mod request_gate_tests {
     #[tokio::test]
     async fn disjoint_key_sets_run_concurrently() {
         let registry = registry(&["a", "b"]);
-        let first = request_permits(&registry, vec!["a".to_owned()])
+        let first = request_permits(&registry, vec!["a".to_owned()], TEST_PERMIT_TIMEOUT)
             .await
             .expect("first request should acquire its gate");
 
-        let second = request_permits(&registry, vec!["b".to_owned()]);
+        let second = request_permits(&registry, vec!["b".to_owned()], TEST_PERMIT_TIMEOUT);
         let second = tokio::time::timeout(Duration::from_secs(1), second)
             .await
             .expect("disjoint request should not wait")
@@ -671,7 +723,12 @@ mod request_gate_tests {
         let (started_tx, started_rx) = oneshot::channel();
         let request = tokio::spawn(async move {
             started_tx.send(()).expect("receiver must remain open");
-            request_permits(&request_registry, vec!["b".to_owned(), "a".to_owned()]).await
+            request_permits(
+                &request_registry,
+                vec!["b".to_owned(), "a".to_owned()],
+                TEST_PERMIT_TIMEOUT,
+            )
+            .await
         });
         started_rx.await.expect("request must start");
 
