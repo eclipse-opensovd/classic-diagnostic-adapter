@@ -377,6 +377,68 @@ pub(crate) fn create_ecu_manager_with_parameter_metadata()
     new_ecu_manager(db)
 }
 
+pub(crate) fn create_ecu_manager_with_invalid_internal_constr_service(
+    interval_type: datatypes::IntervalType,
+    linear: bool,
+    length_key: bool,
+) -> (
+    crate::diag_kernel::ecumanager::EcuManager<DefaultSecurityPluginData>,
+    cda_interfaces::DiagComm,
+    u8,
+) {
+    let mut db_builder = EcuDataBuilder::new();
+    let protocol_name = Protocol::default().to_string();
+    let protocol = db_builder.create_protocol(&protocol_name, None, None, None);
+    let compu_method = if linear {
+        db_builder.create_linear_compu_method(10.0, 2.0, 1.0)
+    } else {
+        db_builder.create_compu_method(datatypes::CompuCategory::Identical, None, None)
+    };
+    let diag_type = db_builder.create_diag_coded_type_standard_length(8, DataType::UInt32);
+    let internal_constr = db_builder.create_internal_constr(
+        None,
+        None,
+        &[datatypes::InternalScaleConstraint {
+            lower_limit: Some(Limit {
+                value: "5".to_owned(),
+                interval_type,
+            }),
+            upper_limit: Some(Limit {
+                value: "10".to_owned(),
+                interval_type,
+            }),
+            validity: datatypes::ScaleConstraintValidity::NotValid,
+        }],
+    );
+    let value_dop = db_builder.create_regular_normal_dop_with_internal_constr(
+        "value_dop",
+        diag_type,
+        compu_method,
+        internal_constr,
+    );
+
+    let sid = service_ids::WRITE_DATA_BY_IDENTIFIER;
+    let dc_name = "InvalidInternalConstrService";
+    let diag_comm = new_diag_comm!(db_builder, dc_name, protocol);
+    let request = {
+        let sid_param = create_sid_param!(db_builder, sid);
+        let value_param = if length_key {
+            db_builder.create_length_key_param("value", value_dop, 1, 0)
+        } else {
+            db_builder.create_value_param("value", value_dop, 1, 0)
+        };
+        db_builder.create_request(Some(vec![sid_param, value_param]), None)
+    };
+    let diag_service = new_diag_service!(db_builder, diag_comm, request, vec![], vec![]);
+    let db = finish_db!(db_builder, protocol, vec![diag_service]);
+
+    (
+        new_ecu_manager(db),
+        cda_interfaces::DiagComm::new(dc_name, DiagCommType::Configurations),
+        sid,
+    )
+}
+
 /// Creates an ECU manager with a diagnostic service containing a Structure DOP.
 ///
 /// # Database contents:

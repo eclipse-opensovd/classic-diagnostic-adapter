@@ -169,6 +169,32 @@ pub enum IntervalType {
     Infinite,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ScaleConstraintValidity {
+    Valid,
+    NotValid,
+    NotDefined,
+    NotAvailable,
+}
+
+#[derive(Clone, Debug)]
+pub struct InternalScaleConstraint {
+    pub lower_limit: Option<Limit>,
+    pub upper_limit: Option<Limit>,
+    pub validity: ScaleConstraintValidity,
+}
+
+impl From<dataformat::ValidType> for ScaleConstraintValidity {
+    fn from(value: dataformat::ValidType) -> Self {
+        match value {
+            dataformat::ValidType::VALID => Self::Valid,
+            dataformat::ValidType::NOT_VALID => Self::NotValid,
+            dataformat::ValidType::NOT_AVAILABLE => Self::NotAvailable,
+            _ => Self::NotDefined,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Limit {
     /// A limit can be a numeric type, a string or a byte field.
@@ -309,6 +335,24 @@ impl From<dataformat::IntervalType> for IntervalType {
             dataformat::IntervalType::CLOSED => IntervalType::Closed,
             _ => IntervalType::Infinite,
         }
+    }
+}
+
+impl datatypes::NormalDop<'_> {
+    /// Returns the NOT-VALID scale constraints declared by this DOP's INTERNAL-CONSTR.
+    pub fn internal_not_valid_scale_constraints(
+        &self,
+    ) -> impl Iterator<Item = InternalScaleConstraint> + '_ {
+        self.internal_constr()
+            .and_then(|constraints| constraints.scale_constr())
+            .into_iter()
+            .flatten()
+            .filter(|constraint| constraint.validity() == dataformat::ValidType::NOT_VALID)
+            .map(|constraint| InternalScaleConstraint {
+                lower_limit: constraint.lower_limit().map(Into::into),
+                upper_limit: constraint.upper_limit().map(Into::into),
+                validity: ScaleConstraintValidity::NotValid,
+            })
     }
 }
 
