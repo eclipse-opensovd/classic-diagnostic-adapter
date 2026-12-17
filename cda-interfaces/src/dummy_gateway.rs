@@ -122,6 +122,7 @@ mod tests {
             timeout_ack: Duration::from_millis(100),
             ecu_name: "ECU_A".to_owned(),
             repeat_request_count_transmission: 0,
+            transport: None,
         }
     }
 

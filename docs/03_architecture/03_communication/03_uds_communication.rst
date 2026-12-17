@@ -956,6 +956,7 @@ Functional Communication
 
 .. arch:: UDS Functional Communication
     :id: arch~uds-functional-communication
+    :links: testset~uds-functional-communication-can
     :status: draft
 
     The CDA supports functional group communication, where a single UDS request is sent
@@ -1006,6 +1007,57 @@ Functional Communication
     Unlike physical (unicast) communication, the functional communication path does not
     implement UDS-level NRC 0x21/0x78/0x94 handling. NRC responses on the functional path
     are returned as-is to the caller.
+
+    **CAN Transport**
+
+    The UDS layer asks the transport router which transport each ECU is pinned or bound to
+    (without probing it) and groups the ECUs by that transport first. ECUs bound to CAN or
+    K-Line do not take part in the grouping by gateway address, also when their database
+    carries ``DoIP`` addressing; CAN-only databases share the fallback logical address
+    anyway. The ECUs bound to CAN go into one extra group that is sent once, and so do the
+    ECUs bound to K-Line. ECUs bound to ``DoIP``, or not bound yet, are grouped by gateway
+    address. The ECUs of the group are processed in name order, so the grouping does not
+    depend on map order: of several online ECUs with the same request lock key, the first by
+    name is used, and the others are logged and reported with a resource error. The group
+    takes the longest ``CP_P6Max`` of its ECUs as timeout and its other parameters from the
+    first ECU by name, so they do not depend on map order.
+
+    The UDS layer names the transport of every group in the transmission parameters
+    (``CAN`` or ``K-Line`` for these groups, ``DoIP`` for the gateway groups). The router
+    sends the request to that transport only; if it is not configured, the request fails
+    instead of being sent over another transport. Functional communication over K-Line is
+    not implemented yet, so the router rejects a K-Line group as not supported without
+    using any gateway, and every ECU of that group gets this error.
+
+    The response window and the rule for silent ECUs are shared with ``DoIP``
+    (``functional_response_window`` and ``record_functional_silence`` in
+    ``cda-interfaces``).
+
+    The CAN gateway then:
+
+    1. Rejects requests that do not fit into one ISO-TP single frame (7 bytes with classic
+       CAN and normal addressing).
+    2. Resolves the CAN addressing of every expected ECU and the functional ID from one
+       snapshot of the CAN topology. Unknown or undiscovered ECUs are skipped, as on
+       ``DoIP``. ECUs with extended addressing are reported as not supported, as the
+       functional frame is sent with normal addressing.
+    3. Opens one ISO-TP socket per ECU on its physical request/response IDs without sending
+       anything, so that no early response is missed. Only the first ECU by name whose
+       socket opens gets a response ID of an interface: two sockets on it would both receive
+       every answer and both send flow control for a segmented one. An ID whose socket
+       failed to open stays free for the next ECU. This also covers ECUs whose request lock
+       keys differ, e.g. two databases with ``DoIP`` addressing describing the same CAN
+       node. The others are logged and reported with a resource error.
+    4. Sends the request once on the functional ID, using the same broadcast socket as the
+       functional tester present.
+    5. Reads the response of every ECU in parallel within the response window (the full
+       timeout, or the short window when the positive response is suppressed). The first
+       frame answering the sent service is returned as it is, negative responses included;
+       frames answering another service are dropped, but reported as a reply of the ECU,
+       as on the physical CAN path.
+    6. Returns one result per ECU, with the ECU's logical address from the CAN topology as
+       source address. Silence, also of a skipped ECU, is a timeout error only when a
+       positive response is expected.
 
     .. uml::
         :caption: UDS Functional Communication Flow

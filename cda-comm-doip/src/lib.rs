@@ -71,16 +71,6 @@ use crate::{
     socket::DoIPUdpSocket,
 };
 
-/// Timeout when suppressPosRspMsgIndicationBit is set.
-/// ECUs that reject a request usually respond quickly with an NRC and
-/// this timeout window should be able to capture those while
-/// not blocking for the full diagnostic timeout.
-///
-/// This constant is intentionally separate from `timeout_default` so it can be promoted to a
-/// configuration entry, or a `ComParam` in a future iteration without changing the
-/// surrounding logic.
-const SUPPRESS_POSITIVE_RESPONSE_TIMEOUT: Duration = Duration::from_millis(500);
-
 /// Settles a started discovery when dropped, unless already settled via
 /// [`finish`](Self::finish). Moved into the task that runs the discovery, so
 /// an aborted task (`stop`) still settles it. Settles as not a full VIR
@@ -1242,11 +1232,8 @@ impl<T: EcuAddresses + DoipComParams> FunctionalTransport for DoipDiagGateway<T>
 
         // Use a short window to capture any negative responses instead of the full timeout,
         // as NRCs are usually sent immediately by the ECUs.
-        let response_timeout = if expect_positive_response {
-            timeout
-        } else {
-            SUPPRESS_POSITIVE_RESPONSE_TIMEOUT
-        };
+        let response_timeout =
+            cda_interfaces::functional_response_window(timeout, expect_positive_response);
 
         let received_responses: Arc<Mutex<HashMap<String, Result<DiagnosticMessage, EcuError>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -1297,19 +1284,11 @@ impl<T: EcuAddresses + DoipComParams> FunctionalTransport for DoipDiagGateway<T>
             }
         }
 
-        // For ECUs that did not respond:
-        // Insert a TimeoutError for ECUs that did not response, if
-        // a positive response is expected. (suppress bit is not set)
-        for (logical_addr, ecu_name) in &expected_ecu_logical_addrs {
-            if !result_map.contains_key(ecu_name) && expect_positive_response {
-                result_map.insert(ecu_name.clone(), Err(DiagServiceError::Timeout));
-                tracing::debug!(
-                    ecu_name = %ecu_name,
-                    logical_addr = logical_addr,
-                    "ECU did not respond to functional request"
-                );
-            }
-        }
+        cda_interfaces::record_functional_silence(
+            &mut result_map,
+            &expected_ecu_logical_addrs,
+            expect_positive_response,
+        );
 
         Ok(result_map)
     }
@@ -3459,6 +3438,7 @@ mod tests {
             timeout_ack: Duration::from_secs(1),
             ecu_name: "test-ecu".to_owned(),
             repeat_request_count_transmission: 0,
+            transport: None,
         }
     }
 
