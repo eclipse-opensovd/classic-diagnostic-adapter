@@ -540,3 +540,56 @@ async fn tester_present_honours_com_params_with_db_and_fallback() -> Result<(), 
 
     Ok(())
 }
+
+// Verifies that the database-provided Tester Present interval takes precedence over the configured fallback interval.
+#[tokio::test]
+async fn tester_present_honours_configured_interval() -> Result<(), TestingError> {
+    let test_env = TestEnv::builder().await?;
+    wait_for_ecus_online(&test_env.config).await?;
+
+    let recorder = test_env
+        .record(ECU_FLXC1000)
+        .await
+        .expect("failed to start ECU sim recording");
+
+    let lock_response = create_lock(
+        Duration::from_secs(100),
+        ECU_LOCK_ENDPOINT,
+        StatusCode::CREATED,
+        &test_env,
+    )
+    .await;
+
+    let lock_id = extract_field_from_json::<String>(&response_to_json(&lock_response)?, "id")?;
+
+    cda_interfaces::util::tokio_ext::sleep_for(Duration::from_secs(12)).await;
+
+    let frames = recorder
+        .stop()
+        .await
+        .expect("failed to stop ECU sim recording");
+
+    // Cleanup: release the ECU lock before asserting.
+    let _ = lock_operation(
+        ECU_LOCK_ENDPOINT,
+        Some(&lock_id),
+        &test_env,
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+    )
+    .await;
+
+    let tp_count = frames
+        .iter()
+        .filter(|frames| frames.eq_ignore_ascii_case(TESTER_PRESENT_FRAME))
+        .count();
+
+    assert!(
+        tp_count >= 9,
+        "Expected Tester Present to use the database-provided 1-second interval instead of the \
+         2-second fallback, but received only {tp_count} frames in 12 seconds.\nRecorded frames: \
+         {frames:?}"
+    );
+
+    Ok(())
+}
