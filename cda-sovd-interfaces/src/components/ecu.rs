@@ -426,11 +426,12 @@ pub mod x {
             /// Implements `Serialize` and `Deserialize` for a request type whose top-level field
             /// names are matched case-insensitively when deserializing.
             ///
-            /// The type must derive both traits with `#[serde(remote = "Self")]` and use
-            /// lowercase serde deserialization field names. The generated deserializer
-            /// lowercases the keys of the input object before running the derived deserializer.
-            /// Serialization uses the remote derive directly, so `serialize` renames can emit
-            /// the documented field names without affecting case-insensitive deserialization.
+            /// The type must derive both traits with `#[serde(remote = "Self")]` and use the
+            /// runtime wire names for its lowercase serde field renames. The generated
+            /// deserializer lowercases incoming keys before running the derived deserializer.
+            /// Serialization uses the same remote derive and therefore emits those wire names.
+            /// Schema names remain independent because `schemars` annotations document the public
+            /// API but do not control runtime serialization.
             macro_rules! case_insensitive_serde {
                 ($ty:ty) => {
                     impl serde::Serialize for $ty {
@@ -481,10 +482,7 @@ pub mod x {
                     pub struct Request {
                         /// Functional class used to resolve the `RequestTransferExit` service.
                         /// Falls back to the configured default when absent.
-                        #[serde(
-                            rename(serialize = "flashClass", deserialize = "flashclass"),
-                            skip_serializing_if = "Option::is_none"
-                        )]
+                        #[serde(rename = "flashclass", skip_serializing_if = "Option::is_none")]
                         #[schemars(rename = "flashClass")]
                         pub flash_class: Option<String>,
                     }
@@ -503,13 +501,9 @@ pub mod x {
                     #[serde(remote = "Self")]
                     #[schemars(rename = "FlashTransferRequest")]
                     pub struct Request {
-                        #[serde(rename(
-                            serialize = "blockSequenceCounter",
-                            deserialize = "blocksequencecounter"
-                        ))]
+                        #[serde(rename = "blocksequencecounter")]
                         #[schemars(rename = "blockSequenceCounter")]
                         pub block_sequence_counter: u8,
-                        #[serde(rename(serialize = "blockSize", deserialize = "blocksize"))]
                         #[schemars(rename = "blockSize")]
                         pub blocksize: usize,
                         pub offset: u64,
@@ -517,10 +511,7 @@ pub mod x {
                         pub id: String,
                         /// Functional class used to resolve the `TransferData` service.
                         /// Falls back to the configured default when absent.
-                        #[serde(
-                            rename(serialize = "flashClass", deserialize = "flashclass"),
-                            skip_serializing_if = "Option::is_none"
-                        )]
+                        #[serde(rename = "flashclass", skip_serializing_if = "Option::is_none")]
                         #[schemars(rename = "flashClass")]
                         pub flash_class: Option<String>,
                     }
@@ -604,18 +595,12 @@ pub mod x {
                     #[serde(remote = "Self")]
                     #[schemars(rename = "RequestDownloadRequest")]
                     pub struct Request {
-                        #[serde(rename(
-                            serialize = "requestDownload",
-                            deserialize = "requestdownload"
-                        ))]
+                        #[serde(rename = "requestdownload")]
                         #[schemars(rename = "requestDownload")]
                         pub parameters: HashMap<String, serde_json::Value>,
                         /// Functional class used to resolve the `RequestDownload` service.
                         /// Falls back to the configured default when absent.
-                        #[serde(
-                            rename(serialize = "flashClass", deserialize = "flashclass"),
-                            skip_serializing_if = "Option::is_none"
-                        )]
+                        #[serde(rename = "flashclass", skip_serializing_if = "Option::is_none")]
                         #[schemars(rename = "flashClass")]
                         pub flash_class: Option<String>,
                     }
@@ -981,7 +966,7 @@ mod tests {
                 serde_json::to_value(&request).expect("Request should serialize as JSON");
             assert_eq!(
                 serialized,
-                serde_json::json!({"flashClass":"flash_download_upload_bootloader"})
+                serde_json::json!({"flashclass":"flash_download_upload_bootloader"})
             );
 
             let deserialized: transfer_exit::put::Request =
@@ -1013,12 +998,12 @@ mod tests {
             assert_eq!(
                 serialized,
                 serde_json::json!({
-                    "blockSequenceCounter": 1,
-                    "blockSize": 128,
+                    "blocksequencecounter": 1,
+                    "blocksize": 128,
                     "offset": 256,
                     "length": 64,
                     "id": "file",
-                    "flashClass": "flash_download_upload_bootloader"
+                    "flashclass": "flash_download_upload_bootloader"
                 })
             );
 
@@ -1048,8 +1033,8 @@ mod tests {
             assert_eq!(
                 serialized,
                 serde_json::json!({
-                    "requestDownload": {"MemoryAddress": "0x1000"},
-                    "flashClass": "flash_download_upload_bootloader"
+                    "requestdownload": {"MemoryAddress": "0x1000"},
+                    "flashclass": "flash_download_upload_bootloader"
                 })
             );
 
