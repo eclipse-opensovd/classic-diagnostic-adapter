@@ -79,6 +79,8 @@ pub struct TransportConfigs<'a> {
     pub doip: &'a DoipConfig,
     /// `None` disables the CAN transport (no `[can]` section).
     pub can: Option<&'a CanConfig>,
+    /// See [`Configuration::transport_pins`].
+    pub transport_pins: &'a HashMap<String, TransportType>,
 }
 
 /// Loads vehicle data including MDD databases and vehicle components.
@@ -258,11 +260,13 @@ async fn prepare_vehicle_components<S: SecurityPlugin>(
     let state_coordinator = EcuStateCoordinator::new(runtime_states);
     let connectivity_handler: Arc<dyn EcuConnectivityHandler> = Arc::new(state_coordinator.clone());
 
+    let transport_pins = config.transport_pins();
     let diagnostic_gateway = create_diagnostic_gateway(
         Arc::clone(&databases),
         TransportConfigs {
             doip: &config.doip,
             can: config.can.as_ref(),
+            transport_pins: &transport_pins,
         },
         variant_detection_tx,
         connectivity_handler,
@@ -344,20 +348,12 @@ pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
     let TransportConfigs {
         doip: doip_config,
         can: can_config,
+        transport_pins,
     } = transports;
     // Transport owners remain stable while routing bindings are updated in place.
-    let transport_overrides: HashMap<String, TransportType> = can_config
-        .map(|c| {
-            c.transport_overrides
-                .iter()
-                .map(|o| (o.ecu_name.to_lowercase(), o.transport))
-                .collect()
-        })
-        .unwrap_or_default();
-
     let mut gateway =
         DiagnosticTransportRouter::<DoipDiagGateway<EcuManager<S>>, CanDiagGateway>::new(
-            transport_overrides,
+            transport_pins.clone(),
         );
 
     // Fail clearly when CAN is configured on a build without CAN support.
@@ -388,7 +384,14 @@ pub async fn create_diagnostic_gateway<S: SecurityPlugin>(
     #[cfg(feature = "can")]
     if let Some(can_cfg) = can_config {
         gateway = gateway.with_can(
-            init_can_gateway(&databases, can_cfg, variant_detection, connectivity_handler).await?,
+            init_can_gateway(
+                &databases,
+                can_cfg,
+                transport_pins,
+                variant_detection,
+                connectivity_handler,
+            )
+            .await?,
         );
     }
 
@@ -452,10 +455,11 @@ async fn init_doip_gateway<S: SecurityPlugin>(
 async fn init_can_gateway<S: SecurityPlugin>(
     databases: &Arc<DatabaseMap<S>>,
     can_cfg: &CanConfig,
+    transport_pins: &HashMap<String, TransportType>,
     variant_detection: VariantDetectionSender,
     connectivity_handler: Arc<dyn EcuConnectivityHandler>,
 ) -> Result<CanDiagGateway, AppError> {
-    let topology = cda_comm_can::derive_can_topology(can_cfg, databases).await?;
+    let topology = cda_comm_can::derive_can_topology(can_cfg, transport_pins, databases).await?;
     // The reload handle is dropped: databases are not yet reloaded in place,
     // so the topology stays as derived at startup.
     match CanDiagGateway::build(can_cfg, topology, variant_detection, connectivity_handler) {

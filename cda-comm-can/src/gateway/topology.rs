@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use cda_interfaces::{CanComParamProvider, CanId, EcuAddresses, HashMap};
+use cda_interfaces::{CanComParamProvider, CanId, EcuAddresses, HashMap, TransportType};
 use tokio::sync::RwLock;
 
 use super::{error::CanGatewaySetupError, keepalive};
@@ -142,8 +142,8 @@ impl CanTopology {
 ///
 /// # Errors
 /// Returns [`CanGatewaySetupError`] for a configuration that cannot work: an
-/// out-of-range CAN ID, a mapping colliding with a reserved ID, a transport pin
-/// to CAN for an ECU without CAN addressing, or a non-empty ECU set in which
+/// out-of-range CAN ID, a mapping colliding with a reserved ID, transport pins
+/// to CAN for ECUs without CAN addressing, or a non-empty ECU set in which
 /// none is addressable.
 #[allow(
     clippy::implicit_hasher,
@@ -151,6 +151,7 @@ impl CanTopology {
 )]
 pub async fn derive_can_topology<T: EcuAddresses + CanComParamProvider>(
     config: &CanConfig,
+    transport_pins: &HashMap<String, TransportType>,
     ecus: &HashMap<String, RwLock<T>>,
 ) -> Result<CanTopology, CanGatewaySetupError> {
     // Functional broadcast ID for the TesterPresent keep-alive: prefer the
@@ -229,7 +230,7 @@ pub async fn derive_can_topology<T: EcuAddresses + CanComParamProvider>(
     )
     .await;
 
-    validate_can_pins(config, ecus, &connections)?;
+    validate_can_pins(transport_pins, ecus, &connections)?;
 
     // Fail fast on configurations that cannot work: a [can] section with
     // no usable ECU addressing means every request would fail at runtime
@@ -347,34 +348,42 @@ async fn add_connections_from_com_params<T: EcuAddresses + CanComParamProvider>(
 /// loaded fleet (runtime file updates add and remove ECU databases while
 /// the config stays put), and an absent ECU has no routes the pin could
 /// misdirect.
+///
+/// Pins are visited in name order, so that the error lists the same ECUs in
+/// the same order on every run, independent of `HashMap` iteration order.
 fn validate_can_pins<T>(
-    config: &CanConfig,
+    transport_pins: &HashMap<String, TransportType>,
     ecus: &HashMap<String, RwLock<T>>,
     connections: &HashMap<String, Arc<CanEcuAddressing>>,
 ) -> Result<(), CanGatewaySetupError> {
-    for pinned in config
-        .transport_overrides
+    let mut can_pins: Vec<&String> = transport_pins
         .iter()
-        .filter(|o| o.transport == cda_interfaces::TransportType::Can)
-    {
-        let ecu_name = pinned.ecu_name.to_lowercase();
-        if connections.contains_key(&ecu_name) {
+        .filter(|(_, transport)| **transport == TransportType::Can)
+        .map(|(ecu_name, _)| ecu_name)
+        .collect();
+    can_pins.sort_unstable();
+    let mut unaddressed = Vec::new();
+    for ecu_name in can_pins {
+        if connections.contains_key(ecu_name) {
             continue;
         }
-        if !ecus.contains_key(&ecu_name) {
+        if !ecus.contains_key(ecu_name) {
             tracing::debug!(
-                ecu = %pinned.ecu_name,
+                ecu = %ecu_name,
                 "Transport pin to CAN for an ECU without a loaded database, ignoring"
             );
             continue;
         }
-        return Err(CanGatewaySetupError::InvalidConfiguration(format!(
-            "transport_overrides pins ECU '{}' to CAN, but it has neither a [[can.ecu_mappings]] \
-             entry nor CAN addressing in its MDD com-params",
-            pinned.ecu_name
-        )));
+        unaddressed.push(ecu_name.as_str());
     }
-    Ok(())
+    if unaddressed.is_empty() {
+        return Ok(());
+    }
+    Err(CanGatewaySetupError::InvalidConfiguration(format!(
+        "The following ECUs are pinned to CAN, but have neither a [[can.ecu_mappings]] entry nor \
+         CAN addressing in their MDD com-params: {}",
+        unaddressed.join(", ")
+    )))
 }
 
 /// The logical-address lookups used by the address-oriented `EcuGateway`
@@ -529,9 +538,75 @@ mod tests {
     }
 
     async fn derive(entries: &[(&str, u16, u32, u32)]) -> CanTopology {
-        derive_can_topology(&CanConfig::default(), &ecus(entries))
+        derive_can_topology(&CanConfig::default(), &HashMap::default(), &ecus(entries))
             .await
             .expect("topology derivation succeeds")
+    }
+
+    /// `ecu_a` with CAN addressing and the `unaddressed` ECUs without.
+    fn ecus_with_unaddressed(unaddressed: &[&str]) -> HashMap<String, RwLock<FakeEcu>> {
+        let mut ecus = ecus(&[("ecu_a", 0x1010, 0x700, 0x708)]);
+        for (logical_address, name) in (0x1020..).zip(unaddressed) {
+            ecus.insert(
+                (*name).to_owned(),
+                RwLock::new(FakeEcu {
+                    name: (*name).to_owned(),
+                    logical_address,
+                    can_ids: None,
+                }),
+            );
+        }
+        ecus
+    }
+
+    fn pins(pins: &[(&str, TransportType)]) -> HashMap<String, TransportType> {
+        pins.iter()
+            .map(|&(ecu_name, transport)| (ecu_name.to_owned(), transport))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn pins_that_need_no_can_addressing_are_accepted() {
+        let ecus = ecus_with_unaddressed(&["ecu_b"]);
+        for transport_pins in [
+            pins(&[("ecu_a", TransportType::Can)]),
+            pins(&[("not_loaded", TransportType::Can)]),
+            pins(&[("ecu_b", TransportType::DoIP)]),
+        ] {
+            assert!(
+                derive_can_topology(&CanConfig::default(), &transport_pins, &ecus)
+                    .await
+                    .is_ok()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_can_pin_of_an_ecu_without_can_addressing_is_reported_in_name_order() {
+        let unaddressed = ["ecu_e", "ecu_b", "ecu_g", "ecu_d", "ecu_f", "ecu_c"];
+        let result = derive_can_topology(
+            &CanConfig::default(),
+            &pins(&[
+                ("ecu_e", TransportType::Can),
+                ("ecu_a", TransportType::Can),
+                ("ecu_b", TransportType::Can),
+                ("not_loaded", TransportType::Can),
+                ("ecu_g", TransportType::DoIP),
+                ("ecu_d", TransportType::Can),
+                ("ecu_f", TransportType::Can),
+                ("ecu_c", TransportType::Can),
+            ]),
+            &ecus_with_unaddressed(&unaddressed),
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(CanGatewaySetupError::InvalidConfiguration(reason))
+                if reason == "The following ECUs are pinned to CAN, but have neither a \
+                              [[can.ecu_mappings]] entry nor CAN addressing in their MDD \
+                              com-params: ecu_b, ecu_c, ecu_d, ecu_e, ecu_f"
+        ));
     }
 
     /// Members of a duplicate group share a resolved logical address; that is
