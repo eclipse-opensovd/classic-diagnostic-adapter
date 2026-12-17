@@ -1069,8 +1069,7 @@ mod acquisition_policy {
     use aide::UseApi;
     use axum::{
         Json,
-        extract::{OriginalUri, Query, State},
-        http::Uri,
+        extract::{Query, State},
         response::Response,
     };
     use axum_extra::extract::WithRejection;
@@ -1118,7 +1117,6 @@ mod acquisition_policy {
             Query(sovd_interfaces::IncludeSchemaQuery {
                 include_schema: false,
             }),
-            OriginalUri(Uri::from_static("/sovd/v1/components/test_ecu/locks")),
             WithRejection(Json(lock_request()), std::marker::PhantomData),
         )
         .await
@@ -1139,9 +1137,6 @@ mod acquisition_policy {
             Query(sovd_interfaces::IncludeSchemaQuery {
                 include_schema: false,
             }),
-            OriginalUri(Uri::from_static(
-                "/sovd/v1/functions/functionalgroups/test_fg/locks",
-            )),
             WithRejection(Json(lock_request()), std::marker::PhantomData),
         )
         .await

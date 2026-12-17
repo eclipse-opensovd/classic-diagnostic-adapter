@@ -16,15 +16,16 @@ use std::sync::Arc;
 use aide::UseApi;
 use axum::{
     Extension,
-    extract::{OriginalUri, Query},
+    extract::{OriginalUri, Query, State},
     response::Response,
 };
 use axum_extra::extract::WithRejection;
-use opensovd_axum_extra::ExtractHost;
+use cda_interfaces::UdsEcu;
 
 use crate::{
     dynamic_router::ResourceCatalog,
-    sovd::{error::ApiError, resource_response},
+    external_base::ExternalBase,
+    sovd::{WebserverEcuState, error::ApiError, resource_response},
 };
 
 /// Bulk-data collection of a component (ISO 17978-3 Table 7, Table 293).
@@ -33,19 +34,26 @@ pub(crate) const BULK_DATA_PATH: &str = "/bulk-data";
 /// alias for existing clients.
 pub(crate) const DEPRECATED_BULK_DATA_PATH: &str = "/x-sovd2uds-bulk-data";
 
-pub(crate) async fn get(
+/// Route-level extension: the bulk-data collection path the handler is mounted at, relative
+/// to the ECU (`BULK_DATA_PATH` or its deprecated alias).
+#[derive(Clone, Copy)]
+pub(crate) struct BulkDataMount(pub(crate) &'static str);
+
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    State(WebserverEcuState { ecu_path, .. }): State<WebserverEcuState<T>>,
+    Extension(BulkDataMount(mount)): Extension<BulkDataMount>,
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     OriginalUri(uri): OriginalUri,
 ) -> Response {
     let categories = catalog.bulk_data(uri.path());
     resource_response(
-        &host,
-        &uri,
+        &base,
+        &format!("{ecu_path}{mount}"),
         categories.iter().map(|id| (id.as_str(), None)).collect(),
         query.include_schema,
     )
