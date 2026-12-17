@@ -33,6 +33,9 @@ uuid = { workspace = true, features = ["v4"] }
 http = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "sync", "macros", "time", "test-util"] }
+
 [features]
 default = []
 test-utils = []
