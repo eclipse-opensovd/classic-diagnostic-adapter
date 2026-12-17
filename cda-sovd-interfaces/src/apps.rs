@@ -12,7 +12,7 @@
  */
 
 pub mod sovd2uds {
-    /// Capability document of the `sovd2uds` app, `GET /vehicle/v15/apps/sovd2uds`.
+    /// Capability document of the `sovd2uds` app, `GET /sovd/v1/apps/sovd2uds` by default.
     /// Each link property names a resource of the app.
     pub mod get {
         #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -39,9 +39,9 @@ pub mod sovd2uds {
                 let response = Response {
                     id: "sovd2uds".to_owned(),
                     name: "sovd2uds".to_owned(),
-                    bulk_data: "http://host/vehicle/v15/apps/sovd2uds/bulk-data".to_owned(),
-                    data: "http://host/vehicle/v15/apps/sovd2uds/data".to_owned(),
-                    operations: Some("http://host/vehicle/v15/apps/sovd2uds/operations".to_owned()),
+                    bulk_data: "http://host/sovd/v1/apps/sovd2uds/bulk-data".to_owned(),
+                    data: "http://host/sovd/v1/apps/sovd2uds/data".to_owned(),
+                    operations: Some("http://host/sovd/v1/apps/sovd2uds/operations".to_owned()),
                     schema: None,
                 };
                 let value = serde_json::to_value(&response).unwrap();
@@ -54,15 +54,15 @@ pub mod sovd2uds {
                 );
                 assert_eq!(
                     object.get("bulk-data").and_then(|v| v.as_str()),
-                    Some("http://host/vehicle/v15/apps/sovd2uds/bulk-data")
+                    Some("http://host/sovd/v1/apps/sovd2uds/bulk-data")
                 );
                 assert_eq!(
                     object.get("data").and_then(|v| v.as_str()),
-                    Some("http://host/vehicle/v15/apps/sovd2uds/data")
+                    Some("http://host/sovd/v1/apps/sovd2uds/data")
                 );
                 assert_eq!(
                     object.get("operations").and_then(|v| v.as_str()),
-                    Some("http://host/vehicle/v15/apps/sovd2uds/operations")
+                    Some("http://host/sovd/v1/apps/sovd2uds/operations")
                 );
                 assert!(!object.contains_key("items"));
                 assert!(!object.contains_key("schema"));

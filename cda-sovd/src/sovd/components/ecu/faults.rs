@@ -14,7 +14,7 @@
 use aide::{UseApi, transform::TransformOperation};
 use axum::{
     Json,
-    extract::State,
+    extract::{Request, State},
     http::StatusCode,
     response::{IntoResponse as _, Response},
 };
@@ -41,6 +41,43 @@ use crate::{
         remove_descriptions_recursive,
     },
 };
+
+/// Rewrites the `scope` query parameter name to lower case, so it is
+/// matched case-insensitively (e.g. `Scope=...` is treated as `scope=...`).
+pub(crate) async fn normalize_scope_query_key(mut req: Request) -> Request {
+    let Some(query) = req.uri().query() else {
+        return req;
+    };
+    let Some(normalized) = normalize_scope_key(query) else {
+        return req;
+    };
+    let path_and_query = format!("{}?{normalized}", req.uri().path());
+    match path_and_query.parse() {
+        Ok(uri) => *req.uri_mut() = uri,
+        Err(e) => tracing::warn!(error = %e, "Failed to normalize scope query key"),
+    }
+    req
+}
+
+/// Returns the query with all `scope` keys in lower case, or `None` if
+/// nothing needed to be changed.
+fn normalize_scope_key(query: &str) -> Option<String> {
+    let mut changed = false;
+    let normalized = query
+        .split('&')
+        .map(|pair| {
+            let (key, rest) = pair.split_at(pair.find('=').unwrap_or(pair.len()));
+            if key != "scope" && key.eq_ignore_ascii_case("scope") {
+                changed = true;
+                format!("scope{rest}")
+            } else {
+                pair.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    changed.then_some(normalized)
+}
 
 impl IntoSovd for DtcRecordAndStatus {
     type SovdType = Fault;
@@ -219,8 +256,10 @@ pub(crate) mod id {
         }
     }
 
-    const EXTENDED_DATA_ERROR_PATH: &str = "/environment_data/extended_data_records";
-    const SNAPSHOT_ERROR_PATH: &str = "/environment_data/snapshots";
+    const EXTENDED_DATA_SECTION_PATH: &str = "/environment_data/extended_data_records";
+    const EXTENDED_DATA_ERROR_PATH: &str = "/environment_data/extended_data_records/data";
+    const SNAPSHOT_SECTION_PATH: &str = "/environment_data/snapshots";
+    const SNAPSHOT_ERROR_PATH: &str = "/environment_data/snapshots/data";
 
     fn field_parse_errors_at(
         errors: impl IntoIterator<Item = cda_interfaces::diagservices::FieldParseError>,
@@ -238,22 +277,34 @@ pub(crate) mod id {
 
     /// Splits the environment data from its parse errors, so the errors can be
     /// reported in the top-level `errors` list of the fault response.
+    /// An error points at the `data` member only if it is present in the response,
+    /// otherwise at its section, so the JSON pointer always resolves.
     fn environment_data_into_sovd(
         extended_data_records: Option<datatypes::ExtendedDataRecords>,
         snapshots: Option<datatypes::ExtendedSnapshots>,
     ) -> (Option<EnvironmentData>, Vec<DataError<VendorErrorCode>>) {
         let mut errors = Vec::new();
         let extended_data_records = extended_data_records.map(|records| {
+            let path = if records.data.is_some() {
+                EXTENDED_DATA_ERROR_PATH
+            } else {
+                EXTENDED_DATA_SECTION_PATH
+            };
             errors.extend(field_parse_errors_at(
                 records.errors.unwrap_or_default(),
-                EXTENDED_DATA_ERROR_PATH,
+                path,
             ));
             ExtendedDataRecords { data: records.data }
         });
         let snapshots = snapshots.map(|snapshots| {
+            let path = if snapshots.data.is_some() {
+                SNAPSHOT_ERROR_PATH
+            } else {
+                SNAPSHOT_SECTION_PATH
+            };
             errors.extend(field_parse_errors_at(
                 snapshots.errors.unwrap_or_default(),
-                SNAPSHOT_ERROR_PATH,
+                path,
             ));
             ExtendedSnapshots {
                 data: snapshots
@@ -448,7 +499,7 @@ pub(crate) mod id {
 
     #[cfg(test)]
     mod tests {
-        use cda_interfaces::{DataParseError, datatypes, diagservices::FieldParseError};
+        use cda_interfaces::{DataParseError, HashMap, datatypes, diagservices::FieldParseError};
 
         use super::environment_data_into_sovd;
 
@@ -508,11 +559,43 @@ pub(crate) mod id {
                 );
             }
         }
+
+        #[test]
+        fn environment_data_errors_point_at_data_leaf_when_present() {
+            let (_, errors) = environment_data_into_sovd(
+                Some(datatypes::ExtendedDataRecords {
+                    data: Some(HashMap::from_iter([(
+                        "record".to_owned(),
+                        serde_json::json!(1),
+                    )])),
+                    errors: Some(vec![field_parse_error("/discarded/extended/path")]),
+                }),
+                None,
+            );
+
+            let paths = errors
+                .iter()
+                .map(|error| error.path.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(paths, vec!["/environment_data/extended_data_records/data"]);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn normalize_scope_key_is_case_insensitive() {
+        use super::normalize_scope_key;
+        assert_eq!(
+            normalize_scope_key("Scope=FaultMem&status[confirmedDTC]=1").as_deref(),
+            Some("scope=FaultMem&status[confirmedDTC]=1")
+        );
+        assert_eq!(normalize_scope_key("SCOPE=x").as_deref(), Some("scope=x"));
+        assert_eq!(normalize_scope_key("scope=x&severity=1"), None);
+        assert_eq!(normalize_scope_key("scopes=x"), None);
+    }
+
     use cda_interfaces::{
         HashMap,
         datatypes::{DtcReadInformationFunction, DtcRecord, DtcStatus},

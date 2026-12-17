@@ -146,13 +146,14 @@ pub(crate) fn server_url(config: &Configuration, path: &str) -> String {
     )
 }
 
-/// The URL of `endpoint` below `/vehicle/v15/` of the CDA configured by
+/// The URL of `endpoint` below the API base path of the CDA configured by
 /// `config`, e.g. `components/flxc1000/data`.
 pub(crate) fn vehicle_url(config: &Configuration, endpoint: &str) -> String {
     format!(
-        "http://{}:{}/vehicle/v15/{endpoint}",
+        "http://{}:{}{}/{endpoint}",
         config.server.transport.address(),
-        config.server.transport.port()
+        config.server.transport.port(),
+        config.sovd_api.base_path
     )
 }
 

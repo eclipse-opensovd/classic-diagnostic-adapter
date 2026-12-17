@@ -92,7 +92,7 @@ pub struct IncludeSchemaQuery {
     pub include_schema: bool,
 }
 
-/// Capability document of the vehicle root, `/vehicle/v15`.
+/// Capability document of the vehicle root, `/sovd/v1` by default.
 /// ISO 17978-3 7.6.3: each property is a link to a supported resource.
 pub mod vehicle {
     pub mod get {

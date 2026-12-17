@@ -1410,6 +1410,27 @@ fn test_read_dtc_info_subfunctions_ignores_only_identical_consecutive_requests()
     );
 }
 
+#[test]
+fn read_dtc_info_subfunctions_collapses_identical_retries() {
+    let requests = [
+        "1902ff",
+        "1902FF",
+        "190401E240FF",
+        "3E00",
+        "190401E240FF",
+        "190601E240FF",
+        "190601E241FF",
+        "1917FF",
+        "1902FF",
+    ]
+    .map(str::to_owned);
+
+    assert_eq!(
+        read_dtc_info_subfunctions(&requests),
+        ["02", "04", "06", "06", "17", "02"]
+    );
+}
+
 /// Test that reading DTCs by fault ID with a `UserFaultMemory` scope works correctly.
 ///
 /// This test verifies:

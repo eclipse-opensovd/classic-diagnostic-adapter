@@ -251,6 +251,36 @@
 # nanos = 0
 # secs = 30
 
+# Functional request target address byte for broadcast requests
+[com_params.kline.functional_target_address]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_FuncReqTargetAddr"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0x33
+
+# Physical request target address byte (tester -> ECU)
+[com_params.kline.physical_target_address]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_PhysReqTargetAddr"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0x10
+
+# Source address byte of the tester
+[com_params.kline.tester_source_address]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_TesterSourceAddress"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0xF1
+
 # Time period the tester accepts for repeated NRC 0x21 (busy repeat request) and retries,
 # while waiting for a positive response in uS
 [com_params.uds.rc_21_completion_timeout]
@@ -875,6 +905,9 @@
 # lock_acquisition_policy = "unrestricted"
 # Default used when `x-sovd2uds-isexclusive` is omitted.
 # lock_exclusivity_policy = "exclusive_by_default"
+# Longest `lock_expiration` (seconds) a client may request. ISO 17978-3 §7.17
+# requires a maximum expiration time; longer requests are rejected.
+# max_lock_expiration_secs = 86400
 # Number of lifecycle events buffered for ordered best-effort delivery.
 # priority_lifecycle_queue_capacity = 256
 # Maximum duration of one best-effort lifecycle callback.
@@ -971,6 +1004,11 @@
 # TCP port the server listens on.
 # port = 20002
 # transport = "tcp"
+
+# SOVD API surface settings.
+[sovd_api]
+# Base path under which the SOVD API is served.
+# base_path = "/sovd/v1"
 
 # Strict-mode validation flags.
 [strict]

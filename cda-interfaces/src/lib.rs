@@ -30,6 +30,8 @@ mod com_param_handling;
 pub use com_param_handling::*;
 pub mod datatypes;
 pub mod diagservices;
+mod dummy_gateway;
+pub use dummy_gateway::DummyGateway;
 mod ecugateway;
 pub use ecugateway::{
     EcuGateway, FunctionalTransport, NetworkTopology, PhysicalTransport, RouteStatus,

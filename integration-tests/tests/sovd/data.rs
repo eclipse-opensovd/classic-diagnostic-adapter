@@ -214,3 +214,63 @@ async fn test_write_did_positive_echo_returns_204_without_accept_header() {
         .await
         .expect("Failed to remove Write DID response interceptor");
 }
+
+/// Tests that frames of the ECU that do not answer a pending request do not
+/// extend the time the CDA waits for the response to that request.
+///
+/// The ECU never answers `ReadDataByIdentifier` for the VIN. Instead it sends
+/// a positive `TesterPresent` response (`7E 00`) every 500 ms, for 10 s, as an
+/// ECU does that answers functional `TesterPresent` requests while a physical
+/// request is pending. These frames are ignored, so the request must fail once
+/// `CP_P6Max` (1 s) and its repetitions (`CP_RepeatReqCountApp`) have elapsed,
+/// long before the ECU stops sending them.
+#[tokio::test]
+async fn test_unrelated_ecu_frames_do_not_extend_response_timeout() {
+    const INTERCEPTOR: &str = "unrelated_frames_only";
+    const UNRELATED_FRAMES: usize = 20;
+    const UNRELATED_FRAME_INTERVAL: Duration = Duration::from_millis(500);
+    // 3 attempts of 1 s each, plus the delays of the repetitions and some slack.
+    const MAX_EXPECTED: Duration = Duration::from_secs(6);
+
+    let test_env = TestEnv::builder().await.unwrap();
+
+    ecusim::set_interceptor_config(
+        &test_env.ecu_sim,
+        "FLXC1000",
+        INTERCEPTOR,
+        &serde_json::json!({
+            "request": "22f190",
+            "response": "",
+            "precedingResponses": vec!["7e00"; UNRELATED_FRAMES],
+            "precedingIntervalMs": UNRELATED_FRAME_INTERVAL.as_millis(),
+        }),
+    )
+    .await
+    .expect("Failed to install interceptor");
+
+    let started = std::time::Instant::now();
+    let result = send_authenticated_cda_request(
+        &test_env,
+        COMPONENTS_FLXC1000_DATA_VINDATAIDENTIFIER,
+        StatusCode::GATEWAY_TIMEOUT,
+        Method::GET,
+        None,
+        None,
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    ecusim::clear_interceptor(&test_env.ecu_sim, "FLXC1000", INTERCEPTOR)
+        .await
+        .expect("Failed to remove interceptor");
+
+    assert!(
+        elapsed < MAX_EXPECTED,
+        "The request timed out only after {elapsed:?} (expected < {MAX_EXPECTED:?}): unrelated \
+         frames of the ECU restarted the response timeout"
+    );
+    assert!(
+        result.is_ok(),
+        "Expected 504 Gateway Timeout when the ECU sends only unrelated frames, got: {result:?}"
+    );
+}

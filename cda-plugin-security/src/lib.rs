@@ -35,7 +35,7 @@
 //! ## Authorization Endpoint
 //!
 //! The plugin system allows for providing a standardized authorization endpoint
-//! at `/vehicle/v15/authorize` through the [`AuthorizationRequestHandler`] trait.
+//! at `/sovd/v1/authorize` by default through the [`AuthorizationRequestHandler`] trait.
 //!
 //! ## Configuration
 //!
@@ -320,7 +320,7 @@ pub trait SecurityPluginInitializer: Send + Sync {
     ) -> Result<Box<dyn SecurityPlugin>, AuthError>;
 }
 
-/// Handles authorization requests at the `/vehicle/v15/authorize` endpoint.
+/// Handles authorization requests at the `/sovd/v1/authorize` endpoint by default.
 ///
 /// This trait provides the implementation for the authorization endpoint
 #[async_trait]

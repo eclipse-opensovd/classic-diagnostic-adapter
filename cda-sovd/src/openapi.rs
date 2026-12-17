@@ -99,7 +99,7 @@ pub(crate) fn lock_created_response<T>(
         "Location".to_owned(),
         location_header(
             "URI of the created lock resource.",
-            "/vehicle/v15/locks/550e8400-e29b-41d4-a716-446655440000",
+            "/sovd/v1/locks/550e8400-e29b-41d4-a716-446655440000",
         ),
     );
     response
@@ -347,7 +347,7 @@ pub(crate) fn error_conflict(op: TransformOperation) -> TransformOperation {
         res.description("Conflict: The preconditions to execute the method are not fulfilled.")
             .example(ApiErrorResponse {
                 message: "Conflict".to_string(),
-                error_code: sovd_interfaces::error::ErrorCode::PreconditionsNotFulfilled,
+                error_code: sovd_interfaces::error::ErrorCode::PreconditionNotFulfilled,
                 vendor_code: None,
                 parameters: None,
                 error_source: None,
@@ -357,6 +357,35 @@ pub(crate) fn error_conflict(op: TransformOperation) -> TransformOperation {
 }
 
 /// Documents lock and update-guard failures shared by diagnostic routes.
+/// Documents the configured maximum `lock_expiration` in the request body of a lock
+/// operation (ISO 17978-3 Table 240: the capability description defines the maximum
+/// expiration time).
+///
+/// The request schema is shared by all lock routes, so the maximum is added next to a
+/// reference to it instead of changing the shared schema.
+pub(crate) fn lock_expiration_maximum(
+    mut op: TransformOperation,
+    max_lock_expiration_secs: u64,
+) -> TransformOperation {
+    if let Some(schema) = op
+        .inner_mut()
+        .request_body
+        .as_mut()
+        .and_then(ReferenceOr::as_item_mut)
+        .and_then(|body| body.content.get_mut("application/json"))
+        .and_then(|media| media.schema.as_mut())
+    {
+        let request = std::mem::take(&mut schema.json_schema);
+        schema.json_schema = schemars::json_schema!({
+            "allOf": [request],
+            "properties": {
+                "lock_expiration": { "maximum": max_lock_expiration_secs }
+            }
+        });
+    }
+    op
+}
+
 pub(crate) fn lock_responses(op: TransformOperation) -> TransformOperation {
     op.response_with::<409, Json<ApiErrorResponse<VendorErrorCode>>, _>(|res| {
         res.description(
@@ -490,6 +519,64 @@ mod tests {
         openapi::{Operation, StatusCode},
         transform::TransformOperation,
     };
+
+    /// [[ test~sovd-api-lock-max-expiration-docs, The capability description states the configured maximum lock expiration, test ]]
+    #[tokio::test]
+    async fn lock_requests_document_the_configured_maximum_expiration() {
+        use aide::axum::{ApiRouter, routing};
+        use sovd_interfaces::locking::{Request, UpdateRequest};
+
+        let dr = crate::dynamic_router::DynamicRouter::new();
+        dr.add_routes(
+            ApiRouter::new()
+                .api_route(
+                    "/locks",
+                    routing::post_with(
+                        |axum::Json(_): axum::Json<Request>| async {},
+                        |op| super::lock_expiration_maximum(op, 60),
+                    ),
+                )
+                .api_route(
+                    "/locks/{lock}",
+                    routing::put_with(
+                        |axum::Json(_): axum::Json<UpdateRequest>| async {},
+                        |op| super::lock_expiration_maximum(op, 60),
+                    ),
+                ),
+        )
+        .await;
+        let doc: serde_json::Value =
+            serde_json::from_slice(&dr.openapi_json(|api| api).await.unwrap()).unwrap();
+
+        for (path, schema_name) in [
+            ("/paths/~1locks/post", "CreateLockRequest"),
+            ("/paths/~1locks~1{lock}/put", "UpdateLockRequest"),
+        ] {
+            let schema = doc
+                .pointer(&format!(
+                    "{path}/requestBody/content/application~1json/schema"
+                ))
+                .expect("JSON request body schema");
+            assert_eq!(
+                schema.pointer("/properties/lock_expiration/maximum"),
+                Some(&serde_json::json!(60)),
+                "{path}"
+            );
+            // The shared request schema stays referenced and resolvable.
+            assert_eq!(
+                schema
+                    .pointer("/allOf/0/$ref")
+                    .and_then(serde_json::Value::as_str),
+                Some(format!("#/components/schemas/{schema_name}").as_str()),
+                "{path}"
+            );
+            assert!(
+                doc.pointer(&format!("/components/schemas/{schema_name}"))
+                    .is_some(),
+                "{schema_name}"
+            );
+        }
+    }
 
     #[test]
     fn lock_responses_document_shared_json_error_schema() {

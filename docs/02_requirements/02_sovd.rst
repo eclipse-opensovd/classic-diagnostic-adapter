@@ -831,6 +831,12 @@ ECU-lock POST requests additionally check stored ECU connectivity as specified i
     field).
 
     - A zero or negative ``lock_expiration`` value must be rejected with HTTP 400.
+    - A ``lock_expiration`` above the configured maximum (``locks.max_lock_expiration_secs``,
+      default 86400 s = 24 h) must be rejected with HTTP 400, both when the lock is created
+      and when it is extended. ISO 17978-3 §7.17 expects the server to define a maximum
+      expiration time.
+    - The capability description must state the configured maximum for the
+      ``lock_expiration`` of lock creation and extension requests (ISO 17978-3 Table 240).
     - When the expiration elapses the CDA must automatically release the lock and execute
       its associated cleanup actions (stop Tester Present, reset ECU session and security
       access), unless a functional group lock of the same client still covers the ECU
@@ -841,7 +847,8 @@ ECU-lock POST requests additionally check stored ECU connectivity as specified i
     **Rationale**
 
     Automatic expiration prevents abandoned locks from clients that disconnect unexpectedly
-    from blocking other clients indefinitely.
+    from blocking other clients indefinitely. Without a maximum, a client could request an
+    expiration of years and so block the resource just as indefinitely.
 
 
 .. req:: ECU Lock Endpoint Enforcement
@@ -1249,12 +1256,11 @@ MDD Embedded files
     :status: draft
 
     The CDA must support reading embedded files from the MDD file, and provide them via the
-    ``/components/{ecuName}/x-sovd2uds-bulk-data/mdd-embedded-files`` endpoint (listing) and
-    ``/components/{ecuName}/x-sovd2uds-bulk-data/mdd-embedded-files/{id}`` endpoint (retrieval).
+    ``/components/{ecuName}/bulk-data/mdd-embedded-files`` endpoint (listing) and
+    ``/components/{ecuName}/bulk-data/mdd-embedded-files/{id}`` endpoint (retrieval), i.e. within the
+    standard ``bulk-data`` collection (ISO 17978-3 Table 7).
 
-    The same endpoints must also be available under the standardized ``bulk-data`` collection,
-    ``/components/{ecuName}/bulk-data/mdd-embedded-files`` and
-    ``/components/{ecuName}/bulk-data/mdd-embedded-files/{id}``.
+    The former ``x-sovd2uds-bulk-data`` path remains available as a deprecated alias.
 
     **Rationale**
 

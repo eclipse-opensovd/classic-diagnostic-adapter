@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn rejects_empty_route_prefix() {
         // "" matches every path, which would silently defeat the route scope.
-        assert!(http_path_prefix_matches("/vehicle/v15", ""));
+        assert!(http_path_prefix_matches("/sovd/v1", ""));
 
         let empty = HttpProtectionConfig::new(
             HttpProtectionReason::CommunicationNotReady,

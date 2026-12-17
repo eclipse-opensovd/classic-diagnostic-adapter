@@ -10,12 +10,12 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use aide::{UseApi, transform::TransformOperation};
 use axum::{
-    Json,
-    extract::{Query, State},
+    Extension, Json,
+    extract::{OriginalUri, Query, State},
     http::StatusCode,
     response::{IntoResponse as _, Response},
 };
@@ -30,13 +30,14 @@ use serde::Serialize;
 use sovd_interfaces::{
     common::modes::{
         AUTHENTICATION_ID, AUTHENTICATION_NAME, COMM_CONTROL_ID, COMM_CONTROL_NAME, DTC_SETTING_ID,
-        DTC_SETTING_NAME, SECURITY_ID, SECURITY_NAME, SESSION_ID, SESSION_NAME,
+        SECURITY_ID, SECURITY_NAME, SESSION_ID, SESSION_NAME,
     },
     components::ecu::modes as sovd_modes,
 };
 
 use crate::{
     Locks,
+    dynamic_router::ResourceCatalog,
     sovd::{
         WebserverEcuState,
         binary_encoding::BinaryEncodingParam,
@@ -47,6 +48,8 @@ use crate::{
 };
 
 pub(crate) async fn get<T: UdsEcu + Clone>(
+    Extension(catalog): Extension<Arc<ResourceCatalog>>,
+    OriginalUri(uri): OriginalUri,
     UseApi(cda_plugin_security::Secured(security_plugin), _): UseApi<
         cda_plugin_security::Secured,
         (),
@@ -71,27 +74,12 @@ pub(crate) async fn get<T: UdsEcu + Clone>(
     } else {
         None
     };
-    let mut items = vec![
-        sovd_modes::get::ResponseItem {
-            id: SESSION_ID.to_owned(),
-            name: Some(SESSION_NAME.to_owned()),
-            translation_id: None,
-        },
-        sovd_modes::get::ResponseItem {
-            id: SECURITY_ID.to_owned(),
-            name: Some(SECURITY_NAME.to_owned()),
-            translation_id: None,
-        },
-    ];
-    for (id, name) in [
-        (COMM_CONTROL_ID, COMM_CONTROL_NAME),
-        (DTC_SETTING_ID, DTC_SETTING_NAME),
-        (AUTHENTICATION_ID, AUTHENTICATION_NAME),
-    ] {
-        if is_mode_available(&uds, &ecu_name, id, VariantLookupMode::RequestActivation).await {
+    let mut items = Vec::new();
+    for (id, name) in catalog.modes(uri.path()) {
+        if is_mode_available(&uds, &ecu_name, &id, VariantLookupMode::RequestActivation).await {
             items.push(sovd_modes::get::ResponseItem {
-                id: id.to_owned(),
-                name: Some(name.to_owned()),
+                id,
+                name: Some(name),
                 translation_id: None,
             });
         }
@@ -1557,11 +1545,33 @@ mod tests {
     }
 
     async fn listed_modes(available: bool) -> Vec<String> {
+        let routes = [
+            "session",
+            "security",
+            "commctrl",
+            "dtcsetting",
+            "authentication",
+        ]
+        .into_iter()
+        .fold(crate::Routes::default(), |routes, id| {
+            routes.mode(
+                &format!("/components/test/modes/{id}"),
+                id,
+                aide::axum::routing::get(|| async {}),
+            )
+        });
         let state = create_test_webserver_state::<MockUdsEcu>(
             ECU.to_owned(),
             uds_with_mode_services(available),
         );
-        let response = super::get::<MockUdsEcu>(secured(), query(), State(state)).await;
+        let response = super::get::<MockUdsEcu>(
+            axum::Extension(std::sync::Arc::new(routes.test_catalog())),
+            axum::extract::OriginalUri("/components/test/modes".parse().unwrap()),
+            secured(),
+            query(),
+            State(state),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         body_json(response)
             .await

@@ -78,6 +78,9 @@ impl StrictConfig {
 pub struct Configuration {
     /// SOVD HTTP server settings.
     pub server: ServerConfig,
+    /// SOVD API surface settings.
+    #[serde(default)]
+    pub sovd_api: cda_sovd::api_config::SovdApiConfig,
     /// `DoIP` (Diagnostics over IP) transport layer settings.
     pub doip: DoipConfig,
     /// Optional CAN bus transport configuration.
@@ -313,6 +316,7 @@ impl Default for Configuration {
             flash_files_path: ".".to_owned(),
             flash_functional_class_default: "flash_download_upload".to_owned(),
             server: ServerConfig::default(),
+            sovd_api: cda_sovd::api_config::SovdApiConfig::default(),
             #[cfg(feature = "health")]
             health: cda_health::config::HealthConfig::default(),
             doip: DoipConfig {
@@ -453,6 +457,15 @@ impl Configuration {
                 // ECU may get its CAN addressing from the MDD com-params,
                 // which the config layer cannot see.
                 TransportType::Can => {}
+                TransportType::KLine => {
+                    return Err(ConfigSanityError::InvalidValue {
+                        field: "can.transport_overrides".to_owned(),
+                        reason: format!(
+                            "Pins ECU '{}' to K-Line, but K-Line transport is not supported yet",
+                            transport_override.ecu_name
+                        ),
+                    });
+                }
                 TransportType::DoIP => {
                     if !self.doip.enabled {
                         return Err(ConfigSanityError::InvalidValue {
@@ -543,6 +556,7 @@ impl ConfigSanity for Configuration {
         self.validate_flash_functional_class_default()?;
         self.validate_network_reset_rediscovery_timeout()?;
         self.validate_topology();
+        self.sovd_api.validate_sanity()?;
         // Add more checks for Configuration fields here if needed
         Ok(())
     }
@@ -651,6 +665,7 @@ priority_policy_timeout_ms = 750
 priority_policy_stale_retries = 2
 priority_lifecycle_timeout_ms = 500
 priority_lifecycle_queue_capacity = 32
+max_lock_expiration_secs = 3600
 
 "#;
 
@@ -703,6 +718,7 @@ priority_lifecycle_queue_capacity = 32
         assert_eq!(config.locks.priority_policy_stale_retries, 2);
         assert_eq!(config.locks.priority_lifecycle_timeout_ms, 500);
         assert_eq!(config.locks.priority_lifecycle_queue_capacity, 32);
+        assert_eq!(config.locks.max_lock_expiration_secs, 3600);
 
         assert_eq!(
             config
@@ -871,6 +887,25 @@ address = "127.0.0.1"
     }
 
     #[test]
+    fn a_kline_pin_is_rejected_as_not_supported_yet() {
+        let config = Configuration {
+            can: Some(CanConfig {
+                transport_overrides: vec![TransportOverride {
+                    ecu_name: "ECU_K".to_owned(),
+                    transport: TransportType::KLine,
+                }],
+                ..CanConfig::default()
+            }),
+            ..Configuration::default()
+        };
+        assert!(matches!(
+            config.validate_transport_overrides(),
+            Err(ConfigSanityError::InvalidValue { field, reason })
+                if field == "can.transport_overrides" && reason.ends_with("not supported yet")
+        ));
+    }
+
+    #[test]
     fn zero_priority_lifecycle_timeout_is_rejected() {
         assert_invalid_lock_config(
             |config| config.locks.priority_lifecycle_timeout_ms = 0,
@@ -883,6 +918,14 @@ address = "127.0.0.1"
         assert_invalid_lock_config(
             |config| config.locks.priority_lifecycle_queue_capacity = 0,
             "locks.priority_lifecycle_queue_capacity",
+        );
+    }
+
+    #[test]
+    fn zero_max_lock_expiration_is_rejected() {
+        assert_invalid_lock_config(
+            |config| config.locks.max_lock_expiration_secs = 0,
+            "locks.max_lock_expiration_secs",
         );
     }
 

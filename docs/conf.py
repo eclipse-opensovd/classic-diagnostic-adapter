@@ -56,7 +56,7 @@ needs_build_json = True
 # dots are not allowed, because they cause linking issues with sphinx-needs due to normalization,
 # underscores require the use of backticks when used in rust comments,
 # and are therefore also not allowed
-needs_id_regex = r"^(req|arch|dsgn|impl|dimpl|testset|test|itest)~[a-zA-Z0-9\-]+$"
+needs_id_regex = r"^(req|arch|dsgn|impl|dimpl|testset|test|itest|adr)~[a-zA-Z0-9\-]+$"
 needs_id_required = True
 
 needs_types = [
@@ -116,7 +116,30 @@ needs_types = [
         "color": "#C3E0F2",
         "style": "node",
     },
+    {
+        "directive": "adr",
+        "title": "Architecture Decision Record",
+        "prefix": "adr~",
+        "color": "#E8DAEF",
+        "style": "node",
+    },
 ]
+
+# Architecture and design items reference the decisions behind them via `:decisions:`.
+# ADRs are not part of the req -> arch -> dsgn -> impl hierarchy, so they are not linked
+# through `:links:`.
+needs_links = {
+    "decisions": {
+        "description": "Architecture decision records an item is based on",
+        "incoming": "governs",
+        "outgoing": "decided by",
+        "color": "#8E44AD",
+        "style": "dashed",
+    },
+}
+
+ITEM_STATUSES = ("draft", "valid", "approved", "rejected", "obsolete")
+ADR_STATUSES = ("proposed", "experimental", "accepted", "deprecated", "superseded", "rejected")
 
 needs_fields = {
     "rationale": {
@@ -133,11 +156,18 @@ needs_fields = {
             "enum": ["functional", "non-functional", "interface", "constraint"],
         },
     },
+    "date": {
+        "description": "Date an architecture decision record was recorded (YYYY-MM-DD)",
+        "schema": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        },
+    },
     "status": {
         "description": "Status of the item",
         "schema": {
             "type": "string",
-            "enum": ["draft", "valid", "approved", "rejected", "obsolete"],
+            "enum": [*sorted(set(ITEM_STATUSES) | set(ADR_STATUSES))],
         },
     },
 }
@@ -149,6 +179,8 @@ needs_fields = {
 #   arch/dsgn -> testset -> test/itest
 # Test sets are linked from arch/dsgn items, never from impl/dimpl items.
 # Links between items of the same level are allowed, but must not form cycles.
+# ADRs (adr) are outside this hierarchy and are referenced from arch/dsgn items
+# via `:decisions:` only.
 # Violations are emitted as warnings, which fail `sphinx-build -W`.
 NEED_LEVELS = {
     "req": 0,
@@ -161,6 +193,9 @@ NEED_LEVELS = {
     "itest": 5,
 }
 IMPL_TYPES = ("impl", "dimpl")
+# ADRs are referenced from arch/dsgn items via `:decisions:` only.
+ADR_TYPE = "adr"
+DECISION_SOURCE_TYPES = ("arch", "dsgn")
 
 
 def _need_type(need_id):
@@ -185,6 +220,40 @@ def check_link_direction(app, exception):
     }
     same_level = {}
     for need_id, need in needs.items():
+        location = (need["docname"], need["lineno"])
+        allowed = ADR_STATUSES if _need_type(need_id) == ADR_TYPE else ITEM_STATUSES
+        if need["status"] is not None and need["status"] not in allowed:
+            logger.warning(
+                "%s has status %r; allowed: %s",
+                need_id,
+                need["status"],
+                ", ".join(allowed),
+                location=location,
+            )
+        for target in need["decisions"]:
+            if _need_type(need_id) not in DECISION_SOURCE_TYPES:
+                logger.warning(
+                    "%s references decision %s; only arch/dsgn items may use :decisions:",
+                    need_id,
+                    target,
+                    location=location,
+                )
+            elif _need_type(target) != ADR_TYPE:
+                logger.warning(
+                    "%s references %s in :decisions:; only adr items are allowed",
+                    need_id,
+                    target,
+                    location=location,
+                )
+        for target in need["links"]:
+            if ADR_TYPE in (_need_type(need_id), _need_type(target)):
+                logger.warning(
+                    "%s links %s via :links:; reference ADRs from arch/dsgn items "
+                    "via :decisions: instead",
+                    need_id,
+                    target,
+                    location=location,
+                )
         src = _need_level(need_id)
         for target in need["links"]:
             dst = _need_level(target)

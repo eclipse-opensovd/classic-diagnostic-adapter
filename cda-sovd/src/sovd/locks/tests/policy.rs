@@ -458,7 +458,7 @@ async fn default_policy_preserves_normal_lock_conflict() {
             coverage: LockCoverage::default(),
         },
         request,
-        "/vehicle/v15/locks",
+        "/sovd/v1/locks",
         false,
         Box::new(TestSecurityPlugin),
     )

@@ -29,9 +29,8 @@ use crate::{
     HashMap, communication_control::VamHandlingMode, storage_api::StorageError, util::std_ext,
 };
 
-/// Path of the network structure endpoint. The vehicle topology plugin blocks it
-/// while a reset runs.
-pub const NETWORK_STRUCTURE_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/data/networkstructure";
+/// Path of the network structure endpoint relative to the SOVD API base path.
+pub const NETWORK_STRUCTURE_PATH: &str = "/apps/sovd2uds/data/networkstructure";
 
 /// Which physical ECUs to reset before rediscovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

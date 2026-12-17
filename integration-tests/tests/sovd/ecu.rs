@@ -23,7 +23,8 @@ use sovd_interfaces::{
 use crate::{
     sovd::{
         self, ECU_FLXC1000, ECU_FSNR2000, ECU_HOVR4000, ECU_JGWT5000, ECU_TMCC3000,
-        compute_security_key, ecu_status, force_variant_detection, get_ecu_component, put_mode,
+        compute_security_key, ecu_entity_status, ecu_status, force_variant_detection,
+        get_ecu_component, put_mode, variant_name,
     },
     util::{
         TestingError,
@@ -89,7 +90,8 @@ async fn test_tmcc3000_ecu_online() {
 }
 
 /// The `bulk-data` collection of a component is an alias of `x-sovd2uds-bulk-data`:
-/// both list the same categories and the same embedded files.
+/// both list the same categories and the same embedded files. The deprecated alias is
+/// always linked, `bulk-data` only if the MDD embeds files.
 #[tokio::test]
 async fn test_component_bulk_data_alias() {
     let test_env = TestEnv::builder().await.unwrap();
@@ -98,14 +100,12 @@ async fn test_component_bulk_data_alias() {
     let component = get_ecu_component(&test_env.config, ecu, StatusCode::OK, None)
         .await
         .expect("FLXC1000 component should be reachable");
-    for link in ["bulk-data", "x-sovd2uds-bulk-data"] {
-        let href: String = extract_field_from_json(&component, link)
-            .unwrap_or_else(|e| panic!("capability document should link {link}: {e:?}"));
-        assert!(
-            href.ends_with(&format!("{ecu}/{link}")),
-            "{link} link: {href}"
-        );
-    }
+    let deprecated_href: String = extract_field_from_json(&component, "x-sovd2uds-bulk-data")
+        .unwrap_or_else(|e| panic!("capability document should link x-sovd2uds-bulk-data: {e:?}"));
+    assert!(
+        deprecated_href.ends_with(&format!("{ecu}/x-sovd2uds-bulk-data")),
+        "x-sovd2uds-bulk-data link: {deprecated_href}"
+    );
 
     let mut listings = Vec::new();
     for collection in ["bulk-data", "x-sovd2uds-bulk-data"] {
@@ -140,6 +140,23 @@ async fn test_component_bulk_data_alias() {
         listings.get(1),
         "bulk-data and x-sovd2uds-bulk-data should list the same resources"
     );
+
+    // `bulk-data` is only linked if the MDD embeds files (ISO 17978-3 Table 53 C1).
+    let has_embedded_files = listings
+        .get(1)
+        .and_then(|ids| ids.get(1))
+        .is_some_and(|files| !files.is_empty());
+    assert_eq!(
+        component.get("bulk-data").is_some(),
+        has_embedded_files,
+        "bulk-data link must be present exactly if the MDD embeds files"
+    );
+    if let Ok(href) = extract_field_from_json::<String>(&component, "bulk-data") {
+        assert!(
+            href.ends_with(&format!("{ecu}/bulk-data")),
+            "bulk-data link: {href}"
+        );
+    }
 }
 
 /// [[ itest~sovd-api-ecu-status-restart, ECU status and restart over HTTP, itest ]]
@@ -449,7 +466,7 @@ async fn test_ecu_session_switching() {
 
     let ecu = ecu_status(&test_env, ecu_endpoint).await.unwrap();
     assert!(ecu.name.eq_ignore_ascii_case(ECU_FLXC1000));
-    assert_eq!(ecu.variant.name, "FLXC1000_App_0101".to_string());
+    assert_eq!(variant_name(&ecu), "FLXC1000_App_0101");
 
     switch_session(
         "this status does not exist",
@@ -536,7 +553,7 @@ async fn test_ecu_session_switching() {
         .await
         .unwrap();
     let ecu = ecu_status(&test_env, ecu_endpoint).await.unwrap();
-    assert_eq!(ecu.variant.name, "FLXC1000_Boot_Variant".to_string());
+    assert_eq!(variant_name(&ecu), "FLXC1000_Boot_Variant");
 
     let seed_response = request_seed("Level_5_RequestSeed".to_owned(), &test_env, ecu_endpoint)
         .await
@@ -871,11 +888,19 @@ async fn test_variant_detection_duplicates() {
     let ecu = ecu_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
         .await
         .unwrap();
+    let entity_status = ecu_entity_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
+        .await
+        .unwrap();
     assert_eq!(
-        ecu.variant.state,
+        entity_status.state,
         sovd_interfaces::components::ecu::State::Online
     );
-    assert_eq!(ecu.variant.logical_address, "0x1000");
+    assert_eq!(
+        ecu.variant
+            .get(sovd_interfaces::components::ecu::variant::LOGICAL_ADDRESS)
+            .map(String::as_str),
+        Some("0x1000")
+    );
 
     // Switch variant, and check if the NG variant is now online.
     ecusim::switch_variant(&test_env.ecu_sim, "FLXC1000", "APPLICATION2")
@@ -965,11 +990,11 @@ async fn test_variant_detection_duplicates() {
 
     // wait in loop, to check if the CDA receives the spontaneous VAM when is online
     for attempt in 0..=5 {
-        let status = ecu_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
+        let status = ecu_entity_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
             .await
             .expect("failed to get ecu status");
 
-        if status.variant.state == sovd_interfaces::components::ecu::State::Online {
+        if status.state == sovd_interfaces::components::ecu::State::Online {
             break;
         }
 
@@ -1345,7 +1370,7 @@ async fn test_boot_variant_service_inheritance() {
         .unwrap();
 
     let ecu = ecu_status(&test_env, ecu_endpoint).await.unwrap();
-    assert_eq!(ecu.variant.name, "FLXC1000_Boot_Variant".to_string());
+    assert_eq!(variant_name(&ecu), "FLXC1000_Boot_Variant");
 
     let data_services = get_data_services(&test_env, ecu_endpoint).await.unwrap();
     let service_ids: Vec<_> = data_services
@@ -1737,17 +1762,17 @@ async fn validate_ecu_state(
     expected_state: sovd_interfaces::components::ecu::State,
 ) {
     let started = std::time::Instant::now();
-    let mut status = ecu_status(test_env, ecu)
+    let mut status = ecu_entity_status(test_env, ecu)
         .await
         .expect("failed to get ecu status");
-    while status.variant.state != expected_state && started.elapsed() < Duration::from_secs(10) {
+    while status.state != expected_state && started.elapsed() < Duration::from_secs(10) {
         cda_interfaces::util::tokio_ext::sleep_for(Duration::from_millis(200)).await;
-        status = ecu_status(test_env, ecu)
+        status = ecu_entity_status(test_env, ecu)
             .await
             .expect("failed to get ecu status");
     }
     assert_eq!(
-        status.variant.state, expected_state,
+        status.state, expected_state,
         "ECU {ecu} state does not match {status:?}"
     );
 }

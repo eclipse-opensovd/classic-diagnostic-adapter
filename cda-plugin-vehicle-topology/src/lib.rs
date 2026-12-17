@@ -34,9 +34,9 @@ use cda_interfaces::{
         HttpRouteMatcher, HttpStatusCode, OwnedHttpProtection,
     },
     topology::{
-        NETWORK_STRUCTURE_ROUTE, NetworkReset, NetworkResetError, NetworkResetExecution,
-        NetworkResetFailure, NetworkResetFlags, NetworkResetStatus, RediscoveryWait,
-        TopologyClearError, VehicleTopologyPlugin,
+        NetworkReset, NetworkResetError, NetworkResetExecution, NetworkResetFailure,
+        NetworkResetFlags, NetworkResetStatus, RediscoveryWait, TopologyClearError,
+        VehicleTopologyPlugin,
     },
 };
 use tokio::sync::{Mutex, oneshot, watch};
@@ -44,6 +44,8 @@ use tokio_util::sync::CancellationToken;
 
 /// Everything the default plugin needs from the CDA.
 pub struct VehicleTopologyDeps {
+    /// Path of the network structure resource protected during reset.
+    pub network_structure_path: String,
     /// Persisted topology and ECU state operations.
     pub network_reset: Arc<dyn NetworkReset>,
     /// Exclusive transport ownership for the whole execution, so no diagnostics are running
@@ -181,7 +183,7 @@ impl DefaultVehicleTopologyPlugin {
                     "A network reset is in progress",
                 )
                 .with_selected_routes(vec![HttpRouteMatcher::new(
-                    NETWORK_STRUCTURE_ROUTE,
+                    &self.deps.network_structure_path,
                     vec![HttpMethod::GET],
                 )]),
             )

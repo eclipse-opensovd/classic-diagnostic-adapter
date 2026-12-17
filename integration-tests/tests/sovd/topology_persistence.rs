@@ -230,9 +230,9 @@ async fn is_ecu_in_state(
     endpoint: &str,
     state: sovd_interfaces::components::ecu::State,
 ) -> bool {
-    crate::sovd::ecu_status(env, endpoint)
+    crate::sovd::ecu_entity_status(env, endpoint)
         .await
-        .is_ok_and(|ecu| ecu.variant.state == state)
+        .is_ok_and(|status| status.state == state)
 }
 
 async fn ecu_status(
@@ -322,9 +322,16 @@ async fn restart_reuses_persisted_topology_without_redetection() {
         .release(&env)
         .await;
     let ecu = ecu_status(&env, COMPONENTS_FLXC1000_BASE).await;
-    assert_eq!(ecu.variant.name, FLXC1000_APP_VARIANT, "restored variant");
     assert_eq!(
-        ecu.variant.state,
+        crate::sovd::variant_name(&ecu),
+        FLXC1000_APP_VARIANT,
+        "restored variant"
+    );
+    assert_eq!(
+        crate::sovd::ecu_entity_status(&env, COMPONENTS_FLXC1000_BASE)
+            .await
+            .expect("Failed to read entity status")
+            .state,
         sovd_interfaces::components::ecu::State::Online
     );
     assert!(ecu.last_seen.is_some(), "last_seen restored");
@@ -356,7 +363,7 @@ async fn restart_reuses_persisted_topology_without_redetection() {
         .await
         .expect("Failed to trigger variant detection");
     let ecu = ecu_status(&env, COMPONENTS_FLXC1000_BASE).await;
-    assert_eq!(ecu.variant.name, "FLXC1000_Boot_Variant");
+    assert_eq!(crate::sovd::variant_name(&ecu), "FLXC1000_Boot_Variant");
 }
 
 /// The `last_seen` of a contacted ECU is written back at a graceful shutdown.
@@ -912,15 +919,17 @@ async fn unreachable_gateway_is_persisted_as_offline() {
         persisted_topology(&env).await
     );
 
-    let ecu = ecu_status(&env, COMPONENTS_FSNR2000_BASE).await;
     assert_eq!(
-        ecu.variant.state,
+        crate::sovd::ecu_entity_status(&env, COMPONENTS_FSNR2000_BASE)
+            .await
+            .expect("Failed to read entity status")
+            .state,
         sovd_interfaces::components::ecu::State::Offline
     );
     assert_eq!(
-        ecu_status(&env, COMPONENTS_FLXC1000_BASE)
+        crate::sovd::ecu_entity_status(&env, COMPONENTS_FLXC1000_BASE)
             .await
-            .variant
+            .expect("Failed to read entity status")
             .state,
         sovd_interfaces::components::ecu::State::Online
     );
@@ -931,9 +940,11 @@ async fn unreachable_gateway_is_persisted_as_offline() {
         .await
         .expect("Failed to start recording");
     env.restart_cda().await.expect("Failed to restart CDA");
-    let ecu = ecu_status(&env, COMPONENTS_FSNR2000_BASE).await;
     assert_eq!(
-        ecu.variant.state,
+        crate::sovd::ecu_entity_status(&env, COMPONENTS_FSNR2000_BASE)
+            .await
+            .expect("Failed to read entity status")
+            .state,
         sovd_interfaces::components::ecu::State::Offline,
         "a gateway persisted as Offline is not restored and starts Offline"
     );

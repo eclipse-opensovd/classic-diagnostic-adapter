@@ -557,7 +557,11 @@ pub(crate) async fn put_handler(
         .into_response();
     }
 
-    let expires_at = match validated_expiration_duration(expiration.lock_expiration) {
+    let expires_at = match context
+        .all_locks
+        .check_max_expiration(expiration.lock_expiration)
+        .and_then(|()| validated_expiration_duration(expiration.lock_expiration))
+    {
         Ok(expires_at) => expires_at,
         Err(error) => {
             reservation.finish();

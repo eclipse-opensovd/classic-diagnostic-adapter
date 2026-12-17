@@ -383,7 +383,6 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
         let mut gateway_task = None;
 
         let rx_timeout = timeout.unwrap_or(uds_params.timeout_default);
-        let mut rx_timeout_next = None;
 
         // Counts application-layer retries per ISO 14229-2:2021 Table 9
         // ("Client error handling"): a transmission failure, a raw receive
@@ -456,7 +455,6 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                             error = %e,
                             "Transmission error, repeating request (CP_RepeatReqCountApp)"
                         );
-                        rx_timeout_next = None;
                         continue 'send;
                     }
                     // Tester present is a keep-alive and runs its own retry. A failed TP (or a functional
@@ -497,15 +495,16 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                 return Ok(None);
             }
 
+            // Frames that do not answer this request must not extend the wait,
+            // so the response timeout is an overall deadline for this attempt.
+            // Only NRC 0x78 (response pending) moves it, by `CP_P6Star`.
+            let mut rx_timeout_current = rx_timeout;
+            let mut rx_deadline = rx_deadline_after(rx_timeout_current);
+
             // inner loop, deals with UDS frames only, i.e. used to read repeated frames
             // for response pending, without sending a new frame in between.
             let uds_result = 'read_uds_messages: loop {
-                match tokio::time::timeout(
-                    rx_timeout_next.unwrap_or(rx_timeout),
-                    response_rx.recv(),
-                )
-                .await
-                {
+                match tokio::time::timeout_at(rx_deadline, response_rx.recv()).await {
                     Ok(Some(result)) => match result {
                         Ok(Some(TransportResponse::UdsResponse(msg))) => {
                             // Every frame on this per-ECU channel is a reply of the ECU,
@@ -598,7 +597,8 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                         "Response pending, waiting for the final response"
                                     );
                                     stats.pending = stats.pending.saturating_add(1);
-                                    rx_timeout_next = Some(uds_params.rc_78_timeout);
+                                    rx_timeout_current = uds_params.rc_78_timeout;
+                                    rx_deadline = rx_deadline_after(rx_timeout_current);
                                     continue 'read_uds_messages; // continue reading UDS frames
                                 }
                             }
@@ -628,7 +628,6 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                     max_attempts = uds_params.repeat_req_count_app,
                                     "Repeating request after receive error (CP_RepeatReqCountApp)"
                                 );
-                                rx_timeout_next = None;
                                 continue 'send;
                             }
                             break 'read_uds_messages Err(e);
@@ -656,7 +655,6 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                 "Repeating request after response channel closed \
                                  (CP_RepeatReqCountApp)"
                             );
-                            rx_timeout_next = None;
                             continue 'send;
                         }
                         break 'read_uds_messages Err(DiagServiceError::Timeout);
@@ -665,7 +663,7 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                         // error means the tokio::time::timeout
                         // elapsed before a response was received
                         tracing::debug!(
-                            timeout = ?rx_timeout_next.unwrap_or(rx_timeout),
+                            timeout = ?rx_timeout_current,
                             "No response within timeout"
                         );
                         // Per ISO 14229-2 Table 9 (`tP_Client`/`tP*_Client`
@@ -683,7 +681,6 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
                                 max_attempts = uds_params.repeat_req_count_app,
                                 "Repeating request after timeout (CP_RepeatReqCountApp)"
                             );
-                            rx_timeout_next = None;
                             continue 'send;
                         }
                         break 'read_uds_messages Err(DiagServiceError::Timeout);
@@ -1010,6 +1007,15 @@ fn log_exchange(
 }
 
 /// Checks whether the retry policy of NRC 0x21, 0x78 or 0x94 allows to keep retrying.
+/// The deadline for a response that is expected within `timeout` from now.
+fn rx_deadline_after(timeout: Duration) -> tokio::time::Instant {
+    // Longer timeouts never elapse in practice, and are clamped so that the
+    // deadline cannot overflow.
+    const MAX_RX_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+    let now = tokio::time::Instant::now();
+    now.checked_add(timeout.min(MAX_RX_TIMEOUT)).unwrap_or(now)
+}
+
 pub(crate) fn validate_timeout_by_policy(
     ecu_name: &str,
     nrc: u8,
@@ -2014,6 +2020,60 @@ pub(crate) mod send_tests {
         assert!(
             matches!(result, Err(DiagServiceError::Timeout)),
             "Expected Timeout (504) for wrong-DID response then channel close, got {result:?}"
+        );
+    }
+
+    /// Frames that do not answer the request (here positive `TesterPresent`
+    /// responses) are ignored and must not extend the response timeout: the
+    /// request times out after `CP_P6Max`, although such frames keep arriving
+    /// more often than that.
+    #[tokio::test(start_paused = true)]
+    async fn test_send_with_raw_payload_unrelated_frames_do_not_extend_timeout() {
+        let gateway = TestGateway {
+            send_fn: Arc::new(|response_tx, _| {
+                tokio::spawn(async move {
+                    for _ in 0..20 {
+                        cda_interfaces::util::tokio_ext::sleep_for(Duration::from_millis(40)).await;
+                        let unrelated = TransportResponse::UdsResponse(ServicePayload {
+                            data: vec![service_ids::TESTER_PRESENT | UDS_ID_RESPONSE_BITMASK, 0x00],
+                            source_address: 0x0001,
+                            target_address: 0x0E00,
+                            new_session: None,
+                            new_security: None,
+                        });
+                        if response_tx.send(Ok(Some(unrelated))).await.is_err() {
+                            return;
+                        }
+                    }
+                    park_sender(response_tx);
+                });
+                Ok(())
+            }),
+        };
+        let timeout = Duration::from_millis(100);
+        let manager =
+            make_manager_with_timeout_default_and_repeat_req_count_app(gateway, timeout, 0);
+        let payload = make_test_payload(service_ids::READ_DATA_BY_IDENTIFIER, &[0xF1, 0x90]);
+
+        let start = tokio::time::Instant::now();
+        let result = manager
+            .send_with_raw_payload(
+                "TestECU",
+                payload,
+                None,
+                true,
+                CommunicationReadiness::AssumeReady,
+            )
+            .await;
+        let elapsed = start.elapsed();
+
+        assert!(
+            matches!(result, Err(DiagServiceError::Timeout)),
+            "Expected Timeout, got {result:?}"
+        );
+        assert!(
+            elapsed < timeout * 2,
+            "Unrelated frames extended the response timeout of {timeout:?} to {elapsed:?}"
         );
     }
 

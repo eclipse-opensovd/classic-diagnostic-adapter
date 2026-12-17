@@ -156,7 +156,8 @@ Entities
     Returns detailed information about a specific ECU entity, including:
 
     - The ECU identifier and name
-    - Variant information (name, base variant flag, connectivity state, and logical address)
+    - Variant identification (ISO 17978-3 Table 53 C3) as a map of strings with the keys ``name``,
+      ``logical_address`` (hex string, e.g. ``0x1000``) and ``is_base_variant`` (``true``/``false``)
     - A ``last_seen`` timestamp of the last reply of the ECU (see :need:`arch~dt-ecu-states`), if the ECU has
       ever been contacted (either in the current session, or, when loaded from a persisted ECU list, in a
       previous session). It is formatted as RFC 3339 in UTC with second precision and omitted if the ECU was never contacted.
@@ -612,6 +613,7 @@ Operations
 .. arch:: Synchronous and Asynchronous Operations
     :id: arch~sovd-api-operations-handling
     :links: dimpl~sovd-api-ecu-restart, testset~sovd-api-ecu-status-restart
+    :decisions: adr~008-iso17978-deviations
     :status: draft
 
     Operations in the CDA are Routines (31\ :sub:`16`), Reset (11\ :sub:`16`), and an extension to configure
@@ -623,7 +625,7 @@ Operations
     ``{"parameters": {"ResetType": "<reset service>"}}`` selects one of the reset services of the ECU. The
     CDA answers ``202 Accepted`` with a ``Location`` header pointing at ``/status``, ``400`` for an unknown
     reset type, and ``502 Bad Gateway`` with the error code ``error-response`` when the ECU refuses the reset
-    with a negative response. This deliberate deviation from Table 285 is recorded in ADR-008.
+    with a negative response. This deliberate deviation from Table 285 is recorded in :need:`adr~008-iso17978-deviations`.
 
     For compatibility with SOVD version 1.0 and earlier, the deprecated operations ``/operations/ecureset``
     and ``/operations/reset`` to reset an ECU must be supported. They share the reset service resolution with
@@ -875,11 +877,12 @@ Authentication -- SID 29\ :sub:`16`
 .. arch:: Authentication Endpoints
     :id: arch~sovd-api-authentication-modes
     :links: testset~sovd-api-authentication-modes
+    :decisions: adr~007-uds-authentication-mode
     :status: draft
 
     .. note::
        This is technically a deviation from Table 343 in the ISO API. The table in the ISO is misleading, since 8.3.2
-       and 8.3.3 describe them separately. See :doc:`/04_adr/07_uds_authentication_mode`.
+       and 8.3.3 describe them separately. See :need:`adr~007-uds-authentication-mode`.
 
     The endpoints are available under ``/components/{ecu-name}/modes/authentication``. They are not provided
     for functional groups, since authentication procedures are ECU specific. ``GET /modes`` lists the mode
@@ -1155,10 +1158,10 @@ Faults -- SID 14\ :sub:`16` & 19\ :sub:`16`
     It can be used multiple times to combine different status flags. The values correspond to the DTC status bits
     defined in ISO 14229-1.
 
-    Available keys:
+    Available keys (matched case-insensitively), as spelled in ISO 14229-1 Annex D.2.3:
 
-    - confirmedDtc
-    - pendingDtc
+    - confirmedDTC
+    - pendingDTC
     - testFailed
     - testFailedSinceLastClear
     - testFailedThisOperationCycle
@@ -1167,6 +1170,9 @@ Faults -- SID 14\ :sub:`16` & 19\ :sub:`16`
     - warningIndicatorRequested
 
     All values are either boolean values (true/false), or a bit value (0/1).
+
+    The ``status`` object of a returned fault uses the same keys (ISO 17978-3 Table 61 Note), plus ``mask``
+    with the complete status byte as hex string.
 
     Additionally, a special key called ``mask`` is available, which takes a hexadecimal mask as a value
     to allow filtering by the complete status byte (e.g. ``29`` or ``0x29``).
@@ -1303,6 +1309,7 @@ Locks
 
 .. arch:: Lock Expiration
     :id: arch~sovd-api-lock-expiration
+    :links: testset~sovd-api-lock-max-expiration
     :status: draft
 
     When a lock is created, a background task is spawned that fires at the computed
@@ -1318,6 +1325,11 @@ Locks
 
     Defunct locks retain their original expiration task, but the task only removes the
     defunct entry from the defunct store without invoking cleanup.
+
+    A requested ``lock_expiration`` above ``locks.max_lock_expiration_secs`` is rejected with
+    HTTP 400 on create and on extend. The OpenAPI document states the configured value as
+    ``maximum`` of ``lock_expiration`` in the request bodies of these operations; the shared
+    request schemas stay unchanged and are referenced from there.
 
 
 .. arch:: ECU Lock Endpoint Enforcement
@@ -1670,11 +1682,14 @@ Version Endpoint
             ]
         }
 
-    **Version segments**
+    The endpoint is also available under the parent of the configured API base path, for example
+    ``/sovd/version-info`` for the default base path.
 
-    The SOVD routes are currently mounted under ``/vehicle/v15``, which is reported in ``sovd_info``
-    with ``version`` ``1.1.0``. The standard's ``v1`` version identifier and configurable base URI
-    are tracked in `issue #181 <https://github.com/eclipse-opensovd/classic-diagnostic-adapter/issues/181>`_.
+    **API base path**
+
+    SOVD routes are mounted under the single ``[sovd_api] base_path``, defaulting to ``/sovd/v1``.
+    Deployments that need the former path can set ``base_path = "/vehicle/v15"`` under ``[sovd_api]``.
+    ``sovd_info`` contains one entry for the configured path with ``version`` ``1.1.0``.
 
     **Optional Vendor-Specific Endpoints: /data/version, /apps/sovd2uds/data/version**
 

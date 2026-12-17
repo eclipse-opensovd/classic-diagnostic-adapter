@@ -483,17 +483,17 @@ mod tests {
     #[test]
     fn bodies_of_secret_paths_are_detected() {
         for path in [
-            "/vehicle/v15/components/flxc1000/modes/security",
-            "/vehicle/v15/components/flxc1000/modes/authentication",
-            "/vehicle/v15/functions/functionalgroups/fg/modes/security",
-            "/vehicle/v15/components/flxc1000/genericservice",
-            "/vehicle/v15/authorize",
+            "/sovd/v1/components/flxc1000/modes/security",
+            "/sovd/v1/components/flxc1000/modes/authentication",
+            "/sovd/v1/functions/functionalgroups/fg/modes/security",
+            "/sovd/v1/components/flxc1000/genericservice",
+            "/sovd/v1/authorize",
         ] {
             assert!(has_secret_body(path), "{path}");
         }
         for path in [
-            "/vehicle/v15/components/flxc1000/modes/session",
-            "/vehicle/v15/components/flxc1000/data/vindataidentifier",
+            "/sovd/v1/components/flxc1000/modes/session",
+            "/sovd/v1/components/flxc1000/data/vindataidentifier",
         ] {
             assert!(!has_secret_body(path), "{path}");
         }

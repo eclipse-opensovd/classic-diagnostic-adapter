@@ -179,6 +179,23 @@ impl Default for Locks {
 }
 
 impl Locks {
+    /// The configured maximum `lock_expiration` in seconds.
+    pub(crate) fn max_lock_expiration_secs(&self) -> u64 {
+        self.config.max_lock_expiration_secs
+    }
+
+    /// Rejects a requested `lock_expiration` above the configured maximum
+    /// (ISO 17978-3 §7.17: the server defines a maximum expiration time).
+    pub(crate) fn check_max_expiration(&self, lock_expiration: u64) -> Result<(), ApiError> {
+        let max = self.config.max_lock_expiration_secs;
+        if lock_expiration > max {
+            return Err(ApiError::BadRequest(format!(
+                "Lock expiration of {lock_expiration}s exceeds the maximum of {max}s"
+            )));
+        }
+        Ok(())
+    }
+
     /// Creates lock storage with default policy configuration.
     #[must_use]
     pub fn new() -> Self {

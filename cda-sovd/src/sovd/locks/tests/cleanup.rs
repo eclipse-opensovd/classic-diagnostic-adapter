@@ -321,7 +321,7 @@ pub(super) async fn create_ecu_lock(
             coverage: LockCoverage::new([ecu_name.to_owned()]),
         },
         request,
-        "/vehicle/v15/components/test_ecu/locks",
+        "/sovd/v1/components/test_ecu/locks",
         false,
         security_plugin,
     )
@@ -413,7 +413,7 @@ async fn create_functional_group_lock(
             coverage: LockCoverage::new(["ecu1".to_owned(), "ecu2".to_owned()]),
         },
         request,
-        "/vehicle/v15/functions/functionalgroups/test_fg/locks",
+        "/sovd/v1/functions/functionalgroups/test_fg/locks",
         false,
         security_plugin,
     )
@@ -479,7 +479,7 @@ async fn create_vehicle_lock(
             coverage: LockCoverage::vehicle(),
         },
         request,
-        "/vehicle/v15/locks",
+        "/sovd/v1/locks",
         false,
         security_plugin,
     )

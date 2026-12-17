@@ -90,3 +90,27 @@ pub trait CanComParamProvider: Send + Sync + 'static {
     #[must_use]
     fn can_functional_id(&self) -> Option<crate::CanId>;
 }
+
+/// K-Line addressing of an ECU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KLineAddressing {
+    /// Physical request target address of the ECU.
+    pub target: u8,
+    /// Functional request target address for broadcast requests, if any.
+    pub functional: Option<u8>,
+    /// Source address of the tester.
+    pub tester: u8,
+}
+
+/// Provider for K-Line (ISO 14230 / ISO 9141-2) communication parameters from MDD.
+///
+/// The values are resolved by com-param short name from whichever protocol is
+/// selected for the ECU, without checking the protocol type. A `Some` value
+/// therefore does not mean that the ECU uses K-Line: whether it does is
+/// decided from the configuration or the protocol.
+pub trait KLineComParamProvider: Send + Sync + 'static {
+    /// K-Line addressing of this ECU. `None` unless the physical target and
+    /// the tester address are present and fit in one byte.
+    #[must_use]
+    fn kline_addressing(&self) -> Option<KLineAddressing>;
+}
