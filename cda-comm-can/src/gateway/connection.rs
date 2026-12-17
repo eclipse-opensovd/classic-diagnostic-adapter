@@ -13,8 +13,8 @@
 
 use std::{sync::Arc, time::Duration};
 
-use cda_interfaces::CanId;
-use tokio_socketcan_isotp::{IsoTpBehaviour, IsoTpOptions, IsoTpSocket};
+use cda_interfaces::{CanFlowControl, CanId};
+use tokio_socketcan_isotp::{FlowControlOptions, IsoTpBehaviour, IsoTpOptions, IsoTpSocket};
 
 use super::{CanEcuAddressing, can_id::CanIdExt, error::CanError};
 use crate::config::CanAddressingMode;
@@ -75,13 +75,20 @@ impl CanEcuConnection {
         )
         .ok();
 
-        IsoTpSocket::open_with_opts(&self.addressing.interface, src, dst, isotp_opts, None, None)
-            .map_err(|e| {
-                CanError::SocketError(format!(
-                    "Failed to open ISO-TP socket on {}: {}",
-                    self.addressing.interface, e
-                ))
-            })
+        IsoTpSocket::open_with_opts(
+            &self.addressing.interface,
+            src,
+            dst,
+            isotp_opts,
+            Some(flow_control_options(self.addressing.flow_control)),
+            None,
+        )
+        .map_err(|e| {
+            CanError::SocketError(format!(
+                "Failed to open ISO-TP socket on {}: {}",
+                self.addressing.interface, e
+            ))
+        })
     }
 
     fn resolve_addressing(addressing_mode: CanAddressingMode) -> (IsoTpBehaviour, u8) {
@@ -227,6 +234,13 @@ impl CanExchange {
     }
 }
 
+/// Flow Control values the CDA sends when it receives a segmented response
+/// (ISO 15765-2). The third value (`wftmax`) is not configurable: neither the
+/// Linux kernel nor the userspace ISO-TP backend uses it, so it stays 0.
+fn flow_control_options(flow_control: CanFlowControl) -> FlowControlOptions {
+    FlowControlOptions::new(flow_control.block_size, flow_control.st_min, 0)
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "can-socketcand")]
@@ -248,6 +262,24 @@ mod tests {
         assert!(behaviour.contains(IsoTpBehaviour::CAN_ISOTP_EXTEND_ADDR));
         assert!(behaviour.contains(IsoTpBehaviour::CAN_ISOTP_RX_EXT_ADDR));
         assert_eq!(ext_address, 0xF1);
+    }
+
+    /// The configured block size and `STmin` go into the Flow Control frame;
+    /// the defaults keep the previous behaviour (all zero).
+    ///
+    /// [[ test~can-isotp-flow-control-socket-options, Flow control values are set on the ISO-TP socket, test ]]
+    #[test]
+    fn flow_control_options_use_configured_values() {
+        let fc = super::flow_control_options(super::CanFlowControl {
+            block_size: 8,
+            st_min: 0xF5,
+        });
+        assert_eq!(fc.get_bs(), 8);
+        assert_eq!(fc.get_stmin(), 0xF5);
+        assert_eq!(fc.get_wftmax(), 0);
+
+        let fc = super::flow_control_options(super::CanFlowControl::default());
+        assert_eq!((fc.get_bs(), fc.get_stmin(), fc.get_wftmax()), (0, 0, 0));
     }
 
     /// End-to-end smoke test: a full request/response round trip using

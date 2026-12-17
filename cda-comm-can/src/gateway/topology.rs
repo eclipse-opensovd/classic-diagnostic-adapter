@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use cda_interfaces::{CanComParamProvider, CanId, EcuAddresses, HashMap};
+use cda_interfaces::{CanComParamProvider, CanFlowControl, CanId, EcuAddresses, HashMap};
 use tokio::sync::RwLock;
 
 use super::{error::CanGatewaySetupError, keepalive};
@@ -34,6 +34,8 @@ pub struct CanEcuAddressing {
     pub response_id: CanId,
     /// ISO-TP addressing mode for this ECU.
     pub addressing_mode: CanAddressingMode,
+    /// ISO-TP flow control values sent while receiving a segmented response.
+    pub flow_control: CanFlowControl,
 }
 
 impl CanEcuAddressing {
@@ -51,7 +53,15 @@ impl CanEcuAddressing {
             request_id,
             response_id,
             addressing_mode,
+            flow_control: CanFlowControl::default(),
         }
+    }
+
+    /// Sets the ISO-TP flow control values used for this ECU.
+    #[must_use]
+    pub fn with_flow_control(mut self, flow_control: CanFlowControl) -> Self {
+        self.flow_control = flow_control;
+        self
     }
 
     #[must_use]
@@ -71,6 +81,7 @@ impl std::fmt::Debug for CanEcuAddressing {
             .field("request_id", &self.request_id.to_string())
             .field("response_id", &self.response_id.to_string())
             .field("addressing_mode", &self.addressing_mode)
+            .field("flow_control", &self.flow_control)
             .finish()
     }
 }
@@ -200,7 +211,8 @@ pub async fn derive_can_topology<T: EcuAddresses + CanComParamProvider>(
                 request_id,
                 response_id,
                 mapping.addressing_mode,
-            );
+            )
+            .with_flow_control(ecu.can_flow_control());
 
             tracing::debug!(
                 ecu = %mapping.ecu_name,
@@ -324,7 +336,8 @@ async fn add_connections_from_com_params<T: EcuAddresses + CanComParamProvider>(
             ids.request,
             ids.response,
             CanAddressingMode::Standard,
-        );
+        )
+        .with_flow_control(ecu.can_flow_control());
         tracing::debug!(
             ecu = %name,
             logical_addr = logical_addr,
@@ -477,6 +490,7 @@ mod tests {
         name: String,
         logical_address: u16,
         can_ids: Option<cda_interfaces::CanIds>,
+        flow_control: CanFlowControl,
     }
 
     impl EcuAddresses for FakeEcu {
@@ -507,6 +521,9 @@ mod tests {
         fn can_functional_id(&self) -> Option<CanId> {
             None
         }
+        fn can_flow_control(&self) -> CanFlowControl {
+            self.flow_control
+        }
     }
 
     /// `(name, logical address, request ID, response ID)`, inserted in order.
@@ -522,6 +539,7 @@ mod tests {
                         cda_interfaces::CanIds::try_from_raw(request, response)
                             .expect("valid test CAN IDs"),
                     ),
+                    flow_control: CanFlowControl::default(),
                 }),
             );
         }
@@ -613,5 +631,50 @@ mod tests {
         assert_eq!(topology.ecu_for_logical_address(0), None);
         assert_eq!(topology.logical_address_for_ecu("ecu_a"), None);
         assert_eq!(topology.logical_address_for_ecu("ecu_b"), None);
+    }
+
+    /// Each connection takes the flow control values of its ECU, whether its
+    /// CAN IDs come from the MDD or from a `[[can.ecu_mappings]]` entry.
+    ///
+    /// [[ test~can-isotp-flow-control-per-ecu, Each CAN connection uses the flow control of its ECU, test ]]
+    #[tokio::test]
+    async fn connections_take_the_flow_control_of_their_ecu() {
+        let slow = CanFlowControl {
+            block_size: 4,
+            st_min: 0x14,
+        };
+        let mut ecus = ecus(&[
+            ("ecu_a", 0x1010, 0x700, 0x708),
+            ("ecu_b", 0x1020, 0x710, 0x718),
+            ("ecu_c", 0x1030, 0x720, 0x728),
+        ]);
+        for name in ["ecu_a", "ecu_b"] {
+            ecus.get_mut(name).expect("test ECU").get_mut().flow_control = slow;
+        }
+        let config: CanConfig = toml::from_str(
+            r#"
+            interface = "vcan0"
+
+            [[ecu_mappings]]
+            ecu_name = "ecu_b"
+            request_id = 0x730
+            response_id = 0x738
+            "#,
+        )
+        .expect("valid test CAN config");
+
+        let topology = derive_can_topology(&config, &ecus)
+            .await
+            .expect("topology derivation succeeds");
+
+        let flow_control_of = |name: &str| {
+            topology
+                .connection(name)
+                .expect("ECU connection")
+                .flow_control
+        };
+        assert_eq!(flow_control_of("ecu_a"), slow);
+        assert_eq!(flow_control_of("ecu_b"), slow);
+        assert_eq!(flow_control_of("ecu_c"), CanFlowControl::default());
     }
 }
