@@ -14,8 +14,8 @@
 use std::{fmt::Display, sync::Arc};
 
 use cda_database::datatypes::{
-    self, BitLength, CompuMethod, CompuScale, DataType, DiagCodedTypeVariant, MinMaxLengthType,
-    PhysicalType,
+    self, BitLength, CompuMethod, CompuScale, DataType, DiagCodedTypeVariant, IntervalType,
+    MinMaxLengthType, PhysicalType,
 };
 use cda_interfaces::{
     BinaryEncoding, DiagServiceError, decode_hex_with_optional_prefix, util::tracing::SensitiveHex,
@@ -797,6 +797,37 @@ pub(in crate::diag_kernel) fn json_value_to_uds_data(
             ))
             .map(|s| s.as_bytes().to_vec()),
     }
+}
+
+pub(in crate::diag_kernel) fn validate_normal_dop_internal_value(
+    normal_dop: &datatypes::NormalDop<'_>,
+    data_type: DataType,
+    internal_data: &[u8],
+    param_name: &str,
+) -> Result<(), DiagServiceError> {
+    let mut constraints = normal_dop.internal_not_valid_scale_constraints().peekable();
+    if constraints.peek().is_none() {
+        return Ok(());
+    }
+    let internal_value = DiagDataValue::new(data_type, internal_data)?;
+
+    for constraint in constraints {
+        let lower_limit = constraint
+            .lower_limit
+            .as_ref()
+            .filter(|limit| limit.interval_type != IntervalType::Infinite);
+        let upper_limit = constraint
+            .upper_limit
+            .as_ref()
+            .filter(|limit| limit.interval_type != IntervalType::Infinite);
+        if internal_value.within_limits(upper_limit, lower_limit) {
+            return Err(DiagServiceError::InvalidRequest(format!(
+                "Parameter '{param_name}' has a value marked NOT-VALID by the database"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 fn decode_u32_octal_with_optional_prefix(value: &str) -> Result<Vec<u8>, DiagServiceError> {

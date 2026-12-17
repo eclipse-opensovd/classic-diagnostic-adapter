@@ -22,9 +22,32 @@ use cda_plugin_security::SecurityPlugin;
 
 use super::ecumanager::EcuManager;
 use crate::diag_kernel::{
-    operations::json_value_to_uds_data, payload::str_to_json_value,
+    operations::{json_value_to_uds_data, validate_normal_dop_internal_value},
+    payload::str_to_json_value,
     security::check_raw_service_plugin,
 };
+
+fn encode_normal_dop_value(
+    normal_dop: &datatypes::NormalDop<'_>,
+    diag_type: &datatypes::DiagCodedType,
+    uds_data: Vec<u8>,
+    payload: &mut Vec<u8>,
+    param: &datatypes::Parameter,
+    parent_byte_pos: usize,
+) -> Result<(), DiagServiceError> {
+    validate_normal_dop_internal_value(
+        normal_dop,
+        diag_type.base_datatype(),
+        &uds_data,
+        param.short_name().unwrap_or_default(),
+    )?;
+    diag_type.encode(
+        uds_data,
+        payload,
+        parent_byte_pos.saturating_add(param.byte_position() as usize),
+        param.bit_position() as usize,
+    )
+}
 
 impl<S: SecurityPlugin> PayloadEncoder for EcuManager<S> {
     async fn check_genericservice(
@@ -273,13 +296,14 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     &value,
                     enc,
                 )?;
-                diag_type.encode(
+                encode_normal_dop_value(
+                    &normal_dop,
+                    &diag_type,
                     uds_data,
                     payload,
-                    parent_byte_pos.saturating_add(param.byte_position() as usize),
-                    param.bit_position() as usize,
-                )?;
-                Ok(())
+                    param,
+                    parent_byte_pos,
+                )
             }
             datatypes::DataOperationVariant::EndOfPdu(end_of_pdu_dop) => {
                 let Some(value) = value.as_array() else {
@@ -399,13 +423,14 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     value,
                     enc,
                 )?;
-                diag_type.encode(
+                encode_normal_dop_value(
+                    &normal_dop,
+                    &diag_type,
                     uds_data,
                     payload,
-                    parent_byte_pos.saturating_add(param.byte_position() as usize),
-                    param.bit_position() as usize,
-                )?;
-                Ok(())
+                    param,
+                    parent_byte_pos,
+                )
             }
             _ => Err(DiagServiceError::ParameterConversionError(format!(
                 "Unsupported DOP variant for LengthKey parameter '{}'",
@@ -485,11 +510,13 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     &value,
                     enc,
                 )?;
-                diag_type.encode(
+                encode_normal_dop_value(
+                    &normal_dop,
+                    &diag_type,
                     uds_data,
                     uds_payload_data,
-                    param.byte_position() as usize,
-                    param.bit_position() as usize,
+                    param,
+                    0,
                 )?;
             }
             datatypes::DataOperationVariant::Structure(structure_dop) => {
@@ -594,13 +621,14 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     value,
                     enc,
                 )?;
-                diag_type.encode(
+                encode_normal_dop_value(
+                    &normal_dop,
+                    &diag_type,
                     uds_data,
                     payload,
-                    parent_byte_pos.saturating_add(param.byte_position() as usize),
-                    param.bit_position() as usize,
-                )?;
-                Ok(())
+                    param,
+                    parent_byte_pos,
+                )
             }
             _ => Err(DiagServiceError::InvalidDatabase(
                 "TABLE-KEY key_dop must be a NormalDOP".to_owned(),
@@ -1071,6 +1099,7 @@ mod tests {
         ForbiddenRequestDop, create_ecu_manager_with_coded_const_in_struct_service,
         create_ecu_manager_with_end_pdu_request_service,
         create_ecu_manager_with_forbidden_request_dop,
+        create_ecu_manager_with_invalid_internal_constr_service,
         create_ecu_manager_with_length_key_request_service,
         create_ecu_manager_with_multiple_routine_control_services,
         create_ecu_manager_with_multiple_write_did_services, create_ecu_manager_with_mux_service,
@@ -1274,6 +1303,139 @@ mod tests {
                 .to_string()
                 .contains("1193046 exceeds maximum 65535 for bit length 16")
         );
+    }
+
+    #[tokio::test]
+    async fn test_normal_dop_internal_not_valid_range_is_rejected() {
+        let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
+            datatypes::IntervalType::Closed,
+            false,
+            false,
+        );
+
+        let invalid_payload = hex_param_map([("value".to_owned(), json!(7))].into_iter().collect());
+        let error = ecu_manager
+            .create_uds_payload(&service, &skip_sec_plugin!(), Some(invalid_payload), None)
+            .await
+            .expect_err("value in NOT_VALID range should be rejected");
+        assert!(
+            matches!(&error, DiagServiceError::InvalidRequest(message) if message.contains("value") && message.contains("NOT-VALID")),
+            "{error:?}"
+        );
+
+        for value in [4, 11] {
+            let valid_payload =
+                hex_param_map([("value".to_owned(), json!(value))].into_iter().collect());
+            let uds_payload = ecu_manager
+                .create_uds_payload(&service, &skip_sec_plugin!(), Some(valid_payload), None)
+                .await
+                .expect("value outside NOT_VALID range should encode");
+            assert_eq!(uds_payload.data, vec![sid, value]);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_normal_dop_internal_not_valid_open_range() {
+        let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
+            datatypes::IntervalType::Open,
+            false,
+            false,
+        );
+
+        for value in [5, 10] {
+            let payload = hex_param_map([("value".to_owned(), json!(value))].into_iter().collect());
+            let result = ecu_manager
+                .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+                .await
+                .expect("open endpoint should encode");
+            assert_eq!(result.data, vec![sid, value]);
+        }
+        let payload = hex_param_map([("value".to_owned(), json!(7))].into_iter().collect());
+        let error = ecu_manager
+            .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+            .await
+            .expect_err("value inside open range should be rejected");
+        assert!(
+            matches!(error, DiagServiceError::InvalidRequest(message) if message.contains("NOT-VALID"))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_normal_dop_internal_not_valid_infinite_range() {
+        let (ecu_manager, service, _) = create_ecu_manager_with_invalid_internal_constr_service(
+            datatypes::IntervalType::Infinite,
+            false,
+            false,
+        );
+
+        for value in [0, 7, 255] {
+            let payload = hex_param_map([("value".to_owned(), json!(value))].into_iter().collect());
+            let error = ecu_manager
+                .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+                .await
+                .expect_err("value in unbounded range should be rejected");
+            assert!(
+                matches!(error, DiagServiceError::InvalidRequest(message) if message.contains("NOT-VALID"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_normal_dop_internal_not_valid_range_after_linear_conversion() {
+        let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
+            datatypes::IntervalType::Closed,
+            true,
+            false,
+        );
+
+        // The fixture uses internal = (physical - 10) / 2 and rejects internal values in [5, 10].
+        // Physical 10 is in that range, but its internal value 0 must still be accepted.
+        for (physical, internal) in [(10, 0), (32, 11)] {
+            let payload = hex_param_map(
+                [("value".to_owned(), json!(physical))]
+                    .into_iter()
+                    .collect(),
+            );
+            let result = ecu_manager
+                .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+                .await
+                .expect("internal value outside range should encode");
+            assert_eq!(result.data, vec![sid, internal]);
+        }
+        // Physical 24 is outside [5, 10], but its internal value 7 must be rejected.
+        let payload = hex_param_map([("value".to_owned(), json!(24))].into_iter().collect());
+        let error = ecu_manager
+            .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+            .await
+            .expect_err("internal value inside range should be rejected");
+        assert!(
+            matches!(error, DiagServiceError::InvalidRequest(message) if message.contains("NOT-VALID"))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_length_key_internal_not_valid_range() {
+        let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
+            datatypes::IntervalType::Closed,
+            false,
+            true,
+        );
+
+        let payload = hex_param_map([("value".to_owned(), json!(7))].into_iter().collect());
+        let error = ecu_manager
+            .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+            .await
+            .expect_err("length key inside range should be rejected");
+        assert!(
+            matches!(error, DiagServiceError::InvalidRequest(message) if message.contains("NOT-VALID"))
+        );
+
+        let payload = hex_param_map([("value".to_owned(), json!(4))].into_iter().collect());
+        let result = ecu_manager
+            .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+            .await
+            .expect("length key outside range should encode");
+        assert_eq!(result.data, vec![sid, 4]);
     }
 
     #[tokio::test]

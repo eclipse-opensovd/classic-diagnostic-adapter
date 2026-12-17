@@ -1272,6 +1272,91 @@ impl<'a> EcuDataBuilder<'a> {
         )
     }
 
+    pub fn create_regular_normal_dop_with_internal_constr(
+        &mut self,
+        name: &str,
+        diag_coded_type: WIPOffset<dataformat::DiagCodedType<'a>>,
+        compu_method: WIPOffset<dataformat::CompuMethod<'a>>,
+        internal_constr: WIPOffset<dataformat::InternalConstr<'a>>,
+    ) -> WIPOffset<dataformat::DOP<'a>> {
+        let specific_data = self
+            .create_normal_specific_dop_data(
+                Some(compu_method),
+                Some(diag_coded_type),
+                None,
+                Some(internal_constr),
+                None,
+                None,
+            )
+            .value_offset();
+        self.create_dop(
+            *DopType::REGULAR,
+            Some(name),
+            None,
+            *SpecificDOPData::NormalDOP,
+            Some(specific_data),
+        )
+    }
+
+    pub fn create_internal_constr(
+        &mut self,
+        lower_limit: Option<&Limit>,
+        upper_limit: Option<&Limit>,
+        scale_constraints: &[crate::datatypes::InternalScaleConstraint],
+    ) -> WIPOffset<dataformat::InternalConstr<'a>> {
+        let lower_limit = lower_limit.map(|limit| self.cda_limit_to_flatbuf_limit(limit));
+        let upper_limit = upper_limit.map(|limit| self.cda_limit_to_flatbuf_limit(limit));
+        let scale_constraints: Vec<_> = scale_constraints
+            .iter()
+            .map(|constraint| {
+                let lower_limit = constraint
+                    .lower_limit
+                    .as_ref()
+                    .map(|limit| self.cda_limit_to_flatbuf_limit(limit));
+                let upper_limit = constraint
+                    .upper_limit
+                    .as_ref()
+                    .map(|limit| self.cda_limit_to_flatbuf_limit(limit));
+                let validity = match constraint.validity {
+                    crate::datatypes::ScaleConstraintValidity::Valid => {
+                        dataformat::ValidType::VALID
+                    }
+                    crate::datatypes::ScaleConstraintValidity::NotValid => {
+                        dataformat::ValidType::NOT_VALID
+                    }
+                    crate::datatypes::ScaleConstraintValidity::NotDefined => {
+                        dataformat::ValidType::NOT_DEFINED
+                    }
+                    crate::datatypes::ScaleConstraintValidity::NotAvailable => {
+                        dataformat::ValidType::NOT_AVAILABLE
+                    }
+                };
+                dataformat::ScaleConstr::create(
+                    &mut self.fbb,
+                    &dataformat::ScaleConstrArgs {
+                        lower_limit,
+                        upper_limit,
+                        validity,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let scale_constraints = if scale_constraints.is_empty() {
+            None
+        } else {
+            Some(self.fbb.create_vector(&scale_constraints))
+        };
+        dataformat::InternalConstr::create(
+            &mut self.fbb,
+            &dataformat::InternalConstrArgs {
+                lower_limit,
+                upper_limit,
+                scale_constr: scale_constraints,
+            },
+        )
+    }
+
     pub fn create_dynamic_length_specific_dop_data(
         &mut self,
         offset: u32,
