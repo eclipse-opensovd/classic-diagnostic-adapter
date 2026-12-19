@@ -30,8 +30,7 @@ use cda_interfaces::{
 use cda_tracing::LoggingConfig;
 use opensovd_cda_lib::config::configfile::{
     CanAddressingMode, CanConfig, CanEcuMapping, Configuration, DatabaseConfig, EcuComParams,
-    EcuConfig, RuntimeUpdateConfig, ServerConfig, ServerTransport, StrictConfig, TransportOverride,
-    TransportType,
+    EcuConfig, RuntimeUpdateConfig, ServerConfig, ServerTransport, StrictConfig, TransportType,
 };
 
 use crate::util::{
@@ -75,7 +74,7 @@ pub(crate) fn cda_test_config_can(
     cda_port: u16,
 ) -> Result<Configuration, TestingError> {
     let mut config = base_test_config(host, cda_port, per_ecu_configs_for_can())?;
-    config.can = Some(test_can_config(vec![]));
+    config.can = Some(test_can_config());
     Ok(config)
 }
 
@@ -93,21 +92,17 @@ pub(crate) fn cda_test_config_mixed(
     for (name, cfg) in per_ecu_configs_for_can() {
         ecu.insert(name, cfg);
     }
-    let mut config = base_test_config(host, cda_port, ecu)?;
-    enable_doip(&mut config);
-    let pins = [
+    for (ecu_name, transport) in [
         (ECU_TMCC3000, TransportType::Can),
         (ECU_HOVR4000, TransportType::Can),
         (ECU_JGWT5000, TransportType::Can),
         (ECU_FLXC1000, TransportType::DoIP),
-    ]
-    .into_iter()
-    .map(|(ecu_name, transport)| TransportOverride {
-        ecu_name: ecu_name.to_owned(),
-        transport,
-    })
-    .collect();
-    config.can = Some(test_can_config(pins));
+    ] {
+        ecu.entry(ecu_name.to_owned()).or_default().transport = Some(transport);
+    }
+    let mut config = base_test_config(host, cda_port, ecu)?;
+    enable_doip(&mut config);
+    config.can = Some(test_can_config());
     Ok(config)
 }
 
@@ -181,11 +176,10 @@ fn enable_doip(config: &mut Configuration) {
     config.doip.gateway_port = DOIP_GATEWAY_PORT;
 }
 
-fn test_can_config(transport_overrides: Vec<TransportOverride>) -> CanConfig {
+fn test_can_config() -> CanConfig {
     CanConfig {
         interface: format!("socketcand:127.0.0.1:{SOCKETCAND_PORT}:{CAN_BUS_NAME}"),
         ecu_mappings: can_ecu_mappings(),
-        transport_overrides,
         response_timeout_ms: 2000,
         probe_timeout_ms: 500,
         // The suites ran with the keep-alive since its introduction; keep
@@ -313,6 +307,7 @@ fn per_ecu_configs_for_doip() -> HashMap<String, EcuConfig> {
             ),
             protocol: Some("DMC_DoIP".to_owned()),
             ignore_protocol: Some(false),
+            ..Default::default()
         },
     );
     map.insert(
@@ -506,7 +501,7 @@ mod tests {
         config.doip.gateway_port = 1;
         "/host/odx".clone_into(&mut config.database.dir);
         config.faults.user_memory_scope = "Development".to_owned();
-        config.can = Some(test_can_config(vec![]));
+        config.can = Some(test_can_config());
 
         let config = container_config(config, "env-socketcand");
 

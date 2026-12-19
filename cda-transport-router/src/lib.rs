@@ -1379,21 +1379,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_kline_pin_on_the_dummy_gateway_is_offline() {
+    async fn a_kline_pin_the_kline_gateway_does_not_know_is_offline() {
+        let doip = FakeGateway::new(false)
+            .with_route(RouteStatus::Ready)
+            .with_address("10.0.0.5");
+        let can = FakeGateway::new(false).with_address("vcan0:0x7E0");
+        let kline = FakeGateway::new(false);
         let router = DiagnosticTransportRouter::new(kline_pinned())
-            .with_doip(FakeGateway::new(false))
-            .with_can(FakeGateway::new(false))
-            .with_kline(DummyGateway);
+            .with_doip(doip.clone())
+            .with_can(can.clone())
+            .with_kline(kline.clone());
         router.enable().await.unwrap();
 
         assert!(matches!(
             router.ecu_online("ECU_K", &RwLock::new(FakeEcu)).await,
             Err(DiagServiceError::EcuOffline(ecu)) if ecu == "ECU_K"
         ));
-        assert!(matches!(
-            send_to(&router, "ECU_K").await,
-            Err(DiagServiceError::EcuOffline(ecu)) if ecu == "ECU_K"
-        ));
+        assert!(send_to(&router, "ECU_K").await.is_err());
+        assert_eq!(kline.send_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(doip.send_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(can.send_calls.load(Ordering::Relaxed), 0);
         assert_eq!(router.get_ecu_network_address("ECU_K").await, None);
     }
 

@@ -11,7 +11,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use cda_interfaces::TransportType;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for CAN bus communication.
@@ -24,21 +23,6 @@ pub struct CanConfig {
     /// If not provided, CAN IDs will be read from the MDD COM parameters.
     #[serde(default)]
     pub ecu_mappings: Vec<CanEcuMapping>,
-
-    /// Per-ECU transport override.
-    ///
-    /// Keys are ECU names (case-insensitive), values are the transport to use.
-    /// ECUs not listed here default to `DoIP` when a `DoIP` gateway is available,
-    /// falling back to CAN otherwise.
-    ///
-    /// Example (TOML):
-    /// ```toml
-    /// [[can.transport_overrides]]
-    /// ecu_name = "MyCanOnlyEcu"
-    /// transport = "can"
-    /// ```
-    #[serde(default)]
-    pub transport_overrides: Vec<TransportOverride>,
 
     /// Timeout for waiting for a response in milliseconds.
     ///
@@ -90,16 +74,6 @@ pub struct CanConfig {
     /// but do respond to another lightweight diagnostic request.
     #[serde(default)]
     pub probe_fallbacks: Vec<CanProbeConfig>,
-}
-
-/// Per-ECU transport selection override.
-#[derive(Deserialize, Serialize, Clone, Debug, schemars::JsonSchema)]
-pub struct TransportOverride {
-    /// ECU name as defined in the MDD file (case-insensitive).
-    pub ecu_name: String,
-
-    /// Transport to use for this ECU.
-    pub transport: TransportType,
 }
 
 /// Additional probe payload to try during CAN discovery.
@@ -192,7 +166,6 @@ impl Default for CanConfig {
         Self {
             interface: "can0".to_owned(),
             ecu_mappings: Vec::new(),
-            transport_overrides: Vec::new(),
             response_timeout_ms: 5000,
             probe_timeout_ms: 100,
             probe_retries: 0,
@@ -254,7 +227,6 @@ mod tests {
             CanConfig::default().keepalive_interval_ms
         );
         assert!(config.ecu_mappings.is_empty());
-        assert!(config.transport_overrides.is_empty());
         assert_eq!(config.probe_fallbacks, [] as [CanProbeConfig; 0]);
     }
 

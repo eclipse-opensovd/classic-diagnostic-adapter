@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
 };
 
-use cda_interfaces::{FunctionalDescriptionConfig, datatypes::FaultConfig};
+use cda_interfaces::{FunctionalDescriptionConfig, TransportType, datatypes::FaultConfig};
 
 use crate::{
     AppError,
@@ -150,6 +150,7 @@ value = 2015
             com_params: Some(ecu_com_params),
             ignore_protocol: None,
             protocol: None,
+            transport: Some(TransportType::Can),
         },
     );
 
