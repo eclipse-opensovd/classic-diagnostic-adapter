@@ -33,6 +33,10 @@ pub struct OtelConfig {
     pub enabled: bool,
     /// OTLP collector endpoint URL (e.g. `http://localhost:4317`).
     pub endpoint: String,
+    /// Which spans and events are exported, in `RUST_LOG` syntax (e.g.
+    /// `debug,cda_comm_doip=info`). Independent of the terminal, log file and DLT
+    /// output, which use `RUST_LOG`.
+    pub filter: String,
 }
 
 impl Default for OtelConfig {
@@ -40,17 +44,18 @@ impl Default for OtelConfig {
         Self {
             enabled: false,
             endpoint: "http://localhost:4317".to_owned(),
+            filter: "debug".to_owned(),
         }
     }
 }
 
 // Create a Resource that captures information about the entity for which telemetry is recorded.
-fn resource() -> Resource {
+fn resource(service_name: &str, service_version: &str) -> Resource {
     Resource::builder()
-        .with_service_name(env!("CARGO_PKG_NAME"))
+        .with_service_name(service_name.to_owned())
         .with_schema_url(
             [
-                KeyValue::new(SERVICE_VERSION, env!("CARGO_PKG_VERSION")),
+                KeyValue::new(SERVICE_VERSION, service_version.to_owned()),
                 KeyValue::new(
                     DEPLOYMENT_ENVIRONMENT_NAME,
                     option_env!("DEPLOYMENT_ENV").unwrap_or_else(|| "develop"),
@@ -62,7 +67,10 @@ fn resource() -> Resource {
 }
 
 // Construct MeterProvider for MetricsLayer
-fn init_meter_provider(config: &OtelConfig) -> Result<SdkMeterProvider, TracingSetupError> {
+fn init_meter_provider(
+    config: &OtelConfig,
+    resource: Resource,
+) -> Result<SdkMeterProvider, TracingSetupError> {
     let exporter = opentelemetry_otlp::MetricExporter::builder()
         .with_tonic()
         .with_temporality(opentelemetry_sdk::metrics::Temporality::default())
@@ -79,7 +87,7 @@ fn init_meter_provider(config: &OtelConfig) -> Result<SdkMeterProvider, TracingS
         .build();
 
     let meter_provider = MeterProviderBuilder::default()
-        .with_resource(resource())
+        .with_resource(resource)
         .with_reader(reader)
         .build();
 
@@ -89,7 +97,10 @@ fn init_meter_provider(config: &OtelConfig) -> Result<SdkMeterProvider, TracingS
 }
 
 // Construct TracerProvider for OpenTelemetryLayer
-fn init_tracer_provider(config: &OtelConfig) -> Result<SdkTracerProvider, TracingSetupError> {
+fn init_tracer_provider(
+    config: &OtelConfig,
+    resource: Resource,
+) -> Result<SdkTracerProvider, TracingSetupError> {
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
         .with_endpoint(&config.endpoint)
@@ -106,16 +117,21 @@ fn init_tracer_provider(config: &OtelConfig) -> Result<SdkTracerProvider, Tracin
             1.0,
         ))))
         .with_id_generator(RandomIdGenerator::default())
-        .with_resource(resource())
+        .with_resource(resource)
         .with_batch_exporter(exporter)
         .build())
 }
 
 // Initialize tracing-subscriber and return OtelGuard
 // for opentelemetry-related termination processing
-pub(crate) fn init_tracing_subscriber(config: &OtelConfig) -> Result<OtelGuard, TracingSetupError> {
-    let tracer_provider = init_tracer_provider(config)?;
-    let meter_provider = init_meter_provider(config)?;
+pub(crate) fn init_tracing_subscriber(
+    config: &OtelConfig,
+    service_name: &str,
+    service_version: &str,
+) -> Result<OtelGuard, TracingSetupError> {
+    let resource = resource(service_name, service_version);
+    let tracer_provider = init_tracer_provider(config, resource.clone())?;
+    let meter_provider = init_meter_provider(config, resource)?;
 
     Ok(OtelGuard {
         tracer_provider,

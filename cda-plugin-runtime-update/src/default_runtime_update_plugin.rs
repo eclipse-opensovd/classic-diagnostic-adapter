@@ -54,6 +54,7 @@ pub struct DefaultRuntimeUpdatePlugin<
     communication_access: Arc<dyn CommunicationAccess>,
     http_protections: HttpProtectionRegistry,
     update_retry_after: Duration,
+    api_config: cda_sovd::api_config::SovdApiConfig,
     post_update_mode: PostUpdateCommunicationMode,
 }
 
@@ -94,6 +95,7 @@ impl<
         communication_access: Arc<dyn CommunicationAccess>,
         http_protections: HttpProtectionRegistry,
         update_retry_after: Duration,
+        api_config: cda_sovd::api_config::SovdApiConfig,
         post_update_mode: PostUpdateCommunicationMode,
     ) -> Self {
         Self {
@@ -108,6 +110,7 @@ impl<
             communication_access,
             http_protections,
             update_retry_after,
+            api_config,
             post_update_mode,
         }
     }
@@ -176,6 +179,7 @@ impl<
             communication_access: &self.communication_access,
             http_protections: &self.http_protections,
             update_retry_after: self.update_retry_after,
+            api_config: self.api_config.clone(),
             post_update_mode: self.post_update_mode.clone(),
             mdd_decompress: self.mdd_decompress,
             lock_state_provider: &*self.lock_provider,
@@ -254,6 +258,7 @@ mod tests {
             enabled_communication_access_for_test(),
             http_protections,
             Duration::from_secs(1),
+            cda_sovd::api_config::SovdApiConfig::default(),
             PostUpdateCommunicationMode::Enabled,
         );
         (plugin, communication_disable)

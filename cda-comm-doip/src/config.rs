@@ -26,11 +26,14 @@ use serde::{Deserialize, Serialize};
 pub enum DiscoveryMode {
     /// No discovery of any kind: no VIR is broadcast, VAMs are ignored and
     /// persisted gateways are not reconnected. ECUs are only connected through an
-    /// explicit direct-connect request.
+    /// explicit direct-connect request or the rediscovery of a `networkreset`,
+    /// which broadcasts one VIR. Gateways absent during that VIR or with a new
+    /// address afterwards are not picked up later.
     Disabled,
-    /// No VIR is ever broadcast, neither at startup nor as a fallback. VAMs are
-    /// handled as `communication.vam_handling_mode` allows. Persisted gateways
-    /// are reconnected by unicast to their persisted address; one that cannot be
+    /// No VIR is broadcast, neither at startup nor as a fallback, except one for
+    /// the rediscovery of a `networkreset`. VAMs are handled as
+    /// `communication.vam_handling_mode` allows. Persisted gateways are
+    /// reconnected by unicast to their persisted address; one that cannot be
     /// connected this way is reported unreachable.
     VamOnly,
     /// Broadcast a VIR on startup and handle VAMs as
@@ -41,7 +44,8 @@ pub enum DiscoveryMode {
 }
 
 impl DiscoveryMode {
-    /// Whether a VIR is broadcast when the transport starts.
+    /// Whether a VIR is broadcast when the transport starts. The start of a
+    /// `networkreset` rediscovery broadcasts one in every mode.
     #[must_use]
     pub fn sends_vir(self) -> bool {
         matches!(self, Self::Full)
@@ -224,7 +228,8 @@ pub struct DoipConfig {
     /// initialized (independent of `communication.init_mode`):
     /// - `Disabled`: no VIR, VAMs are ignored and persisted gateways are not
     ///   reconnected. ECUs are only connected through an explicit direct-connect
-    ///   request.
+    ///   request or a `networkreset` rediscovery. Gateways absent during it or
+    ///   with a new address afterwards are not picked up later.
     /// - `VamOnly`: no VIR, neither at startup nor as a fallback. VAMs are handled
     ///   as `communication.vam_handling_mode` allows. Persisted gateways are
     ///   reconnected by unicast; one that cannot be connected is reported
@@ -232,6 +237,8 @@ pub struct DoipConfig {
     /// - `Full`: broadcast a VIR on startup and handle VAMs as
     ///   `communication.vam_handling_mode` allows. A persisted gateway that cannot
     ///   be reached at its persisted address is searched by VIR.
+    ///
+    /// In every mode, the rediscovery of a `networkreset` broadcasts one VIR.
     pub discovery: DiscoveryMode,
     /// The name of the protocol to use.
     /// Matched case-insensitive against the database.

@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use cda_database::datatypes;
 use cda_interfaces::{
@@ -23,6 +23,7 @@ use cda_interfaces::{
         RetryPolicy, SdSdg, TesterPresentSendType,
     },
     dlt_ctx,
+    mdd_chunks::EmbeddedFileAccess,
     topology::PersistedVariant,
     util::std_ext,
 };
@@ -98,6 +99,7 @@ pub struct EcuManager<S: SecurityPlugin> {
     /// when `Some`, both IDs are present and range-validated.
     pub(in crate::diag_kernel) can_ids: Option<cda_interfaces::CanIds>,
     pub(in crate::diag_kernel) can_functional_id: Option<cda_interfaces::CanId>,
+    pub(in crate::diag_kernel) kline_addressing: Option<cda_interfaces::KLineAddressing>,
 
     pub(in crate::diag_kernel) nack_number_of_retries: HashMap<u8, u32>,
     pub(in crate::diag_kernel) diagnostic_ack_timeout: Duration,
@@ -146,6 +148,7 @@ pub struct EcuManager<S: SecurityPlugin> {
     pub(in crate::diag_kernel) rc_94_completion_timeout: Duration,
     pub(in crate::diag_kernel) rc_94_repeat_request_time: Duration,
     pub(in crate::diag_kernel) timeout_default: Duration,
+    pub(in crate::diag_kernel) embedded_files: Arc<cda_database::EmbeddedFileStore>,
 
     security_plugin_phantom: std::marker::PhantomData<S>,
 }
@@ -209,6 +212,14 @@ impl<S: SecurityPlugin> cda_interfaces::CanComParamProvider for EcuManager<S> {
     }
 }
 
+/// K-Line addressing from the com-params `CP_PhysReqTargetAddr`,
+/// `CP_FuncReqTargetAddr` and `CP_TesterSourceAddress` of the selected protocol.
+impl<S: SecurityPlugin> cda_interfaces::KLineComParamProvider for EcuManager<S> {
+    fn kline_addressing(&self) -> Option<cda_interfaces::KLineAddressing> {
+        self.kline_addressing
+    }
+}
+
 impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
     type Response = <Self as PayloadDecoder>::Response;
     fn is_physical_ecu(&self) -> bool {
@@ -255,10 +266,15 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
                 })
             })
             .filter_map(|cp_ref| datatypes::resolve_comparam(&cp_ref).ok())
-            .collect())
+            // Layers are ordered from most to least specific, so the first value
+            // found for a comparam must not be overwritten by a parent layer.
+            .fold(ComplexComParamValue::new(), |mut acc, (name, value)| {
+                acc.entry(name).or_insert(value);
+                acc
+            }))
     }
 
-    #[tracing::instrument(skip_all,
+    #[tracing::instrument(level = "trace", skip_all,
         fields(
             dlt_context = dlt_ctx!("CORE"),
         )
@@ -364,6 +380,14 @@ impl<S: SecurityPlugin> cda_interfaces::EcuManager for EcuManager<S> {
     }
 }
 
+impl<S: SecurityPlugin> EmbeddedFileAccess for EcuManager<S> {
+    type Files = cda_database::EmbeddedFileStore;
+
+    fn embedded_files(&self) -> Arc<Self::Files> {
+        Arc::clone(&self.embedded_files)
+    }
+}
+
 /// Reads a CAN arbitration ID sub-parameter out of a resolved
 /// unique-response-ID table. Values appear as decimal or `0x`-prefixed hex
 /// strings depending on the authoring tool; unparseable values are treated
@@ -384,6 +408,23 @@ fn can_id_from_table(entries: &ComplexComParamValue, param_name: &str) -> Option
             None
         }
     }
+}
+
+/// Narrows a K-Line address com-param to its byte; out-of-range values are
+/// treated as absent (with a warning) so one bad value cannot fail the ECU
+/// load.
+fn kline_address_byte(value: Option<u32>, param_name: &str) -> Option<u8> {
+    value.and_then(|raw| {
+        u8::try_from(raw)
+            .inspect_err(|_| {
+                tracing::warn!(
+                    param_name,
+                    value = raw,
+                    "K-Line address com-param does not fit in one byte, treating as absent"
+                );
+            })
+            .ok()
+    })
 }
 
 /// A `DoIP` logical address plus the provenance duplicate detection needs.
@@ -463,13 +504,24 @@ impl<S: SecurityPlugin> EcuManager<S> {
 
         // Top-level scalar com-param; a missing entry falls back to the
         // config value (`None` by default) inside find_com_param.
+        Self::resolve_optional_com_param(database, data_protocol, config)
+    }
+
+    /// Resolves one optional scalar com-param: config override
+    /// (`precedence = "Config"`) > database com-param > config value. A value
+    /// that cannot be read is treated as absent, so it cannot fail the ECU load.
+    fn resolve_optional_com_param(
+        database: &datatypes::DiagnosticDatabase,
+        data_protocol: Option<&datatypes::Protocol<'_>>,
+        config: &ComParamConfig<Option<u32>>,
+    ) -> Option<u32> {
         database
             .find_com_param(data_protocol, config)
             .unwrap_or_else(|e| {
                 tracing::warn!(
                     param_name = %config.name,
                     error = %e,
-                    "Failed to read CAN ID com-param, treating as absent"
+                    "Failed to read com-param, treating as absent"
                 );
                 None
             })
@@ -501,12 +553,35 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 is_comparam_default: false,
             },
             Err(e) => {
-                tracing::error!(
-                    config = ?config,
-                    protocol = ?data_protocol,
-                    addr_type =  ?addr_type,
-                    error = %e,
-                    "Failed to find logical address");
+                #[allow(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "Cannot remove closure: underlying flatbuf type is not exported from \
+                              the database crate"
+                )]
+                let ecu = database
+                    .ecu_data()
+                    .ok()
+                    .and_then(|data| data.ecu_name())
+                    .unwrap_or_default();
+                let address = format!("{:#06x}", config.value);
+                // Without a gateway or ECU address the ECU is likely not reachable over
+                // DoIP, while a missing functional address only affects functional requests.
+                if matches!(addr_type, datatypes::LogicalAddressType::Functional(_)) {
+                    tracing::debug!(
+                        ecu,
+                        param_name = %config.name,
+                        %address,
+                        "Functional address not in database, using the configured value"
+                    );
+                } else {
+                    tracing::warn!(
+                        ecu,
+                        param_name = %config.name,
+                        %address,
+                        error = %e,
+                        "Logical address not in database, using the configured value"
+                    );
+                }
                 DoipLogicalAddress {
                     address: config.value,
                     is_comparam_default: true,
@@ -544,6 +619,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         database_naming_convention: DatabaseNamingConvention,
         config: EcuManagerConfig,
         func_description_config: &cda_interfaces::FunctionalDescriptionConfig,
+        embedded_files: Arc<cda_database::EmbeddedFileStore>,
     ) -> Result<Self, DiagServiceError> {
         match config.type_ {
             EcuManagerType::Ecu => Self::new_ecu_description(
@@ -553,6 +629,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 database_naming_convention,
                 config,
                 func_description_config,
+                embedded_files,
             ),
             EcuManagerType::FunctionalDescription => Self::new_functional_description(
                 database,
@@ -561,6 +638,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 database_naming_convention,
                 config,
                 func_description_config,
+                embedded_files,
             ),
         }
     }
@@ -576,6 +654,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         database_naming_convention: DatabaseNamingConvention,
         config: EcuManagerConfig,
         func_description_config: &cda_interfaces::FunctionalDescriptionConfig,
+        embedded_files: Arc<cda_database::EmbeddedFileStore>,
     ) -> Result<Self, DiagServiceError> {
         let variant_detection =
             variant_detection::prepare_variant_detection(&database, &database_naming_convention)?;
@@ -680,6 +759,21 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 .ok()
         });
 
+        let kline = &com_params.kline;
+        let kline_address = |config: &ComParamConfig<Option<u32>>| {
+            kline_address_byte(
+                Self::resolve_optional_com_param(&database, data_protocol_ref, config),
+                &config.name,
+            )
+        };
+        let kline_addressing = kline_address(&kline.physical_target_address)
+            .zip(kline_address(&kline.tester_source_address))
+            .map(|(target, tester)| cda_interfaces::KLineAddressing {
+                target,
+                functional: kline_address(&kline.functional_target_address),
+                tester,
+            });
+
         let ecu_name = database
             .ecu_data()?
             .ecu_name()
@@ -700,6 +794,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 && !logical_ecu_address.is_comparam_default,
             can_ids,
             can_functional_id,
+            kline_addressing,
             nack_number_of_retries,
             diagnostic_ack_timeout: database
                 .find_com_param(data_protocol_ref, &com_params.doip.diagnostic_ack_timeout)?,
@@ -780,6 +875,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 .find_com_param(data_protocol_ref, &com_params.uds.rc_94_repeat_request_time)?,
             timeout_default: database
                 .find_com_param(data_protocol_ref, &com_params.uds.timeout_default)?,
+            embedded_files,
             security_plugin_phantom: std::marker::PhantomData::<S>,
             diag_database: database, // note: initialize this field last as it moves database
         })
@@ -792,6 +888,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         database_naming_convention: DatabaseNamingConvention,
         config: EcuManagerConfig,
         func_description_config: &cda_interfaces::FunctionalDescriptionConfig,
+        embedded_files: Arc<cda_database::EmbeddedFileStore>,
     ) -> Result<Self, DiagServiceError> {
         // Functional group description: use defaults for all com params
         let logical_ecu_address = com_params.doip.logical_ecu_address.value;
@@ -828,6 +925,8 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 .functional_id
                 .value
                 .and_then(|id| cda_interfaces::CanId::try_from(id).ok()),
+            // Functional descriptions are not physical K-Line nodes.
+            kline_addressing: None,
             nack_number_of_retries,
             diagnostic_ack_timeout: com_params.doip.diagnostic_ack_timeout.value,
             retry_period: com_params.doip.retry_period.value,
@@ -879,6 +978,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
             rc_94_completion_timeout: com_params.uds.rc_94_completion_timeout.value,
             rc_94_repeat_request_time: com_params.uds.rc_94_repeat_request_time.value,
             timeout_default: com_params.uds.timeout_default.value,
+            embedded_files,
             security_plugin_phantom: std::marker::PhantomData::<S>,
         })
     }
@@ -965,11 +1065,28 @@ impl<S: SecurityPlugin> EcuManager<S> {
             self.db_cache.reset().await;
         }
 
-        tracing::debug!("Setting variant to '{variant_name}'");
         let variant_state = {
             let mut ecu_state = std_ext::lock_write(&self.runtime_state.ecu_state);
 
             if variant_index.is_some() {
+                let changed = !matches!(
+                    &ecu_state.variant_state,
+                    VariantState::Detected { name, .. } if name == variant_name
+                );
+                if changed {
+                    tracing::info!(
+                        ecu_name = %self.ecu_name,
+                        previous = %ecu_state.variant_state,
+                        "Variant detected: {variant_name}"
+                    );
+                } else {
+                    tracing::debug!(ecu_name = %self.ecu_name, "Variant unchanged: {variant_name}");
+                }
+                if ecu_state.connectivity == Connectivity::Offline
+                    && connectivity != Connectivity::Offline
+                {
+                    tracing::info!(ecu_name = %self.ecu_name, "ECU online, it answered variant detection");
+                }
                 ecu_state.connectivity = connectivity;
                 ecu_state.variant_state = VariantState::Detected {
                     name: variant.name.clone(),
@@ -1042,6 +1159,7 @@ mod tests {
                 errors: vec![],
             }),
             response_type: DiagServiceResponseType::Positive,
+            has_application_data: true,
         }
     }
 
@@ -1334,5 +1452,232 @@ mod tests {
             ComParamValue::Complex(table_with(&[("inner", "0x123")])),
         );
         assert_eq!(can_id_from_table(&nested, "CP_CanPhysReqId"), None);
+    }
+
+    #[tokio::test]
+    async fn comparams_prefer_most_specific_layer() {
+        use cda_database::datatypes::database_builder::{
+            DataFormatParentRefType, DiagLayerParams, EcuDataBuilder, EcuDataParams,
+        };
+
+        use crate::diag_kernel::test_utils::ecu_manager_builder::{
+            TEST_DIAG_LAYER, new_ecu_manager,
+        };
+
+        let mut b = EcuDataBuilder::new();
+        let protocol_name = Protocol::default().to_string();
+        let protocol = b.create_protocol(&protocol_name, None, None, None);
+        let com_param = b.create_com_param("CP_Test");
+
+        let parent_value = b.create_simple_value("1");
+        let parent_cp_ref = b.create_com_param_ref(
+            Some(parent_value),
+            None,
+            Some(com_param),
+            Some(protocol),
+            None,
+        );
+        let fg_dl = b.create_diag_layer(DiagLayerParams {
+            short_name: "FgLayer",
+            com_param_refs: Some(vec![parent_cp_ref]),
+            ..Default::default()
+        });
+        let fg = b.create_functional_group(fg_dl, None);
+        let fg_pr = b.create_parent_ref(
+            DataFormatParentRefType::FunctionalGroup,
+            Some(DataFormatParentRefType::tag_as_functional_group(fg)),
+        );
+
+        let variant_value = b.create_simple_value("2");
+        let variant_cp_ref = b.create_com_param_ref(
+            Some(variant_value),
+            None,
+            Some(com_param),
+            Some(protocol),
+            None,
+        );
+        let variant_dl = b.create_diag_layer(DiagLayerParams {
+            short_name: TEST_DIAG_LAYER,
+            com_param_refs: Some(vec![variant_cp_ref]),
+            ..Default::default()
+        });
+        let variant = b.create_variant(variant_dl, true, None, Some(vec![fg_pr]));
+        let db = b.finish(EcuDataParams {
+            ecu_name: "TestEcu",
+            revision: "1",
+            version: "1.0.0",
+            variants: Some(vec![variant]),
+            ..Default::default()
+        });
+
+        let ecu_manager = new_ecu_manager(db);
+        let comparams = cda_interfaces::EcuManager::comparams(&ecu_manager).unwrap();
+        let Some(ComParamValue::Simple(value)) = comparams.get("CP_Test") else {
+            panic!("CP_Test missing or not a simple value");
+        };
+        assert_eq!(value.value, "2");
+    }
+
+    fn ecu_manager_with_com_param_refs(
+        entries: &[(&str, &str)],
+        com_params: &ComParams,
+    ) -> EcuManager<DefaultSecurityPluginData> {
+        ecu_manager_from_com_param_refs(entries, com_params, EcuManagerType::Ecu)
+    }
+
+    fn ecu_manager_from_com_param_refs(
+        entries: &[(&str, &str)],
+        com_params: &ComParams,
+        type_: EcuManagerType,
+    ) -> EcuManager<DefaultSecurityPluginData> {
+        use cda_database::datatypes::database_builder::{
+            DiagLayerParams, EcuDataBuilder, EcuDataParams,
+        };
+
+        let protocol_name = Protocol::default().to_string();
+        let mut builder = EcuDataBuilder::new();
+        let protocol = builder.create_protocol(&protocol_name, None, None, None);
+        let mut cp_refs =
+            vec![builder.create_com_param_ref(None, None, None, Some(protocol), None)];
+        for (name, value) in entries {
+            let com_param = builder.create_com_param(name);
+            let simple_value = builder.create_simple_value(value);
+            cp_refs.push(builder.create_com_param_ref(
+                Some(simple_value),
+                None,
+                Some(com_param),
+                Some(protocol),
+                None,
+            ));
+        }
+        let diag_layer = builder.create_diag_layer(DiagLayerParams {
+            short_name: crate::diag_kernel::test_utils::ecu_manager_builder::TEST_DIAG_LAYER,
+            com_param_refs: Some(cp_refs),
+            ..Default::default()
+        });
+        let variant = builder.create_variant(diag_layer, true, None, None);
+        let db = builder.finish(EcuDataParams {
+            ecu_name: "TestEcu",
+            revision: "1",
+            version: "1.0.0",
+            variants: Some(vec![variant]),
+            ..Default::default()
+        });
+        EcuManager::new(
+            db,
+            Protocol::default(),
+            com_params,
+            DatabaseNamingConvention::default(),
+            EcuManagerConfig {
+                type_,
+                fallback_to_base_variant: true,
+                strict_parameter_validation: false,
+            },
+            &cda_interfaces::FunctionalDescriptionConfig {
+                description_database: "functional_groups".to_owned(),
+                enabled_functional_groups: None,
+                protocol_position:
+                    cda_interfaces::datatypes::DiagnosticServiceAffixPosition::Suffix,
+            },
+            Arc::new(cda_database::EmbeddedFileStore::new(
+                String::new(),
+                Vec::new(),
+            )),
+        )
+        .expect("EcuManager from the test database")
+    }
+
+    #[tokio::test]
+    async fn kline_addressing_is_read_from_the_mdd_com_params() {
+        use cda_interfaces::{KLineAddressing, KLineComParamProvider as _};
+
+        let ecu = ecu_manager_with_com_param_refs(
+            &[
+                ("CP_PhysReqTargetAddr", "0x10"),
+                ("CP_FuncReqTargetAddr", "0x33"),
+                ("CP_TesterSourceAddress", "241"),
+            ],
+            &ComParams::default(),
+        );
+        assert_eq!(
+            ecu.kline_addressing(),
+            Some(KLineAddressing {
+                target: 0x10,
+                functional: Some(0x33),
+                tester: 0xF1,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn kline_addressing_needs_no_functional_address() {
+        use cda_interfaces::{KLineAddressing, KLineComParamProvider as _};
+
+        let ecu = ecu_manager_with_com_param_refs(
+            &[
+                ("CP_PhysReqTargetAddr", "0x10"),
+                ("CP_TesterSourceAddress", "0xF1"),
+            ],
+            &ComParams::default(),
+        );
+        assert_eq!(
+            ecu.kline_addressing(),
+            Some(KLineAddressing {
+                target: 0x10,
+                functional: None,
+                tester: 0xF1,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn kline_addressing_is_absent_without_a_target_or_tester_or_when_out_of_range() {
+        use cda_interfaces::KLineComParamProvider as _;
+
+        for entries in [
+            &[][..],
+            &[("CP_PhysReqTargetAddr", "0x10")][..],
+            &[("CP_TesterSourceAddress", "0xF1")][..],
+            &[
+                ("CP_PhysReqTargetAddr", "0x110"),
+                ("CP_TesterSourceAddress", "0xF1"),
+            ][..],
+        ] {
+            let ecu = ecu_manager_with_com_param_refs(entries, &ComParams::default());
+            assert_eq!(ecu.kline_addressing(), None, "{entries:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn kline_config_value_wins_with_config_precedence() {
+        use cda_interfaces::KLineComParamProvider as _;
+
+        let mut com_params = ComParams::default();
+        com_params.kline.physical_target_address.value = Some(0x12);
+        com_params.kline.physical_target_address.precedence = ComParamPrecedence::Config;
+        let ecu = ecu_manager_with_com_param_refs(
+            &[
+                ("CP_PhysReqTargetAddr", "0x10"),
+                ("CP_TesterSourceAddress", "0xF1"),
+            ],
+            &com_params,
+        );
+        assert_eq!(ecu.kline_addressing().map(|a| a.target), Some(0x12));
+    }
+
+    #[tokio::test]
+    async fn a_functional_description_has_no_kline_addressing() {
+        use cda_interfaces::KLineComParamProvider as _;
+
+        let mut com_params = ComParams::default();
+        com_params.kline.physical_target_address.value = Some(0x10);
+        com_params.kline.functional_target_address.value = Some(0x33);
+        com_params.kline.tester_source_address.value = Some(0xF1);
+        let ecu = ecu_manager_from_com_param_refs(
+            &[],
+            &com_params,
+            EcuManagerType::FunctionalDescription,
+        );
+        assert_eq!(ecu.kline_addressing(), None);
     }
 }

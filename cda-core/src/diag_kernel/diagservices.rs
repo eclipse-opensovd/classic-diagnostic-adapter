@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use std::sync::Arc;
+
 use cda_database::datatypes::{self, DataType};
 use cda_interfaces::{
     BinaryEncoding, DiagComm, DiagServiceError, HashMap, HashMapExtensions,
@@ -30,6 +32,7 @@ pub struct DiagServiceResponseStruct {
     pub data: Vec<u8>,
     pub mapped_data: Option<MappedResponseData>,
     pub response_type: DiagServiceResponseType,
+    pub has_application_data: bool,
 }
 
 pub const DTC_CODE_BIT_LEN: u32 = 24;
@@ -77,7 +80,7 @@ pub struct DiagDataTypeContainerRaw {
     pub data_type: DataType,
     /// COMPU-METHOD used to convert the coded (internal) value into its
     /// physical value, if the DOP defines one.
-    pub compu_method: Option<datatypes::CompuMethod>,
+    pub compu_method: Option<Arc<datatypes::CompuMethod>>,
     /// Base type of the DOP's PHYSICAL-TYPE, if known. A computed physical
     /// value (e.g. LINEAR) is represented in this type, not in `data_type`.
     /// `None` if the parameter has no DOP PHYSICAL-TYPE (e.g. RESERVED or a
@@ -100,6 +103,7 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
             data: Vec::new(),
             mapped_data: None,
             response_type: DiagServiceResponseType::Positive,
+            has_application_data: false,
         }
     }
 
@@ -108,6 +112,10 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
     }
     fn response_type(&self) -> DiagServiceResponseType {
         self.response_type
+    }
+
+    fn has_application_data(&self) -> bool {
+        self.has_application_data
     }
 
     fn get_raw(&self) -> &[u8] {
@@ -136,7 +144,7 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
                     let raw = u8::from_be(*nrc.data.first()?);
                     let message = match operations::uds_data_to_serializable(
                         nrc.data_type,
-                        nrc.compu_method.as_ref(),
+                        nrc.compu_method.as_deref(),
                         true,
                         &nrc.data,
                     )
@@ -241,7 +249,7 @@ impl DiagServiceResponseStruct {
     /// # Errors
     /// Returns `Err` in case any currently unsupported Nesting of containers or if serde
     /// internally has an error when calling serialize on the elements.
-    #[tracing::instrument(skip(self), fields(service_name = %self.service.name))]
+    #[tracing::instrument(level = "debug", skip(self), fields(service_name = %self.service.name))]
     pub fn serialize_to_json(
         self,
         binary_encoding: BinaryEncoding,
@@ -288,7 +296,7 @@ impl DiagServiceResponseStruct {
             .map(|data| DiagServiceJsonResponse { data, errors });
         let end = std::time::Instant::now();
 
-        tracing::debug!(
+        tracing::trace!(
             mapping_duration = ?{end.saturating_duration_since(start)},
             "JSON mapping completed");
         mapped_data
@@ -319,7 +327,7 @@ impl DiagServiceResponseStruct {
                     DiagDataTypeContainer::RawContainer(raw) => operations::uds_data_to_physical(
                         raw.data_type,
                         raw.physical_type,
-                        raw.compu_method.as_ref(),
+                        raw.compu_method.as_deref(),
                         false,
                         &raw.data,
                     )?,
@@ -399,7 +407,7 @@ impl DiagServiceResponseStruct {
             DiagDataTypeContainer::RawContainer(raw) => Ok(operations::uds_data_to_physical(
                 raw.data_type,
                 raw.physical_type,
-                raw.compu_method.as_ref(),
+                raw.compu_method.as_deref(),
                 false,
                 &raw.data,
             )?),

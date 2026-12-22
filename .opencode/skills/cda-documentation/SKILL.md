@@ -42,9 +42,11 @@ docs/
 | `impl~` / `dimpl~` | Implementation / design & implementation | code comments |
 | `testset~` | Test set (group of tests) | `docs/05_verification/` |
 | `test~` / `itest~` | Unit / integration test | code comments |
+| `adr~` | Architecture decision record (`adr~<NNN>-<short>`) | `docs/04_adr/` |
 
-IDs match `^(req|arch|dsgn|impl|dimpl|testset|test|itest)~[a-zA-Z0-9\-]+$` - no dots, no
-underscores. Every item gets `:status:` (`draft`, `valid`, `approved`, `rejected`, `obsolete`).
+IDs match `^(req|arch|dsgn|impl|dimpl|testset|test|itest|adr)~[a-zA-Z0-9\-]+$` - no dots, no
+underscores. ADRs use the ADR states for `:status:` (`proposed`, `experimental`, `accepted`, `deprecated`,
+`superseded`, `rejected`) plus `:date:`. Every other item gets `:status:` (`draft`, `valid`, `approved`, `rejected`, `obsolete`).
 
 Code trace comment: `/// [[ <id>, <title>, <type>, <links> ]]` (type defaults to `dimpl`).
 
@@ -70,6 +72,8 @@ req -> arch -> dsgn -> impl/dimpl
 5. `[[ test~... ]]` / `[[ itest~... ]]` code comments carry **no** links.
 6. Same-level links (e.g. `arch~` -> `arch~`) are allowed but must not form cycles.
 7. Separate links with `, ` (not `;`).
+8. ADRs are outside this hierarchy: `arch~`/`dsgn~` items reference them with
+   `:decisions: adr~...`, never via `:links:`. Other types must not use `:decisions:`.
 
 Enforced by `check_link_direction` in `docs/conf.py`: upward links, `impl`/`dimpl` -> `testset`
 links and same-level cycles are

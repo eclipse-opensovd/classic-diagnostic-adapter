@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Copyright (c) Contributors to the Eclipse Foundation
+ * SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
  *
  * See the NOTICE file(s) distributed with this work for additional
  * information regarding copyright ownership.
@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/// The name of a negative response code (NRC) as defined in ISO 14229-1.
+#[must_use]
 pub const fn get_nrc_code(val: u8) -> &'static str {
     match val {
         0x00 => "Positive Response",

@@ -36,6 +36,14 @@ SOVD-API
 
     Verifies retrieval of special data groups on ECU, data and operation level.
 
+.. testset:: ECU Status and Restart
+    :id: testset~sovd-api-ecu-status-restart
+    :links: itest~sovd-api-ecu-status-restart, itest~sovd-api-ecu-restart-nrc
+    :status: draft
+
+    Verifies the ECU status and restart endpoints, including lock enforcement,
+    request validation, successful reset and negative ECU responses.
+
 .. testset:: Authentication Modes
     :id: testset~sovd-api-authentication-modes
     :links: itest~sovd-api-authentication-modes-pki, itest~sovd-api-authentication-modes-pki-bidirectional, itest~sovd-api-authentication-modes-challenge-response, itest~sovd-api-authentication-modes-rejected, itest~sovd-api-authentication-modes-expiration, itest~sovd-api-authentication-modes-nrc, itest~sovd-api-authentication-modes-invalid
@@ -50,6 +58,16 @@ SOVD-API
     :status: draft
 
     Verifies configuration and enforcement of the lock acquisition policy.
+
+.. testset:: Lock Maximum Expiration
+    :id: testset~sovd-api-lock-max-expiration
+    :links: test~sovd-api-lock-max-expiration-config, test~sovd-api-lock-max-expiration, test~sovd-api-lock-max-expiration-extend, test~sovd-api-lock-max-expiration-docs
+    :status: draft
+
+    Verifies that the maximum lock expiration defaults to 24 h, that 0 is rejected as
+    configuration, and that a longer requested ``lock_expiration`` is rejected both when a
+    lock is created and when it is extended, while the maximum itself is accepted. The
+    capability description states the configured maximum for both requests.
 
 .. testset:: Component Last Seen
     :id: testset~sovd-api-ecu-last-seen

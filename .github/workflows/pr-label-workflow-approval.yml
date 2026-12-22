@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Marks PRs from forks whose workflow runs wait for maintainer approval. These
+# PRs are not labelled by the regular label workflows until the runs are
+# approved. pr-label-review-state.yml removes the label once the runs started.
+
+name: PR Workflow Approval Label
+
+on:
+  schedule:
+    - cron: "17 * * * *" # Hourly
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  update-workflow-approval-label:
+    runs-on: ubuntu-latest
+    name: "Update workflow approval label"
+    steps:
+      - name: Update workflow approval label
+        uses: actions/github-script@v7.1.0
+        with:
+          script: |
+            const NEEDS_WORKFLOW_APPROVAL = 'needs workflow approval';
+            const { owner, repo } = context.repo;
+
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              owner, repo, state: 'open', per_page: 100,
+            });
+            // Only PRs from forks can require approval for their workflow runs.
+            const forkPulls = pulls.filter(pr => pr.head.repo?.full_name !== `${owner}/${repo}`);
+            core.info(`Checking ${forkPulls.length} PR(s) from forks.`);
+
+            for (const pr of forkPulls) {
+              const { data: runs } = await github.rest.actions.listWorkflowRunsForRepo({
+                owner, repo, head_sha: pr.head.sha, status: 'action_required', per_page: 1,
+              });
+              const awaitingApproval = runs.total_count > 0;
+              const hasLabel = pr.labels.some(l => l.name === NEEDS_WORKFLOW_APPROVAL);
+
+              try {
+                if (awaitingApproval && !hasLabel) {
+                  await github.rest.issues.addLabels({
+                    owner, repo, issue_number: pr.number, labels: [NEEDS_WORKFLOW_APPROVAL],
+                  });
+                  core.info(`#${pr.number}: added label "${NEEDS_WORKFLOW_APPROVAL}"`);
+                } else if (!awaitingApproval && hasLabel) {
+                  await github.rest.issues.removeLabel({
+                    owner, repo, issue_number: pr.number, name: NEEDS_WORKFLOW_APPROVAL,
+                  });
+                  core.info(`#${pr.number}: removed label "${NEEDS_WORKFLOW_APPROVAL}"`);
+                }
+              } catch (e) {
+                core.warning(`#${pr.number}: failed to update label "${NEEDS_WORKFLOW_APPROVAL}": ${e.message}`);
+              }
+            }

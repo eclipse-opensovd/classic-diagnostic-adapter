@@ -23,6 +23,17 @@ SPDX-License-Identifier: Apache-2.0
 - HOVR4000 (Gateway "Hover Conversion" — per-ECU protocol override test, uses DMC_DoIP)
 - JGWT5000 (Gateway "Jigowatt Power Regulator" — one non-default protocol in DB with `ignore_protocol` enabled, exercises `into_db_protocol` fallback path)
 
+## K-Line com-params
+
+FSNR2000 also carries the K-Line communication parameters `CP_PhysReqTargetAddr`, `CP_FuncReqTargetAddr` and
+`CP_TesterSourceAddress`, and a `CP_P6Max` of 2 s, for the `KWP2000_KLine` protocol, next to its DoIP ones. With the
+default protocol it stays on DoIP or CAN; the per-ECU protocol override selects K-Line:
+
+```toml
+[ecu.FSNR2000]
+protocol = "KWP2000_KLine"
+```
+
 ## Minimal comparam ECUs
 
 TMCC3000, HOVR4000 and JGWT5000 are generated with minimal communication parameters

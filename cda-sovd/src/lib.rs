@@ -15,21 +15,20 @@ use std::{sync::Arc, time::Duration};
 
 use aide::{axum::routing, swagger::Swagger};
 use axum::{
-    Json,
     http::{self, Request},
+    response::IntoResponse as _,
 };
 use cda_comm_doip::DoipGatewaySetupError;
 use cda_interfaces::{
-    FunctionalDescriptionConfig, HashMap, SchemaProvider, UdsEcu,
+    FunctionalDescriptionConfig, SchemaProvider, UdsEcu,
     communication_control::{CommunicationAccess, DoipConnect},
     datatypes::ComponentsConfig,
-    dlt_ctx,
-    file_manager::FileManager,
     http_protection::registry::HttpRouteMatcher,
+    mdd_chunks::EmbeddedFilesProvider,
 };
 use cda_plugin_security::SecurityPluginLoader;
 use dynamic_router::DynamicRouter;
-pub use dynamic_router::{RouteGroupNotFound, RouteHandle};
+pub use dynamic_router::{ApiRoutes, OpenApiPathsFilter, RouteGroupNotFound, RouteHandle, Routes};
 pub use http::Method;
 use opensovd_axum_extra::ExtractHost;
 use sovd::apps::sovd2uds::bulk_data::runtimefiles::RuntimeUpdateRouteState;
@@ -38,15 +37,18 @@ use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::net::UnixListener;
 use tower::{Layer, ServiceExt as TowerServiceExt};
-use tower_http::{normalize_path::NormalizePathLayer, trace::TraceLayer};
+use tower_http::normalize_path::NormalizePathLayer;
+use tracing::Instrument as _;
 
 /// Public API surface re-exported from the crate-internal `sovd` module.
 pub use crate::sovd::{
     SovdLockStateProvider, error::VendorErrorCode, locks::Locks,
     request_guard::install_http_restriction_guard,
 };
+pub mod api_config;
 pub mod dynamic_router;
 mod openapi;
+mod request_log;
 pub(crate) mod sovd;
 
 // Consts for HTTP
@@ -62,6 +64,8 @@ pub enum WebServerConfig {
 
 /// Static configuration for vehicle SOVD routes.
 pub struct VehicleConfig {
+    /// SOVD API base path used by the vehicle routes.
+    pub api_config: api_config::SovdApiConfig,
     pub flash_files_path: String,
     /// Default functional class used to resolve the flash services 0x34, 0x36 and 0x37.
     pub flash_functional_class_default: String,
@@ -70,9 +74,8 @@ pub struct VehicleConfig {
 }
 
 /// Runtime resources (handles, shared state) for vehicle SOVD routes.
-pub struct VehicleResources<T, M> {
+pub struct VehicleResources<T> {
     pub ecu_uds: T,
-    pub file_managers: HashMap<String, M>,
     pub locks: Arc<Locks>,
     /// Access-only view used to admit diagnostic communication activities.
     pub communication_access: Arc<dyn CommunicationAccess>,
@@ -101,7 +104,30 @@ pub async fn launch_webserver<F>(
 where
     F: Future<Output = ()> + Clone + Send + 'static,
 {
-    let dynamic_router = DynamicRouter::new();
+    launch_webserver_with_api_config(
+        config,
+        binary_encoding,
+        &api_config::SovdApiConfig::default(),
+        shutdown_signal,
+    )
+    .await
+}
+
+/// Like [`launch_webserver`], using the supplied SOVD API configuration.
+///
+/// # Errors
+/// Will return `Err` in case that the webserver couldn't be launched.
+#[tracing::instrument(skip(config, shutdown_signal))]
+pub async fn launch_webserver_with_api_config<F>(
+    config: WebServerConfig,
+    binary_encoding: cda_interfaces::BinaryEncoding,
+    api_config: &api_config::SovdApiConfig,
+    shutdown_signal: F,
+) -> Result<(DynamicRouter, tokio::task::JoinHandle<()>), DoipGatewaySetupError>
+where
+    F: Future<Output = ()> + Clone + Send + 'static,
+{
+    let dynamic_router = DynamicRouter::with_api_config(api_config.clone());
     let dynamic_router_for_service = dynamic_router.clone();
     let service = tower::service_fn(move |request: Request<axum::body::Body>| {
         let dr = dynamic_router_for_service.clone();
@@ -203,72 +229,72 @@ fn remove_stale_unix_socket(socket_path: &str) -> Result<(), DoipGatewaySetupErr
         flash_files_path = %config.flash_files_path
     )
 )]
-pub async fn add_vehicle_routes<T, M, S>(
+pub async fn add_vehicle_routes<T, S>(
     dynamic_router: &DynamicRouter,
     config: VehicleConfig,
-    resources: VehicleResources<T, M>,
+    resources: VehicleResources<T>,
 ) -> Result<RouteHandle, DoipGatewaySetupError>
 where
-    T: UdsEcu + SchemaProvider + Clone + Send + Sync + 'static,
-    M: FileManager + Send + Sync + 'static,
+    T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone + Send + Sync + 'static,
     S: SecurityPluginLoader,
 {
-    #[cfg(feature = "doip-direct-connect")]
-    let doip_connect_enabled = resources.doip_connect.is_some();
-    let vehicle_router = build_vehicle_routes::<T, M, S>(config, resources).await;
-
-    dynamic_router
-        .register_bulk_data_category(sovd::apps::sovd2uds::bulk_data::FLASHFILES_PATH)
-        .await;
-    #[cfg(feature = "doip-direct-connect")]
-    if doip_connect_enabled {
-        dynamic_router
-            .register_operation(
-                sovd::apps::sovd2uds::operations::doip_connect_ecu::PATH,
-                false,
-            )
-            .await;
-    }
-
-    dynamic_router
-        .register_data_resource(
-            sovd::apps::sovd2uds::data::NETWORKSTRUCTURE_PATH,
-            sovd::apps::sovd2uds::data::NETWORKSTRUCTURE_CATEGORY,
-        )
-        .await;
+    let vehicle_router = build_vehicle_routes::<T, S>(config, resources)
+        .await
+        .map_err(|e| DoipGatewaySetupError::ServerError(e.to_string()))?;
     let handle = dynamic_router.add_routes(vehicle_router).await;
 
     tracing::info!("Vehicle routes added to webserver");
     Ok(handle)
 }
 
+/// Building the vehicle routes was cancelled, because the runtime is shutting down.
+#[derive(Debug, thiserror::Error)]
+#[error("Building the vehicle routes was cancelled")]
+pub struct VehicleRoutesCancelled;
+
+/// Builds the SOVD routes of the vehicle and its ECUs together with their listings.
+///
+/// # Errors
+/// Returns [`VehicleRoutesCancelled`] if the runtime shuts down while the routes are built.
 #[allow(
     clippy::implicit_hasher,
     reason = "Type alias doesn't allow specifying hasher"
 )]
-pub async fn build_vehicle_routes<T, M, S>(
+pub async fn build_vehicle_routes<T, S>(
     config: VehicleConfig,
-    resources: VehicleResources<T, M>,
-) -> aide::axum::ApiRouter
+    resources: VehicleResources<T>,
+) -> Result<ApiRoutes, VehicleRoutesCancelled>
 where
-    T: UdsEcu + SchemaProvider + Clone + Send + Sync + 'static,
-    M: FileManager + Send + Sync + 'static,
+    T: UdsEcu + SchemaProvider + EmbeddedFilesProvider + Clone + Send + Sync + 'static,
     S: SecurityPluginLoader,
 {
-    sovd::route::<T, M, S>(
-        config.functional_group_config,
-        config.components_config,
-        &resources.ecu_uds,
-        sovd::FlashConfig {
-            files_path: config.flash_files_path,
-            functional_class_default: config.flash_functional_class_default,
-        },
-        resources.file_managers,
-        resources.locks,
-        resources.communication_access,
-        resources.doip_connect,
-    )
-    .await
+    let paths_filter =
+        sovd::vehicle_openapi_paths_filter(resources.ecu_uds.clone(), config.api_config.clone());
+    // aide collects the schema definitions of the documentation in a thread-local context.
+    // Build and finish the routes on one thread, so the definitions are not split across
+    // threads when the task moves to another thread at an `.await` (e.g. during a runtime
+    // update, which runs in a request task).
+    let runtime = tokio::runtime::Handle::current();
+    // The blocking thread does not inherit the current span, keep it for the logs.
+    let span = tracing::Span::current();
+    let build = move || {
+        dynamic_router::reset_openapi_generation();
+        runtime.block_on(
+            sovd::route::<T, S>(
+                config,
+                &resources.ecu_uds,
+                resources.locks,
+                resources.communication_access,
+                resources.doip_connect,
+            )
+            .instrument(span),
+        )
+    };
+    match tokio::task::spawn_blocking(build).await {
+        Ok(routes) => Ok(routes.with_openapi_paths_filter(paths_filter)),
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        Err(_) => Err(VehicleRoutesCancelled),
+    }
 }
 
 /// Mounts the runtime-update HTTP routes onto the dynamic router and returns a handle to them.
@@ -287,6 +313,7 @@ where
     L: cda_interfaces::runtime_update_api::LockStateProvider,
 {
     let route_state = RuntimeUpdateRouteState {
+        api_config: dynamic_router.api_config().clone(),
         plugin,
         vehicle_lock_states: lock_state,
         retry_after,
@@ -297,28 +324,47 @@ where
     );
     let operations_router =
         sovd::apps::sovd2uds::operations::runtimefilesupdate::routes::<S, P, L>(route_state);
-    let router = bulk_data_router.merge(operations_router);
-    let handle = dynamic_router.add_routes(router.into()).await;
-    for path in sovd::apps::sovd2uds::bulk_data::runtimefiles::CATEGORY_PATHS {
-        dynamic_router.register_bulk_data_category(path).await;
-    }
-    dynamic_router
-        .register_operation(
-            sovd::apps::sovd2uds::operations::runtimefilesupdate::PATH,
-            true,
-        )
+    let handle = dynamic_router
+        .add_routes(bulk_data_router.merge(operations_router))
         .await;
     tracing::info!("Runtime update routes added to webserver");
     handle
 }
 
-/// Routes that remain available while an update execution blocks other HTTP requests.
-#[must_use]
-pub fn routes_accessible_during_update() -> Vec<HttpRouteMatcher> {
-    sovd::apps::sovd2uds::operations::runtimefilesupdate::routes_accessible_during_update()
+/// Mounts the vehicle topology (`networkreset`) routes onto the dynamic router and lists
+/// the operation in the `/apps/sovd2uds/operations` collection.
+///
+/// `retry_after` is sent as `Retry-After` when a running execution or operations in
+/// progress prevent a reset.
+pub async fn add_vehicle_topology_routes<S: SecurityPluginLoader>(
+    dynamic_router: &DynamicRouter,
+    plugin: Arc<dyn cda_interfaces::topology::VehicleTopologyPlugin>,
+    locks: Arc<SovdLockStateProvider>,
+    retry_after: Duration,
+) -> RouteHandle {
+    let state = sovd::apps::sovd2uds::operations::networkreset::VehicleTopologyRouteState {
+        api_config: dynamic_router.api_config().clone(),
+        plugin,
+        locks,
+        retry_after,
+    };
+    let router = sovd::apps::sovd2uds::operations::networkreset::routes::<S>(state);
+    let handle = dynamic_router.add_routes(router).await;
+    tracing::info!("Vehicle topology routes added to webserver");
+    handle
 }
 
-/// SOVD API version served under `/vehicle/v15`.
+/// Routes that remain available while an update execution blocks other HTTP requests.
+#[must_use]
+pub fn routes_accessible_during_update(
+    api_config: &api_config::SovdApiConfig,
+) -> Vec<HttpRouteMatcher> {
+    sovd::apps::sovd2uds::operations::runtimefilesupdate::routes_accessible_during_update(
+        api_config,
+    )
+}
+
+/// SOVD API version served by the adapter.
 pub const SOVD_API_VERSION: &str = "1.1.0";
 
 /// Registers version endpoints using consistent implementation and API version information.
@@ -346,30 +392,39 @@ impl VersionRegistrar {
         }
     }
 
-    /// Registers the standard `/version-info` endpoint.
-    pub async fn register_version_info(&self, dynamic_router: &DynamicRouter) {
-        const BASE_URI: &str = "/vehicle/v15";
-
+    /// Registers the standard `version-info` resource at the API's parent path.
+    pub async fn register_version_info(
+        &self,
+        dynamic_router: &DynamicRouter,
+        api_config: &api_config::SovdApiConfig,
+    ) {
+        let sovd_info = vec![version_info::SovdInfo {
+            version: SOVD_API_VERSION.to_owned(),
+            base_uri: api_config.base_path.clone(),
+            vendor_info: version_info::VendorInfo {
+                name: self.vendor_name.clone(),
+                version: self.implementation_version.clone(),
+                commit: self.commit.clone(),
+                build_date: self.build_date.clone(),
+            },
+        }];
         let version_info = version_info::VersionInfo {
-            sovd_info: vec![version_info::SovdInfo {
-                version: SOVD_API_VERSION.to_owned(),
-                base_uri: BASE_URI.to_owned(),
-                vendor_info: version_info::VendorInfo {
-                    name: self.vendor_name.clone(),
-                    version: self.implementation_version.clone(),
-                    commit: self.commit.clone(),
-                    build_date: self.build_date.clone(),
-                },
-            }],
+            sovd_info,
             schema: Some(sovd::create_schema!(version_info::VersionInfo)),
         };
-        sovd::static_data::add_static_data_endpoint(
-            dynamic_router,
-            version_info,
-            "/version-info",
-            "identData",
-        )
-        .await;
+        let mut paths = vec!["/version-info".to_owned()];
+        if let Some(parent) = api_config.parent_path() {
+            paths.push(format!("{parent}/version-info"));
+        }
+        for path in &paths {
+            sovd::static_data::add_static_data_endpoint(
+                dynamic_router,
+                version_info.clone(),
+                path,
+                "identData",
+            )
+            .await;
+        }
     }
 
     /// Registers a vendor-specific version data endpoint at `path`.
@@ -417,13 +472,24 @@ pub async fn add_openapi_routes(dynamic_router: &DynamicRouter) {
                 routing::get(move |ExtractHost(host): ExtractHost| {
                     let dr = dr.clone();
                     async move {
-                        let mut api = (*dr.get_openapi().await).clone();
                         let server_url = format!("http://{host}");
-                        let _ = openapi::api_docs(
-                            aide::transform::TransformOpenApi::new(&mut api),
-                            server_url,
-                        );
-                        Json(api)
+                        match dr
+                            .openapi_json(|api| openapi::api_docs(api, server_url))
+                            .await
+                        {
+                            Ok(json) => (
+                                [(
+                                    http::header::CONTENT_TYPE,
+                                    http::HeaderValue::from_static("application/json"),
+                                )],
+                                json,
+                            )
+                                .into_response(),
+                            Err(e) => {
+                                tracing::error!(error = %e, "Failed to build openapi.json");
+                                http::StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                            }
+                        }
                     }
                 })
                 .into();
@@ -465,58 +531,6 @@ fn rewrite_request_uri<B>(mut req: Request<B>) -> Request<B> {
     };
     *req.uri_mut() = new_uri;
     req
-}
-
-fn create_trace_layer<S>(route: axum::Router<S>) -> axum::Router<S>
-where
-    S: Clone + Send + Sync + 'static,
-{
-    route.layer(
-        TraceLayer::new_for_http()
-            .make_span_with(|request: &axum::http::Request<_>| {
-                tracing::info_span!(
-                        "request",
-                    method = ?request.method(),
-                        path = request.uri().to_string(),
-                        status_code = tracing::field::Empty,
-                        latency = tracing::field::Empty,
-                        error = tracing::field::Empty,
-                        dlt_context = dlt_ctx!("SOVD"),
-                )
-            })
-            .on_request(|request: &axum::http::Request<_>, _span: &tracing::Span| {
-                tracing::debug!(
-                    method = %request.method(),
-                    path = %request.uri(),
-                    "Request received"
-                );
-            })
-            .on_response(
-                |response: &axum::http::Response<_>,
-                 latency: std::time::Duration,
-                 span: &tracing::Span| {
-                    span.record("status_code", response.status().as_u16());
-                    span.record("latency", format!("{latency:?}"));
-                },
-            )
-            .on_failure(
-                |error: tower_http::classify::ServerErrorsFailureClass,
-                 latency: std::time::Duration,
-                 span: &tracing::Span| {
-                    span.record("latency", format!("{latency:?}"));
-                    if let tower_http::classify::ServerErrorsFailureClass::StatusCode(status) =
-                        error
-                    {
-                        span.record("status_code", status.as_u16());
-                        if status == http::StatusCode::BAD_GATEWAY {
-                            return; // Ignore 502 errors
-                        }
-                    }
-                    span.record("error", error.to_string());
-                    tracing::error!("HTTP request failed");
-                },
-            ),
-    )
 }
 
 #[cfg(test)]
@@ -602,7 +616,7 @@ mod uri_rewrite_tests {
     #[tokio::test]
     async fn rewrite_request_uri_preserves_operation_queries() {
         let uri = rewrite_uri(concat!(
-            "/Vehicle/v15/components/ECU/operations/Routine/executions/id",
+            "/Sovd/v1/components/ECU/operations/Routine/executions/id",
             "?x-sovd2uds-suppressService=true"
         ))
         .await;
@@ -617,9 +631,9 @@ mod uri_rewrite_tests {
 
     #[tokio::test]
     async fn rewrite_request_uri_preserves_version_segment() {
-        let uri = rewrite_uri("/Vehicle/V1/components/ECU?include-schema=true").await;
+        let uri = rewrite_uri("/Sovd/V1/components/ECU?include-schema=true").await;
 
-        assert_eq!(uri.path(), "/vehicle/v1/components/ecu");
+        assert_eq!(uri.path(), "/sovd/v1/components/ecu");
         assert_eq!(uri.query(), Some("include-schema=true"));
     }
 }
@@ -728,17 +742,17 @@ mod webserver_bind_tests {
         .expect("failed to launch webserver on unix socket");
         dynamic_router
             .add_routes(aide::axum::ApiRouter::new().route(
-                "/vehicle/v15/example",
+                "/sovd/v1/example",
                 aide::axum::routing::get(|| async { http::StatusCode::OK }),
             ))
             .await;
 
         assert_eq!(
-            get_over_unix_socket(&socket_path, "/vehicle/v15/example").await,
+            get_over_unix_socket(&socket_path, "/sovd/v1/example").await,
             http::StatusCode::OK
         );
         assert_eq!(
-            get_over_unix_socket(&socket_path, "/vehicle/v1/example").await,
+            get_over_unix_socket(&socket_path, "/sovd/v15/example").await,
             http::StatusCode::NOT_FOUND
         );
         assert_reachable_then_shutdown(&socket_path, shutdown_tx, webserver_task).await;

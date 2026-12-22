@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use async_trait::async_trait;
 use cda_interfaces::{
     DiagComm, DiagServiceError, DynamicPlugin, EcuGateway, EcuManager, HashMap, HashMapExtensions,
-    UdsFunctionalGroup, UdsQuery, UdsTransport,
+    UdsFunctionalGroup, UdsQuery, UdsTransport, VariantLookupMode,
     datatypes::{
         ComplexComParamValue, ComponentConfigurationsInfo, ComponentDataInfo,
         ComponentOperationsInfo, Ecu, FunctionalGroup, Gateway, NetworkStructure,
@@ -51,7 +51,7 @@ impl<S: EcuGateway, T: EcuManager> UdsQuery for UdsManager<S, T> {
     async fn get_physical_ecus(&self) -> Vec<String> {
         self.ecus
             .keys()
-            .filter(|ecu| **ecu != self.functional_description_database)
+            .filter(|ecu| ecu.as_str() != &*self.functional_description_database)
             .cloned()
             .collect()
     }
@@ -71,7 +71,7 @@ impl<S: EcuGateway, T: EcuManager> UdsQuery for UdsManager<S, T> {
             let sdgs = match self.get_sdgs(&ecu, None).await {
                 Ok(sdgs) => sdgs,
                 Err(e) => {
-                    tracing::warn!("Unable to fetch Sdgs for {ecu}: {e}");
+                    tracing::debug!(ecu_name = %ecu, error = %e, "No SDGs to match, skipping ECU");
                     continue;
                 }
             };
@@ -174,7 +174,7 @@ impl<S: EcuGateway, T: EcuManager> UdsQuery for UdsManager<S, T> {
         }
 
         // Build functional groups from the functional description database
-        let group_names = match self.ecus.get(&self.functional_description_database) {
+        let group_names = match self.ecus.get(&*self.functional_description_database) {
             Some(func_desc_ecu) => func_desc_ecu.read().await.functional_groups(),
             None => Vec::new(),
         };
@@ -347,6 +347,21 @@ impl<S: EcuGateway, T: EcuManager> UdsQuery for UdsManager<S, T> {
             .ok_or(DiagServiceError::NotFound(format!(
                 "Service state for service ID {service:02X} not found in ECU {ecu_name}"
             )))
+    }
+
+    async fn has_services_for_sid(
+        &self,
+        ecu_name: &str,
+        service_id: u8,
+        mode: VariantLookupMode,
+    ) -> bool {
+        let Ok(ecu) = self.uds_ecu_variant_lookup(ecu_name, mode).await else {
+            return false;
+        };
+        ecu.read()
+            .await
+            .lookup_diagcomms_by_request_prefix(&[service_id])
+            .is_ok()
     }
 
     async fn ecu_exec_service_from_function_class(

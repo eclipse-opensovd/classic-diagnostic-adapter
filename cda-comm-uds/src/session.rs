@@ -169,7 +169,7 @@ impl<S: EcuGateway, T: EcuManager> UdsSession for UdsManager<S, T> {
         security_plugin: &DynamicPlugin,
         expiration: Option<Duration>,
     ) -> Result<Self::Response, DiagServiceError> {
-        tracing::info!(ecu_name = %ecu_name, session = %session, "Setting session");
+        tracing::debug!(ecu_name = %ecu_name, session = %session, "Setting session");
         let ecu_diag_service = self.uds_ecu_variant_detection_concluded(ecu_name).await?;
         let dc = ecu_diag_service
             .read()
@@ -199,7 +199,7 @@ impl<S: EcuGateway, T: EcuManager> UdsSession for UdsManager<S, T> {
         let current_session = ecu_diag_service.read().await.session().await?;
 
         if current_session == default_session {
-            tracing::info!("Already in default session, nothing to do");
+            tracing::debug!("Already in default session, nothing to do");
             return Ok(ResetOutcome::Completed);
         }
 

@@ -14,12 +14,13 @@
 use std::sync::{Arc, RwLock as StdRwLock};
 
 use aide::{
+    UseApi,
     axum::{ApiRouter as Router, routing},
     transform::TransformOperation,
 };
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{OriginalUri, Path, Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -29,9 +30,11 @@ use cda_interfaces::{
     diagservices::{DiagServiceResponse, DiagServiceResponseType},
 };
 use http::StatusCode;
+use opensovd_axum_extra::ExtractHost;
+use sovd_interfaces::common::modes as mode_ids;
 
 use crate::{
-    create_schema,
+    Routes, create_schema, openapi,
     sovd::{
         ExecutionLock, FgServiceExecution, WebserverState,
         error::{ApiError, ErrorWrapper, VendorErrorCode, nrc_to_api_error_response},
@@ -57,7 +60,7 @@ pub(crate) struct WebserverFgState<T: UdsEcu + Clone> {
 pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + Clone>(
     state: WebserverState<T>,
     functional_group_config: FunctionalDescriptionConfig,
-) -> Router {
+) -> Routes {
     let functions_router = Router::new().api_route(
         "/",
         routing::get_with(functions_description, docs_functions),
@@ -70,13 +73,13 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
         .iter()
         .any(|ecu| ecu.eq_ignore_ascii_case(&functional_group_config.description_database))
     {
-        return create_error_fallback_route(
+        return Routes::new(create_error_fallback_route(
             functions_router,
             format!(
                 "Functional Description Database '{}' is missing from loaded databases.",
                 functional_group_config.description_database
             ),
-        );
+        ));
     }
 
     let groups = match state
@@ -86,12 +89,12 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
     {
         Ok(groups) => groups,
         Err(e) => {
-            return create_error_fallback_route(
+            return Routes::new(create_error_fallback_route(
                 functions_router,
                 format!(
                     "Failed to get functional groups from functional description database: {e}"
                 ),
-            );
+            ));
         }
     };
 
@@ -108,33 +111,40 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
 
     if filtered_groups.is_empty() {
         if let Some(filter) = functional_group_config.enabled_functional_groups {
-            return create_error_fallback_route(
+            return Routes::new(create_error_fallback_route(
                 functions_router,
                 format!(
                     "No functional groups found in functional description database with given \
                      filter: [{filter:?}]",
                 ),
-            );
+            ));
         }
-        return create_error_fallback_route(
+        return Routes::new(create_error_fallback_route(
             functions_router,
             "No functional groups found in the functional description database".to_owned(),
-        );
+        ));
     }
 
     let groups_resource = filtered_groups.clone();
-    let mut functional_groups_router: Router = functions_router.api_route(
+    let mut functional_groups_router = Routes::new(functions_router.api_route(
         "/functionalgroups",
         routing::get_with(
-            |WithRejection(Query(query), _): WithRejection<
+            |UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+             OriginalUri(uri): OriginalUri,
+             WithRejection(Query(query), _): WithRejection<
                 Query<sovd_interfaces::IncludeSchemaQuery>,
                 ApiError,
             >| async move {
-                functional_groups_description(query.include_schema, groups_resource)
+                functional_groups_description(
+                    query.include_schema,
+                    groups_resource,
+                    &host,
+                    uri.path(),
+                )
             },
             docs_functionalgroups,
         ),
-    );
+    ));
     for group in filtered_groups {
         let fg_state = WebserverFgState {
             uds: state.uds.clone(),
@@ -143,7 +153,7 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
             fg_executions: Arc::new(StdRwLock::new(HashMap::default())),
             communication_access: Arc::clone(&state.communication_access),
         };
-        functional_groups_router = functional_groups_router.nest_api_service(
+        functional_groups_router = functional_groups_router.nest(
             &format!("/functionalgroups/{group}"),
             create_functional_group_route(fg_state),
         );
@@ -153,20 +163,26 @@ pub(crate) async fn create_functional_group_routes<T: UdsEcu + SchemaProvider + 
 
 fn create_functional_group_route<T: UdsEcu + SchemaProvider + Clone>(
     fg_state: WebserverFgState<T>,
-) -> Router {
-    Router::new()
+) -> Routes {
+    let max_lock_secs = fg_state.locks.max_lock_expiration_secs();
+    let router = Router::new()
         .api_route(
             "/",
             routing::get_with(functional_group_description, docs_functional_group),
         )
         .api_route(
             "/locks",
-            routing::post_with(locks::post, locks::docs_post).get_with(locks::get, locks::docs_get),
+            routing::post_with(locks::post, |op| {
+                openapi::lock_expiration_maximum(locks::docs_post(op), max_lock_secs)
+            })
+            .get_with(locks::get, locks::docs_get),
         )
         .api_route(
             "/locks/{lock}",
             routing::get_with(locks::lock::get, locks::lock::docs_get)
-                .put_with(locks::lock::put, locks::lock::docs_put)
+                .put_with(locks::lock::put, |op| {
+                    openapi::lock_expiration_maximum(locks::lock::docs_put(op), max_lock_secs)
+                })
                 .delete_with(locks::lock::delete, locks::lock::docs_delete),
         )
         .api_route("/data", routing::get_with(data::get, data::docs_get))
@@ -208,19 +224,23 @@ fn create_functional_group_route<T: UdsEcu + SchemaProvider + Clone>(
                 operations::diag_service::docs_delete,
             ),
         )
-        .api_route("/modes", routing::get_with(modes::get, modes::docs_get))
-        .api_route(
-            &format!("/modes/{}", sovd_interfaces::common::modes::COMM_CONTROL_ID),
+        .api_route("/modes", routing::get_with(modes::get, modes::docs_get));
+    Routes::new(router)
+        .mode(
+            &format!("/modes/{}", mode_ids::COMM_CONTROL_ID),
+            mode_ids::COMM_CONTROL_NAME,
             routing::get_with(modes::commctrl::get, modes::commctrl::docs_get)
                 .put_with(modes::commctrl::put, modes::commctrl::docs_put),
         )
-        .api_route(
-            &format!("/modes/{}", sovd_interfaces::common::modes::DTC_SETTING_ID),
+        .mode(
+            &format!("/modes/{}", mode_ids::DTC_SETTING_ID),
+            mode_ids::DTC_SETTING_NAME,
             routing::get_with(modes::dtcsetting::get, modes::dtcsetting::docs_get)
                 .put_with(modes::dtcsetting::put, modes::dtcsetting::docs_put),
         )
-        .api_route(
-            &format!("/modes/{}", sovd_interfaces::common::modes::SESSION_ID),
+        .mode(
+            &format!("/modes/{}", mode_ids::SESSION_ID),
+            mode_ids::SESSION_NAME,
             routing::get_with(modes::session::get, modes::session::docs_get)
                 .put_with(modes::session::put, modes::session::docs_put),
         )
@@ -243,6 +263,8 @@ fn create_error_fallback_route(router: Router, reason: String) -> Router {
 }
 
 async fn functions_description(
+    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    OriginalUri(uri): OriginalUri,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
@@ -259,7 +281,7 @@ async fn functions_description(
         StatusCode::OK,
         Json(sovd_interfaces::ResourceResponse {
             items: vec![sovd_interfaces::Resource {
-                href: "http://localhost:20002/vehicle/v15/functions/functionalgroups".to_owned(),
+                href: format!("http://{host}{}/functionalgroups", uri.path()),
                 id: "functionalgroups".to_owned(),
                 name: "functionalgroups".to_owned(),
                 translation_id: None,
@@ -274,7 +296,12 @@ fn docs_functions(op: TransformOperation) -> TransformOperation {
     op.description("Get a list of available subresources in the functions collection")
 }
 
-fn functional_groups_description(include_schema: bool, functional_groups: Vec<String>) -> Response {
+fn functional_groups_description(
+    include_schema: bool,
+    functional_groups: Vec<String>,
+    host: &str,
+    path: &str,
+) -> Response {
     let schema = if include_schema {
         Some(crate::sovd::create_schema!(
             sovd_interfaces::ResourceResponse
@@ -288,9 +315,7 @@ fn functional_groups_description(include_schema: bool, functional_groups: Vec<St
             items: functional_groups
                 .into_iter()
                 .map(|group| sovd_interfaces::Resource {
-                    href: format!(
-                        "http://localhost:20002/vehicle/v15/functions/functionalgroups/{group}"
-                    ),
+                    href: format!("http://{host}{path}/{group}"),
                     id: group.to_lowercase(),
                     name: group,
                     translation_id: None,
@@ -307,7 +332,7 @@ fn docs_functionalgroups(op: TransformOperation) -> TransformOperation {
         .response_with::<200, Json<sovd_interfaces::ResourceResponse>, _>(|res| {
             res.example(sovd_interfaces::ResourceResponse {
                 items: vec![sovd_interfaces::Resource {
-                    href: "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a"
+                    href: "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a"
                         .into(),
                     id: "group_a".into(),
                     name: "Group_A".into(),
@@ -319,6 +344,8 @@ fn docs_functionalgroups(op: TransformOperation) -> TransformOperation {
 }
 
 async fn functional_group_description<T: UdsEcu + Clone>(
+    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    OriginalUri(uri): OriginalUri,
     State(WebserverFgState {
         functional_group_name,
         ..
@@ -328,9 +355,7 @@ async fn functional_group_description<T: UdsEcu + Clone>(
         ApiError,
     >,
 ) -> Response {
-    let base_path = format!(
-        "http://localhost:20002/vehicle/v15/functions/functionalgroups/{functional_group_name}"
-    );
+    let base_path = format!("http://{host}{}", uri.path());
     let schema = if query.include_schema {
         Some(create_schema!(
             sovd_interfaces::functions::functional_groups::get::Response
@@ -364,16 +389,16 @@ fn docs_functional_group(op: TransformOperation) -> TransformOperation {
             res.example(sovd_interfaces::functions::functional_groups::FunctionalGroup {
                 id: "group_a".into(),
                 locks:
-                "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a/locks"
+                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/locks"
                     .into(),
                 operations:
-                "http://localhost:20002/vehicle/v15/functions/\
+                "http://localhost:20002/sovd/v1/functions/\
                         functionalgroups/group_a/operations".into(),
                 data:
-                "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a/data"
+                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/data"
                     .into(),
                 modes:
-                "http://localhost:20002/vehicle/v15/functions/functionalgroups/group_a/modes"
+                "http://localhost:20002/sovd/v1/functions/functionalgroups/group_a/modes"
                     .into(),
                 schema: None,
             })

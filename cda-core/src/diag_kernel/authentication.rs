@@ -225,8 +225,8 @@ mod tests {
         new_ecu_manager(finish_db!(b, protocol, services))
     }
 
-    #[test]
-    fn lookup_by_subfunction_ignores_name() {
+    #[tokio::test]
+    async fn lookup_by_subfunction_ignores_name() {
         let ecu = ecu_manager();
         let dc = ecu
             .lookup_authentication_service(
@@ -255,8 +255,8 @@ mod tests {
         assert_eq!(payload.data, vec![service_ids::AUTHENTICATION, 0x00]);
     }
 
-    #[test]
-    fn lookup_missing_subfunction_is_not_found() {
+    #[tokio::test]
+    async fn lookup_missing_subfunction_is_not_found() {
         let ecu = ecu_manager();
         assert!(matches!(
             ecu.lookup_authentication_service(AuthenticationSubFunction::TransmitCertificate),
@@ -264,8 +264,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn return_value_is_read_from_description() {
+    #[tokio::test]
+    async fn return_value_is_read_from_description() {
         let ecu = ecu_manager();
         let value = ecu
             .authentication_return_value(
@@ -276,8 +276,8 @@ mod tests {
         assert_eq!(value, Some(0x12));
     }
 
-    #[test]
-    fn return_value_without_byte_position_follows_predecessor() {
+    #[tokio::test]
+    async fn return_value_without_byte_position_follows_predecessor() {
         let ecu = ecu_manager();
         let value = ecu
             .authentication_return_value(
@@ -288,8 +288,8 @@ mod tests {
         assert_eq!(value, Some(0x12));
     }
 
-    #[test]
-    fn return_value_missing_in_description_is_none() {
+    #[tokio::test]
+    async fn return_value_missing_in_description_is_none() {
         let ecu = ecu_manager();
         let value = ecu
             .authentication_return_value(AuthenticationSubFunction::DeAuthenticate, &[0x69, 0x00])
@@ -297,8 +297,8 @@ mod tests {
         assert_eq!(value, None);
     }
 
-    #[test]
-    fn return_value_with_short_payload_is_error() {
+    #[tokio::test]
+    async fn return_value_with_short_payload_is_error() {
         let ecu = ecu_manager();
         assert!(
             ecu.authentication_return_value(

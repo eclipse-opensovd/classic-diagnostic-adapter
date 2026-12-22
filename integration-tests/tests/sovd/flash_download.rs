@@ -75,16 +75,9 @@ async fn test_flash_download_transfer_sequence() {
         .unwrap();
 
     // Force variant detection so the CDA picks up the boot variant
-    send_authenticated_cda_request(
-        &test_env,
-        ecu_endpoint,
-        StatusCode::OK,
-        Method::PUT,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    sovd::force_variant_detection(&test_env, ecu_endpoint)
+        .await
+        .unwrap();
 
     // Switch to programming session
     let session_result = switch_session("programming", &test_env, ecu_endpoint, StatusCode::OK)
@@ -447,16 +440,9 @@ async fn test_flash_transfer_zero_length_rejected() {
         .unwrap();
 
     // Force variant detection
-    send_authenticated_cda_request(
-        &test_env,
-        ecu_endpoint,
-        StatusCode::OK,
-        Method::PUT,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    sovd::force_variant_detection(&test_env, ecu_endpoint)
+        .await
+        .unwrap();
 
     // Switch to programming session
     switch_session("programming", &test_env, ecu_endpoint, StatusCode::OK)
@@ -678,16 +664,9 @@ async fn test_security_access_supplier_level() {
         .unwrap();
 
     // Force variant detection
-    send_authenticated_cda_request(
-        &test_env,
-        ecu_endpoint,
-        StatusCode::OK,
-        Method::PUT,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    sovd::force_variant_detection(&test_env, ecu_endpoint)
+        .await
+        .unwrap();
 
     // Switch to programming session
     switch_session("programming", &test_env, ecu_endpoint, StatusCode::OK)
@@ -855,16 +834,9 @@ async fn prepare_flxc1000_for_flashing(test_env: &TestEnv) -> String {
     ecusim::switch_variant(&test_env.ecu_sim, "FLXC1000", "BOOT")
         .await
         .expect("Flash test preparation failed");
-    send_authenticated_cda_request(
-        test_env,
-        ecu_endpoint,
-        StatusCode::OK,
-        Method::PUT,
-        None,
-        None,
-    )
-    .await
-    .expect("Flash test preparation failed");
+    sovd::force_variant_detection(test_env, ecu_endpoint)
+        .await
+        .expect("Flash test preparation failed");
 
     switch_session("programming", test_env, ecu_endpoint, StatusCode::OK)
         .await

@@ -224,7 +224,7 @@ mod tests {
             .unwrap();
 
         let denial = registry
-            .evaluate("/vehicle/v15", &http::Method::GET)
+            .evaluate("/sovd/v1", &http::Method::GET)
             .expect_err("request should be denied");
         assert_eq!(denial.status, StatusCode::CONFLICT);
         assert_eq!(
@@ -239,22 +239,18 @@ mod tests {
         let _owner = registry
             .protect(
                 config(StatusCode::SERVICE_UNAVAILABLE).with_selected_routes(vec![
-                    HttpRouteMatcher::new("/vehicle", vec![http::Method::GET]),
+                    HttpRouteMatcher::new("/sovd", vec![http::Method::GET]),
                 ]),
             )
             .expect("Adding http protection should work");
 
-        assert!(
-            registry
-                .evaluate("/vehicle/v15", &http::Method::GET)
-                .is_err()
-        );
+        assert!(registry.evaluate("/sovd/v1", &http::Method::GET).is_err());
         assert!(matches!(
-            registry.evaluate("/vehicle-extra", &http::Method::GET),
+            registry.evaluate("/sovd-extra", &http::Method::GET),
             Ok(())
         ));
         assert!(matches!(
-            registry.evaluate("/vehicle", &http::Method::POST),
+            registry.evaluate("/sovd", &http::Method::POST),
             Ok(())
         ));
     }
@@ -273,14 +269,14 @@ mod tests {
         assert!(empty_prefix.is_err());
         assert!(!registry.is_active());
         assert!(matches!(
-            registry.evaluate("/vehicle/v15", &http::Method::GET),
+            registry.evaluate("/sovd/v1", &http::Method::GET),
             Ok(())
         ));
     }
 
     fn registry_with_version_route() -> HttpProtectionRegistry {
         HttpProtectionRegistry::with_always_accessible_routes(vec![HttpRouteMatcher::new(
-            "/vehicle/v15/apps/sovd2uds/data/version",
+            "/sovd/v1/apps/sovd2uds/data/version",
             vec![http::Method::GET],
         )])
         .expect("Valid always accessible routes should be accepted")
@@ -297,10 +293,7 @@ mod tests {
                 .expect("Adding http protection should work");
 
         assert!(matches!(
-            registry.evaluate(
-                "/vehicle/v15/apps/sovd2uds/data/version",
-                &http::Method::GET
-            ),
+            registry.evaluate("/sovd/v1/apps/sovd2uds/data/version", &http::Method::GET),
             Ok(())
         ));
         // The protection's own exemptions still apply.
@@ -310,15 +303,12 @@ mod tests {
         ));
         assert!(
             registry
-                .evaluate(
-                    "/vehicle/v15/apps/sovd2uds/data/version",
-                    &http::Method::PUT
-                )
+                .evaluate("/sovd/v1/apps/sovd2uds/data/version", &http::Method::PUT)
                 .is_err()
         );
         assert!(
             registry
-                .evaluate("/vehicle/v15/components", &http::Method::GET)
+                .evaluate("/sovd/v1/components", &http::Method::GET)
                 .is_err()
         );
     }
@@ -329,17 +319,14 @@ mod tests {
         let _owner = registry
             .protect(
                 config(StatusCode::SERVICE_UNAVAILABLE).with_selected_routes(vec![
-                    HttpRouteMatcher::new("/vehicle/v15/apps", vec![http::Method::GET]),
+                    HttpRouteMatcher::new("/sovd/v1/apps", vec![http::Method::GET]),
                 ]),
             )
             .expect("Adding http protection should work");
 
         assert!(
             registry
-                .evaluate(
-                    "/vehicle/v15/apps/sovd2uds/data/version",
-                    &http::Method::GET
-                )
+                .evaluate("/sovd/v1/apps/sovd2uds/data/version", &http::Method::GET)
                 .is_err()
         );
     }
@@ -353,10 +340,7 @@ mod tests {
             .expect("Adding http protection should work");
 
         assert!(matches!(
-            registry.evaluate(
-                "/vehicle/v15/apps/sovd2uds/data/version",
-                &http::Method::GET
-            ),
+            registry.evaluate("/sovd/v1/apps/sovd2uds/data/version", &http::Method::GET),
             Ok(())
         ));
     }
@@ -373,7 +357,7 @@ mod tests {
         );
         assert!(
             HttpProtectionRegistry::with_always_accessible_routes(vec![HttpRouteMatcher::new(
-                "/vehicle/v15/data/version",
+                "/sovd/v1/data/version",
                 vec![]
             )])
             .is_err()

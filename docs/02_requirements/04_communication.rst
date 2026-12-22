@@ -254,7 +254,7 @@ DoIP Discovery Mode
 
 .. req:: DoIP Discovery Mode
     :id: req~doip-discovery-mode
-    :links: arch~doip-vehicle-identification, arch~dt-deferred-initialization
+    :links: arch~doip-vehicle-identification, arch~dt-deferred-initialization, arch~doip-discovery-mode-rediscovery
     :status: draft
 
     The CDA must support a configurable ``[doip] discovery`` mode, controlling which mechanisms are used
@@ -263,14 +263,22 @@ DoIP Discovery Mode
     - **Full** (default) -- a VIR is broadcast (see :need:`req~doip-vehicle-identification`), VAMs are
       handled according to :need:`req~doip-vam-handling-mode`, and a gateway that cannot be reached at a
       persisted address is searched by broadcast (see :need:`req~dt-deferred-initialization`).
-    - **VamOnly** -- no VIR is ever broadcast, neither at startup nor as a fallback. VAMs are handled
-      according to :need:`req~doip-vam-handling-mode`. Persisted gateways are still connected by unicast to
+    - **VamOnly** -- no VIR is broadcast, neither at startup nor as a fallback, except for the
+      rediscovery of a network reset (see below). VAMs are handled according to
+      :need:`req~doip-vam-handling-mode`. Persisted gateways are still connected by unicast to
       their persisted address. A persisted gateway that cannot be connected this way (unreachable or
       with an address that is not usable) is reported unreachable without a broadcast fallback. A
       persisted gateway without network address is left untouched.
-    - **Disabled** -- no VIR is broadcast, no VAM is handled, and persisted gateways are not reconnected.
-      Gateways are only connected by an explicit direct connect (see
-      :need:`req~plugin-vehicle-topology-connect-ecu`).
+    - **Disabled** -- no VIR is broadcast except for the rediscovery of a network reset (see below), no
+      VAM is handled, and persisted gateways are not reconnected. Gateways are otherwise only connected by
+      an explicit direct connect (see :need:`req~plugin-vehicle-topology-connect-ecu`).
+
+    The rediscovery of a network reset (see :need:`req~plugin-vehicle-topology-reset`) broadcasts exactly
+    one VIR in every mode, also when the reset does not clear the persisted topology, because it is an
+    explicit, authorized request to discover the vehicle. It neither enables VAM handling under
+    **Disabled** nor changes the behavior of later transport starts. With **Disabled**, gateways that
+    were absent during this VIR or change their address afterwards are not picked up later, as for a
+    direct connect.
 
     The discovery mode and ``[communication] init_mode`` (see :need:`req~dt-deferred-initialization`)
     are independent. ``init_mode`` controls when communication starts and whether a persisted topology is
@@ -643,6 +651,14 @@ Communication parameters
          - Enhanced timeout after receiving a NRC 0x78 to wait for the complete reception of the response message (in µS)
          - 1000000
          -
+       * - CP_RequestPermitTimeout
+         - Maximum time a request waits for exclusive access to the target ECU (per-ECU
+           serialization) before it fails with a timeout error, without being sent (in µS)
+         - Holder deadline
+         - CDA specific parameter, not defined by ISO 14229-5. If set, it is a fixed limit
+           for the wait. If neither the diagnostic database nor the configuration provides a
+           value, the request waits until the deadline of the request currently holding the
+           ECU (see :need:`req~uds-request-response`).
 
 
 Request-Response Flow
@@ -660,8 +676,32 @@ Request-Response Flow
 
     - The CDA shall serialize all UDS requests to the same ECU so that only one request
       is outstanding per ECU at any time.
-    - If access to a serialized ECU cannot be obtained within a configurable period (default 10s),
-      the request shall fail with a timeout error.
+    - If access to a serialized ECU cannot be obtained within the request permit timeout,
+      the request shall fail with a timeout error. A request failing this way shall not be
+      transmitted to the ECU.
+    - The request permit timeout shall be determined in the following order:
+
+      1. If ``CP_RequestPermitTimeout`` is provided for the target ECU by the diagnostic
+         database or the CDA configuration (following the regular communication parameter
+         precedence), it shall be used as a fixed limit for the wait.
+      2. Otherwise, the request shall wait until the *holder deadline* of the request
+         currently holding the ECU, plus a configurable grace margin.
+    - The request holding the ECU shall maintain its holder deadline as the latest point in
+      time it can still occupy the ECU, based on its own communication parameters and
+      request options:
+
+      - When access is obtained: all application-layer attempts
+        (``CP_RepeatReqCountApp`` + 1) times its response timeout (the caller supplied
+        timeout, otherwise ``CP_P6Max``).
+      - When entering NRC handling for 0x21, 0x78 or 0x94, the deadline shall be extended
+        by the corresponding completion timeout (``CP_RC21CompletionTimeout``,
+        ``CP_RC78CompletionTimeout``, ``CP_RC94CompletionTimeout``).
+    - When the holder deadline is extended or another request becomes the holder, waiting
+      requests shall re-evaluate their wait against the new deadline.
+    - The total wait for access shall be capped at a configurable maximum. This also bounds
+      the wait behind requests with unlimited NRC handling.
+    - When a request requires access to multiple ECUs (e.g. functional group communication),
+      it shall wait until the latest holder deadline of the involved ECUs.
 
     **Response Matching**
 
@@ -1009,6 +1049,38 @@ Functional Communication
 
     - The functional communication path shall not implement UDS-level NRC 0x21/0x78/0x94
       handling. NRC responses shall be returned as-is to the caller.
+
+    **CAN Transport**
+
+    - ECUs of the group that are bound to the CAN transport shall be grouped into one
+      request, sent once on the functional CAN ID (``CP_CanFuncReqId``), whatever ``DoIP``
+      addressing their database carries.
+    - The parameters of this request shall not depend on the order of the ECUs: the
+      response timeout shall be the longest ``CP_P6Max`` of its ECUs.
+    - An ECU with the same CAN response ID on the same interface as another online ECU of
+      the group shall be reported with an error instead of being addressed twice, whatever
+      addressing its database carries otherwise.
+    - The request shall fit into one ISO-TP single frame. Longer requests shall be rejected
+      before anything is sent, because a segmented request has no single receiver for the
+      flow control.
+    - Only ECUs with normal addressing shall be addressed. ECUs configured with extended
+      addressing shall be reported with an error, because the functional frame carries no
+      address-extension byte.
+    - The CDA shall listen on the physical response ID of every expected ECU before the
+      request is sent, and collect the responses in parallel.
+    - When the positive response is suppressed, the CDA shall wait only for negative
+      responses, within the same short window as for ``DoIP``.
+    - Responses to other services shall be ignored. The first response to the sent service
+      shall be returned as it is, also a response pending NRC (0x78).
+      A response to another service shall still count as a reply of the ECU.
+    - ECUs that are unknown in the CAN topology or not discovered shall be handled as on
+      ``DoIP``: a timeout error when a positive response is expected, no result otherwise.
+
+    **K-Line Transport**
+
+    - Functional communication over K-Line is not supported. ECUs of the group that are
+      bound to the K-Line transport shall not be addressed over ``DoIP`` or CAN, whatever
+      addressing their database carries, and shall be reported with a "not supported" error.
 
     .. uml::
         :caption: Functional Communication Flow

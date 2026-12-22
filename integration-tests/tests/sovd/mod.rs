@@ -27,14 +27,15 @@ use sovd_interfaces::{
 use crate::util::{
     TestingError,
     http::{
-        CdaClient, QueryParams, extract_field_from_json, response_to_json, response_to_t,
-        send_authenticated_cda_request, send_cda_request,
+        CdaClient, QueryParams, Response, extract_field_from_json, response_to_json,
+        response_to_json_to_field, response_to_t, send_authenticated_cda_request, send_cda_request,
     },
     test_env::TestEnv,
 };
 
 mod authentication;
 mod binary_encoding;
+mod conformance;
 mod custom_routes;
 mod data;
 mod deferred_init;
@@ -43,6 +44,7 @@ mod ecu;
 mod faults;
 mod flash_download;
 mod genericservice;
+mod kline;
 mod locks;
 mod operations;
 mod read_only_partition;
@@ -297,6 +299,34 @@ pub(crate) fn compute_security_key(seed_response: &str) -> String {
         .join(" ")
 }
 
+/// Reads the entity status (`{ecu}/status`) of the ECU at `ecu_endpoint`. It carries
+/// the connection state, since the capability document only holds the variant map.
+///
+/// # Errors
+/// Returns an error if the request fails or the response cannot be parsed.
+pub(crate) async fn ecu_entity_status(
+    test_env: &TestEnv,
+    ecu_endpoint: &str,
+) -> Result<sovd_interfaces::components::ecu::status::get::Response, TestingError> {
+    let http_response = send_authenticated_cda_request(
+        test_env,
+        &format!("{ecu_endpoint}/status"),
+        StatusCode::OK,
+        Method::GET,
+        None,
+        None,
+    )
+    .await?;
+    response_to_t(&http_response)
+}
+
+/// The variant name from the variant map of `ecu`, or an empty string if it is missing.
+pub(crate) fn variant_name(ecu: &sovd_interfaces::components::ecu::get::Response) -> &str {
+    ecu.variant
+        .get(sovd_interfaces::components::ecu::variant::NAME)
+        .map_or("", String::as_str)
+}
+
 /// Reads the SOVD component of the ECU at `ecu_endpoint`.
 ///
 /// # Errors
@@ -321,9 +351,12 @@ pub(crate) async fn ecu_status(
 /// authenticated `PUT`, handled by `UdsVariant::detect_variant`).
 ///
 /// A direct UDS-level probe against one ECU, not
-/// `CommunicationPlugin::trigger_detection()`, which has no HTTP-reachable path
-/// yet. `variant_detection` does not gate it, because it only controls the
-/// automatic whole-vehicle variant detection run as part of an activation.
+/// `CommunicationPlugin::trigger_detection()`, which no HTTP route reaches.
+/// `variant_detection` does not gate it, because it only controls the automatic
+/// whole-vehicle variant detection run as part of an activation.
+///
+/// Detection needs a write lock. If the test client holds none (`409`), a
+/// temporary lock is acquired for the detection and released afterwards.
 ///
 /// # Errors
 /// Returns an error if the request fails, is not answered with `200`, or the
@@ -332,7 +365,7 @@ pub(crate) async fn force_variant_detection(
     test_env: &TestEnv,
     ecu_endpoint: &str,
 ) -> Result<(), TestingError> {
-    let response = send_authenticated_cda_request(
+    let response = match send_authenticated_cda_request(
         test_env,
         ecu_endpoint,
         StatusCode::OK,
@@ -340,9 +373,76 @@ pub(crate) async fn force_variant_detection(
         None,
         None,
     )
-    .await?;
+    .await
+    {
+        Err(TestingError::UnexpectedResponse {
+            actual: StatusCode::CONFLICT,
+            ..
+        }) => variant_detection_with_temporary_lock(test_env, ecu_endpoint).await?,
+        other => other?,
+    };
     response_to_t::<sovd_interfaces::components::ecu::Variant>(&response)?;
     Ok(())
+}
+
+/// Runs the variant detection while holding a temporary lock.
+///
+/// An ECU lock is preferred. An ECU the CDA has not reached yet (e.g. over CAN
+/// before any exchange) is offline and cannot be locked (`503`), so the
+/// vehicle lock, which has no connectivity check, is used instead.
+async fn variant_detection_with_temporary_lock(
+    test_env: &TestEnv,
+    ecu_endpoint: &str,
+) -> Result<Response, TestingError> {
+    let ecu_locks = format!("{ecu_endpoint}/locks");
+    let locks_endpoint = match acquire_temporary_lock(test_env, &ecu_locks).await {
+        Ok(lock_id) => format!("{ecu_locks}/{lock_id}"),
+        Err(TestingError::UnexpectedResponse {
+            actual: StatusCode::SERVICE_UNAVAILABLE,
+            ..
+        }) => {
+            let lock_id = acquire_temporary_lock(test_env, "locks").await?;
+            format!("locks/{lock_id}")
+        }
+        Err(e) => return Err(e),
+    };
+
+    let detection = send_authenticated_cda_request(
+        test_env,
+        ecu_endpoint,
+        StatusCode::OK,
+        Method::PUT,
+        None,
+        None,
+    )
+    .await;
+
+    send_authenticated_cda_request(
+        test_env,
+        &locks_endpoint,
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+        None,
+        None,
+    )
+    .await?;
+    detection
+}
+
+async fn acquire_temporary_lock(
+    test_env: &TestEnv,
+    locks_endpoint: &str,
+) -> Result<String, TestingError> {
+    let lock = send_authenticated_cda_request(
+        test_env,
+        locks_endpoint,
+        StatusCode::CREATED,
+        Method::POST,
+        Some(&serde_json::json!({ "lock_expiration": 60 }).to_string()),
+        None,
+    )
+    .await?;
+    response_to_json_to_field(&lock, "id")
 }
 
 pub(crate) async fn get_ecu_component(

@@ -88,7 +88,7 @@ async fn lock_unlock() -> Result<(), TestingError> {
                 create_lock(default_timeout(), endpoint, StatusCode::CREATED, &test_env).await;
             let create_first_json = response_to_json(&create_first)?;
             let lock_id = extract_field_from_json::<String>(&create_first_json, "id")?;
-            let expected_location = format!("/vehicle/v15/{endpoint}/{lock_id}");
+            let expected_location = format!("/sovd/v1/{endpoint}/{lock_id}");
             assert_eq!(
                 create_first
                     .header(http::header::LOCATION)
@@ -639,18 +639,9 @@ async fn lock_when_ecu_offline() -> Result<(), TestingError> {
 
     // An ECU hard reset closes the connection before the listening socket, and
     // a CDA that reconnects in between is left with a connection nobody serves.
-    test_env.stop_gateway(&gateway).await?;
-    // The gateway is gone without a FIN reaching the CDA: only a send tells.
-    send_authenticated_cda_request(
-        &test_env,
-        sovd::COMPONENTS_FLXC1000_BASE,
-        StatusCode::GATEWAY_TIMEOUT,
-        Method::PUT,
-        None,
-        None,
-    )
-    .await?;
-    wait_for_ecu_offline(&test_env.config, "FLXC1000").await?;
+    test_env
+        .stop_gateway_until_offline(&gateway, "FLXC1000", sovd::COMPONENTS_FLXC1000_BASE)
+        .await?;
 
     let response = create_lock(
         Duration::from_secs(30),

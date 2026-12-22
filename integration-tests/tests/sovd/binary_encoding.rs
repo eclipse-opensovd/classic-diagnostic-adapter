@@ -97,16 +97,9 @@ async fn test_security_access_with_base64_encoding() {
     ecusim::switch_variant(&test_env.ecu_sim, "FLXC1000", "BOOT")
         .await
         .unwrap();
-    send_authenticated_cda_request(
-        &test_env,
-        ecu_endpoint,
-        StatusCode::OK,
-        Method::PUT,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    sovd::force_variant_detection(&test_env, ecu_endpoint)
+        .await
+        .unwrap();
     switch_session("programming", &test_env, ecu_endpoint, StatusCode::OK)
         .await
         .unwrap()

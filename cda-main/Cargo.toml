@@ -47,6 +47,7 @@ cda-extra = { workspace = true, optional = true }
 cda-plugin-communication-management = { workspace = true }
 cda-plugin-topology = { workspace = true }
 cda-plugin-runtime-update = { workspace = true }
+cda-plugin-vehicle-topology = { workspace = true }
 cda-storage = { workspace = true }
 # args
 clap = { workspace = true, features = ["derive", "env"] }
@@ -57,8 +58,6 @@ figment = { workspace = true, features = ["env", "toml"] }
 toml = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
-# allocator
-mimalloc = { git = "https://github.com/theswiftfox/mimalloc.git", rev = "f1b43de8bcd208a4b0c9469a87fe0920b540da40" }
 schemars = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -81,6 +80,10 @@ tracing-subscriber = { workspace = true, features = [
   "std",
 ] }
 
+# allocator
+[target.'cfg(not(any(target_os = "nto", target_os = "qnx")))'.dependencies]
+mimalloc = { git = "https://github.com/theswiftfox/mimalloc.git", rev = "f1b43de8bcd208a4b0c9469a87fe0920b540da40" }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
@@ -88,6 +91,7 @@ override-macros = { workspace = true }
 linkme = { workspace = true }
 cda-plugin-security = { workspace = true, features = ["test-utils"] }
 cda-database = { workspace = true, features = ["database-builder"] }
+cda-interfaces = { workspace = true, features = ["test-utils"] }
 
 [build-dependencies]
 jiff = { workspace = true }

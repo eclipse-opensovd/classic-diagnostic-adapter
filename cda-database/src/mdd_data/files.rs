@@ -12,22 +12,27 @@
  */
 
 use std::{
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+use bytes::Bytes;
 use cda_interfaces::{
     HashMap, dlt_ctx,
-    file_manager::{Chunk, ChunkMetaData, MddError},
+    mdd_chunks::{Chunk, ChunkMetaData, MddError},
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 
 use crate::mdd_data::load_chunk;
 
-#[derive(Clone)]
-pub struct FileManager {
+const CACHE_LIFETIME: Duration = Duration::from_secs(60 * 5);
+
+pub struct EmbeddedFileStore {
     mdd_path: String,
     files: Arc<RwLock<HashMap<String, CacheEntry>>>,
+    release_requested: Arc<Notify>,
+    expiry: tokio::task::JoinHandle<()>,
 }
 
 struct CacheEntry {
@@ -35,7 +40,15 @@ struct CacheEntry {
     chunk: Chunk,
 }
 
-impl FileManager {
+impl EmbeddedFileStore {
+    /// Creates a store and starts automatic cache expiry.
+    ///
+    /// The task drops payloads that have not been accessed for `CACHE_LIFETIME`
+    /// and is aborted when the store is dropped. Its name is observability only,
+    /// so a path without a file name uses a placeholder.
+    ///
+    /// # Panics
+    /// Panics if called outside a Tokio runtime.
     #[tracing::instrument(skip_all,
         fields(
             dlt_context = dlt_ctx!("DB"),
@@ -43,9 +56,6 @@ impl FileManager {
     )]
     #[must_use]
     pub fn new(mdd_path: String, files: Vec<Chunk>) -> Self {
-        let mdd_name = mdd_path.split('/').next_back().unwrap_or("mdd").to_string();
-        let cache_lifetime = Duration::from_secs(60 * 5);
-
         let files = Arc::new(RwLock::new(
             files
                 .into_iter()
@@ -61,49 +71,83 @@ impl FileManager {
                 .collect::<HashMap<_, _>>(),
         ));
 
-        let files_clone = Arc::clone(&files);
-        cda_interfaces::spawn_named!(&format!("filemanager-cache-{mdd_name}"), async move {
-            loop {
-                let next_expiration = {
-                    let now = Instant::now();
-                    let mut files_lock = files_clone.write().await;
-                    files_lock
-                        .values_mut()
-                        .filter_map(|entry| {
-                            entry.last_accessed.map(|last_accessed| {
-                                let elapsed = now.duration_since(last_accessed);
-                                if let Some(lifetime) = cache_lifetime.checked_sub(elapsed) {
-                                    Some(lifetime)
-                                } else {
-                                    tracing::debug!(
-                                        file_name = %entry.chunk.meta_data.name,
-                                        elapsed = ?elapsed,
-                                        cache_lifetime = ?cache_lifetime,
-                                        "Removing expired cache entry for file"
-                                    );
-                                    entry.chunk.payload = None;
-                                    None
-                                }
+        let mdd_name = Path::new(&mdd_path).file_name().map_or_else(
+            || "unnamed".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let expiry_files = Arc::clone(&files);
+        let release_requested = Arc::new(Notify::new());
+        let expiry_release_requested = Arc::clone(&release_requested);
+        let expiry =
+            cda_interfaces::spawn_named!(&format!("embedded-files-cache-{mdd_name}"), async move {
+                loop {
+                    let next_expiration = {
+                        let now = Instant::now();
+                        let mut files_lock = expiry_files.write().await;
+                        files_lock
+                            .values_mut()
+                            .filter_map(|entry| {
+                                entry.last_accessed.map(|last_accessed| {
+                                    let elapsed = now.duration_since(last_accessed);
+                                    if let Some(lifetime) = CACHE_LIFETIME.checked_sub(elapsed) {
+                                        Some(lifetime)
+                                    } else {
+                                        tracing::debug!(
+                                            file_name = %entry.chunk.meta_data.name,
+                                            elapsed = ?elapsed,
+                                            cache_lifetime = ?CACHE_LIFETIME,
+                                            "Removing expired cache entry for file"
+                                        );
+                                        entry.chunk.payload = None;
+                                        None
+                                    }
+                                })
                             })
-                        })
-                        .flatten()
-                        .min()
-                };
+                            .flatten()
+                            .min()
+                    };
 
-                let sleep_time = if let Some(duration) = next_expiration {
-                    duration
-                } else {
-                    cache_lifetime
-                };
-                cda_interfaces::util::tokio_ext::sleep_for(sleep_time).await;
-            }
-        });
+                    let sleep_time = if let Some(duration) = next_expiration {
+                        duration
+                    } else {
+                        CACHE_LIFETIME
+                    };
+                    if tokio::time::timeout(sleep_time, expiry_release_requested.notified())
+                        .await
+                        .is_ok()
+                    {
+                        for entry in expiry_files.write().await.values_mut() {
+                            entry.last_accessed = None;
+                            entry.chunk.payload = None;
+                        }
+                    }
+                }
+            });
+        Self {
+            mdd_path,
+            files,
+            release_requested,
+            expiry,
+        }
+    }
 
-        Self { mdd_path, files }
+    /// Requests the expiry task to drop every cached payload.
+    ///
+    /// Called when the owning `EcuManager` unloads its database. The request
+    /// does not wait for an in-flight load; eviction happens asynchronously and
+    /// can also clear payloads cached after the request.
+    pub fn request_release(&self) {
+        self.release_requested.notify_one();
     }
 }
 
-impl cda_interfaces::file_manager::FileManager for FileManager {
+impl Drop for EmbeddedFileStore {
+    fn drop(&mut self) {
+        self.expiry.abort();
+    }
+}
+
+impl cda_interfaces::mdd_chunks::EmbeddedFiles for EmbeddedFileStore {
     async fn list(&self) -> HashMap<String, ChunkMetaData> {
         self.files
             .read()
@@ -116,9 +160,9 @@ impl cda_interfaces::file_manager::FileManager for FileManager {
     /// Retrieves the data of a file along with its metadata by its ID.
     /// # Errors
     /// If the file with the given ID does not exist, it returns an `MddError::InvalidParameter`.
-    /// Also returns the errors from `load_data` if the chunk data cannot be read or
+    /// Also returns the errors from `load_chunk` if the chunk data cannot be read or
     /// parsed correctly.
-    async fn get(&self, id: &str) -> Result<(ChunkMetaData, Vec<u8>), MddError> {
+    async fn get(&self, id: &str) -> Result<(ChunkMetaData, Bytes), MddError> {
         let mut files = self.files.write().await;
         files.get_mut(id).map_or(
             Err(MddError::InvalidParameter(format!(
@@ -128,9 +172,121 @@ impl cda_interfaces::file_manager::FileManager for FileManager {
                 cache.last_accessed = Some(Instant::now());
                 Ok((
                     cache.chunk.meta_data.clone(),
-                    load_chunk(&mut cache.chunk, &self.mdd_path)?.to_vec(),
+                    load_chunk(&mut cache.chunk, &self.mdd_path)?.clone(),
                 ))
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cda_interfaces::mdd_chunks::{ChunkType, EmbeddedFiles};
+
+    use super::*;
+
+    fn cached_chunk(name: &str, data: &'static [u8]) -> Chunk {
+        Chunk {
+            payload: Some(Bytes::from_static(data)),
+            meta_data: ChunkMetaData {
+                type_: ChunkType::EmbeddedFile,
+                name: name.to_owned(),
+                uncompressed_size: u64::try_from(data.len()).expect("chunk size"),
+                content_type: None,
+            },
+            index: 0,
+        }
+    }
+
+    async fn wait_for_release(store: &EmbeddedFileStore) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if store
+                    .files
+                    .read()
+                    .await
+                    .values()
+                    .all(|entry| entry.chunk.payload.is_none() && entry.last_accessed.is_none())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cache release completed");
+    }
+
+    #[tokio::test]
+    async fn release_request_clears_cached_payloads_and_access_times() {
+        let store = EmbeddedFileStore::new(
+            String::new(),
+            vec![
+                cached_chunk("one", b"first"),
+                cached_chunk("two", b"second"),
+            ],
+        );
+        let files = store.list().await;
+        assert_eq!(files.len(), 2);
+        for id in files.keys() {
+            store.get(id).await.expect("cached file");
+        }
+
+        {
+            let entries = store.files.read().await;
+            assert!(
+                entries.values().all(|entry| {
+                    entry.chunk.payload.is_some() && entry.last_accessed.is_some()
+                })
+            );
+        }
+
+        store.request_release();
+        wait_for_release(&store).await;
+
+        let entries = store.files.read().await;
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .values()
+                .all(|entry| { entry.chunk.payload.is_none() && entry.last_accessed.is_none() })
+        );
+    }
+
+    #[tokio::test]
+    async fn release_request_does_not_wait_for_busy_store() {
+        let store = EmbeddedFileStore::new(String::new(), vec![cached_chunk("one", b"first")]);
+        let mut entries = store.files.write().await;
+
+        store.request_release();
+        store.request_release();
+        tokio::task::yield_now().await;
+
+        let entry = entries.values_mut().next().expect("cached entry");
+        entry.last_accessed = Some(Instant::now());
+        entry.chunk.payload = Some(Bytes::from_static(b"new data"));
+        drop(entries);
+
+        wait_for_release(&store).await;
+        assert_eq!(store.files.read().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn dropping_store_cancels_expiry_task() {
+        let store = EmbeddedFileStore::new(String::new(), Vec::new());
+        let task = store.expiry.abort_handle();
+        let files = Arc::downgrade(&store.files);
+        assert!(!task.is_finished());
+
+        drop(store);
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("expiry task cancelled");
+        assert!(files.upgrade().is_none());
     }
 }

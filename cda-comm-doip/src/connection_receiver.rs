@@ -18,6 +18,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{broadcast, mpsc, watch},
 };
+use tracing::Instrument as _;
 
 use crate::{
     ConnectionError, DiagnosticResponse, EcuActivityReporter, GatewaySetup,
@@ -36,8 +37,8 @@ pub(super) async fn handle_send_pending(
 ) -> Result<(), ()> {
     let request_received = std::time::Instant::now();
     if send_pending_result.is_ok() {
-        tracing::debug!(
-            gateway_name = %gateway_name,
+        tracing::trace!(
+            gateway = %gateway_name,
             gateway_ip = %gateway_ip,
             "Received tx request, unlocking connection"
         );
@@ -45,8 +46,8 @@ pub(super) async fn handle_send_pending(
         if send_pending {
             match send_pending_rx.changed().await {
                 Ok(()) => {
-                    tracing::debug!(
-                        gateway_name = %gateway_name,
+                    tracing::trace!(
+                        gateway = %gateway_name,
                         gateway_ip = %gateway_ip,
                         request_duration = ?request_received.elapsed(),
                         "Send done, continue rx await"
@@ -54,7 +55,7 @@ pub(super) async fn handle_send_pending(
                 }
                 Err(e) => {
                     tracing::warn!(
-                        gateway_name = %gateway_name,
+                        gateway = %gateway_name,
                         gateway_ip = %gateway_ip,
                         error = ?e,
                         "Send pending receiver closed"
@@ -66,7 +67,7 @@ pub(super) async fn handle_send_pending(
         Ok(())
     } else {
         tracing::warn!(
-            gateway_name = %gateway_name,
+            gateway = %gateway_name,
             gateway_ip = %gateway_ip,
             "Send pending receiver closed"
         );
@@ -75,6 +76,7 @@ pub(super) async fn handle_send_pending(
 }
 
 #[tracing::instrument(
+        level = "debug",
         skip_all,
         fields(dlt_context = dlt_ctx!("DOIP"))
     )]
@@ -85,8 +87,8 @@ pub(super) fn handle_diagnostic_message_ack(
     source_address: u16,
     response: DiagnosticResponse,
 ) {
-    tracing::debug!(
-        gateway_name = %gateway_name,
+    tracing::trace!(
+        gateway = %gateway_name,
         gateway_ip = %gateway_ip,
         source_address = %source_address,
         "Received ACK"
@@ -117,6 +119,7 @@ pub(super) fn handle_generic_nack() {
 /// Thin coordinator: delegates to `handle_ok_response` or
 /// `handle_connection_error` so each branch has its own focused function.
 #[tracing::instrument(
+        level = "debug",
         skip_all,
         fields(dlt_context = dlt_ctx!("DOIP"))
     )]
@@ -143,6 +146,7 @@ pub(super) async fn handle_response(
 
 /// Handles all variants of a successfully decoded [`DiagnosticResponse`].
 #[tracing::instrument(
+        level = "debug",
         skip_all,
         fields(dlt_context = dlt_ctx!("DOIP"))
     )]
@@ -167,8 +171,8 @@ async fn handle_ok_response(
             source_address: addr,
             ..
         } => {
-            tracing::debug!(
-                gateway_name = %gateway_name,
+            tracing::trace!(
+                gateway = %gateway_name,
                 ecu_address = %addr,
                 "Received message from ECU"
             );
@@ -220,7 +224,7 @@ async fn handle_connection_error(
                 .await
             {
                 tracing::error!(
-                    gateway_name = %gateway_name,
+                    gateway = %gateway_name,
                     gateway_ip = %gateway_ip,
                     error = ?e,
                     "Failed to send connection reset request"
@@ -230,7 +234,7 @@ async fn handle_connection_error(
         _ => {
             // for POC purposes we just log the error and do not reset the connection
             tracing::error!(
-                gateway_name = %gateway_name,
+                gateway = %gateway_name,
                 gateway_ip = %gateway_ip,
                 error = ?err,
                 "Error reading response, either due to timeout or decoding issue"
@@ -247,7 +251,7 @@ async fn handle_connection_error(
     skip_all,
     fields(
         gateway_ip = %gateway_conn.gateway_doip_config.gateway_ip,
-        gateway_name = %gateway_conn.gateway_doip_config.name,
+        gateway = %gateway_conn.gateway_doip_config.name,
         active_ecus = outtx.len(),
         dlt_context = dlt_ctx!("DOIP"),
     )
@@ -271,54 +275,69 @@ where
         reset_tx,
     } = channels;
 
-    cda_interfaces::spawn_named!(&format!("gateway-receiver-{}", gateway_id.ip), async move {
-        'receive: loop {
-            if outtx.iter().all(|(_, tx)| tx.receiver_count() == 0) {
-                tracing::debug!("All out channels closed. Shutting down connection");
-                break;
-            }
+    // The loop runs as long as the connection, so it gets its own root span instead of
+    // keeping the span of the caller open. The DLT context is set for everything it logs.
+    let span = tracing::info_span!(
+        parent: None,
+        "doip_gateway_receiver",
+        gateway_ip = %gateway_id.ip,
+        gateway = %gateway_id.name,
+        dlt_context = dlt_ctx!("DOIP"),
+    );
+    span.follows_from(tracing::Span::current());
 
-            // wait for a message to be received or a send request
-            // Tokio is randomizing which branch takes precedence when both are ready.
-            // this is good here because it prevents send / receive starvation by
-            // not prioritizing one of the branches.
-            tokio::select! {
-                send_pending_result = send_pending_rx.changed() => {
-                    if let Err(()) = handle_send_pending(
-                        &gateway_id.name,
-                        &gateway_id.ip,
-                        &mut send_pending_rx,
-                        send_pending_result
-                    ).await {
-                        break 'receive;
-                    }
-                },
+    cda_interfaces::spawn_named!(
+        &format!("gateway-receiver-{}", gateway_id.ip),
+        async move {
+            'receive: loop {
+                if outtx.iter().all(|(_, tx)| tx.receiver_count() == 0) {
+                    tracing::debug!("All out channels closed. Shutting down connection");
+                    break;
+                }
 
-                response = async {
-                    let Ok(mut conn_mtx) = gateway_conn.lock_read().await else {
-                        return None;
-                    };
-                    let conn = conn_mtx.get_reader();
-
-                    // we can wait without actual timeout because this will be
-                    // interrupted by the send_pending_rx when someone wants to send
-                    // data on the connection
-                    Some(try_read(Duration::MAX, conn).await)
-                } => {
-                    if let Some(response) = response {
-                        handle_response(
+                // wait for a message to be received or a send request
+                // Tokio is randomizing which branch takes precedence when both are ready.
+                // this is good here because it prevents send / receive starvation by
+                // not prioritizing one of the branches.
+                tokio::select! {
+                    send_pending_result = send_pending_rx.changed() => {
+                        if let Err(()) = handle_send_pending(
                             &gateway_id.name,
                             &gateway_id.ip,
-                            &outtx,
-                            &reset_tx,
-                            &activity,
-                            response,
-                        ).await;
+                            &mut send_pending_rx,
+                            send_pending_result
+                        ).await {
+                            break 'receive;
+                        }
+                    },
+
+                    response = async {
+                        let Ok(mut conn_mtx) = gateway_conn.lock_read().await else {
+                            return None;
+                        };
+                        let conn = conn_mtx.get_reader();
+
+                        // we can wait without actual timeout because this will be
+                        // interrupted by the send_pending_rx when someone wants to send
+                        // data on the connection
+                        Some(try_read(Duration::MAX, conn).await)
+                    } => {
+                        if let Some(response) = response {
+                            handle_response(
+                                &gateway_id.name,
+                                &gateway_id.ip,
+                                &outtx,
+                                &reset_tx,
+                                &activity,
+                                response,
+                            ).await;
+                        }
                     }
                 }
             }
         }
-    })
+        .instrument(span)
+    )
 }
 
 /// Identity of a `DoIP` gateway (IP address and ECU name).

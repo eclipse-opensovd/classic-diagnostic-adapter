@@ -11,7 +11,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,6 +57,21 @@ macro_rules! impl_test_doip_com_params {
             }
         }
     };
+}
+
+/// Path of the test ECU database `file_name` in `testcontainer/odx`, e.g.
+/// `FSNR2000.mdd`, for a test that Cargo runs in a crate of this workspace.
+///
+/// # Panics
+///
+/// Panics if `CARGO_MANIFEST_DIR` is not set, i.e. outside Cargo.
+#[must_use]
+pub fn test_mdd_path(file_name: &str) -> PathBuf {
+    let manifest_dir =
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo");
+    PathBuf::from(manifest_dir)
+        .join("../testcontainer/odx")
+        .join(file_name)
 }
 
 /// Polls `condition` until it holds, panicking if it does not hold before the timeout.

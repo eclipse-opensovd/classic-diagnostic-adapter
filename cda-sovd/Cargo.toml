@@ -33,6 +33,7 @@ cda-comm-doip = { workspace = true }
 cda-plugin-lock-priority = { workspace = true }
 cda-plugin-security = { workspace = true }
 cda-plugin-communication-management = { workspace = true }
+cda-tracing = { workspace = true }
 opensovd-axum-extra = { workspace = true, features = [
   "forwarded",
   "x-forwarded-host",
@@ -78,7 +79,7 @@ http = { workspace = true }
 indexmap = { workspace = true }
 mime = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_qs = { workspace = true, features = ["axum"] }
 regex = { workspace = true }
 # v4 - Version 4 UUIDs with random data.
@@ -90,7 +91,6 @@ tower-http = { workspace = true, features = [
   "fs",
   "normalize-path",
   "timeout",
-  "trace",
 ] }
 
 # logging
@@ -109,6 +109,7 @@ doip-direct-connect = []
 cda-interfaces = { workspace = true, features = ["test-utils"] }
 cda-plugin-communication-management = { workspace = true, features = ["test-utils"] }
 cda-plugin-security = { workspace = true, features = ["test-utils"] }
+tokio = { workspace = true, features = ["test-util"] }
 mockall = { workspace = true }
 futures = { workspace = true }
 tempfile = { workspace = true }

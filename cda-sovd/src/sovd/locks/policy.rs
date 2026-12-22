@@ -214,6 +214,7 @@ impl Locks {
         let scope = scope_from_key(&ScopeKey::from(&scope));
         let is_vehicle_scope = matches!(scope, LockScope::Vehicle);
         let policy = Arc::clone(&self.priority_policy);
+        self.check_max_expiration(request.lock_expiration)?;
         let validated = validated_expiration(request)?;
         let coverage = if is_vehicle_scope {
             LockCoverage::vehicle()

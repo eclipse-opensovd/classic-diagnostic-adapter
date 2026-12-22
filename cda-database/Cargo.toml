@@ -34,6 +34,7 @@ prost = { workspace = true }
 flatbuffers = { workspace = true }
 memmap2 = { workspace = true }
 ouroboros = { workspace = true }
+parking_lot = { workspace = true }
 # tokio
 tokio = { workspace = true, features = ["rt", "sync", "io-util", "time", "fs"] }
 # v4 - Version 4 UUIDs with random data.

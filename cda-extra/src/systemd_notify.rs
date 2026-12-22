@@ -144,22 +144,21 @@ async fn trigger_watchdog(
     prev_state: cda_health::Status,
 ) -> cda_health::Status {
     let new_status = fold_health_state(health_state).await;
+    match new_status {
+        _ if new_status == prev_state => {}
+        cda_health::Status::Failed => {
+            tracing::warn!(previous = ?prev_state, "Health failed, triggering the watchdog");
+        }
+        _ => tracing::info!(previous = ?prev_state, status = ?new_status, "Health changed"),
+    }
     let notify = match (prev_state, new_status) {
         (cda_health::Status::Starting, cda_health::Status::Up) => sd_notify::NotifyState::Ready,
         (cda_health::Status::Up, cda_health::Status::Failed) => {
             sd_notify::NotifyState::WatchdogTrigger
         }
-        (cda_health::Status::Up, cda_health::Status::Up) => sd_notify::NotifyState::Watchdog,
-        // this would be Failure -> Starting or Up -> Starting. so makes no sense
-        _ => {
-            tracing::warn!(
-                "Unexpected health status transition from {prev_state:?} to {new_status:?} when \
-                 triggering sd_notify watchdog"
-            );
-            sd_notify::NotifyState::Watchdog
-        }
+        _ => sd_notify::NotifyState::Watchdog,
     };
-    tracing::debug!("Triggering sd_notify watchdog with status {notify:?}");
+    tracing::trace!("Triggering sd_notify watchdog with status {notify:?}");
     if let Err(e) = sd_notify::notify(&[notify]) {
         tracing::warn!(error = %e, "Failed to send sd_notify watchdog notification");
     }

@@ -21,8 +21,9 @@ use cda_interfaces::{
     communication_control::{ActivationCause, CommunicationAccess, CommunicationGuard},
     datatypes::FaultConfig,
     diagservices::UdsPayloadData,
+    mdd_chunks::{EmbeddedFileAccess, EmbeddedFilesProvider},
     request_authorization::RequestLockProvider,
-    topology::EcuTopologyEntry,
+    topology::{EcuStateResetScope, EcuTopologyEntry},
 };
 use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore},
@@ -146,8 +147,9 @@ pub struct UdsManager<S: EcuGateway, T: UdsEcuDb> {
     /// Pending deAuthenticate after `mode_expiration`, one per ECU. See [`ResetTask`].
     authentication_reset_tasks: Arc<RwLock<HashMap<EcuIdentifier, ResetTask>>>,
     state_coordinator: EcuStateCoordinator,
-    functional_description_database: String,
-    fault_config: FaultConfig,
+    // Shared, so cloning the manager per request stays cheap.
+    functional_description_database: Arc<str>,
+    fault_config: Arc<FaultConfig>,
     request_lock_provider: Arc<dyn RequestLockProvider>,
     communication_access: Arc<dyn CommunicationAccess>,
     /// Configured retry hint surfaced on [`DiagServiceError::CommunicationNotReady`].
@@ -237,10 +239,10 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
             security_reset_tasks: Arc::new(RwLock::new(HashMap::new())),
             authentication_reset_tasks: Arc::new(RwLock::new(HashMap::new())),
             state_coordinator,
-            functional_description_database: functional_description_config
-                .description_database
-                .clone(),
-            fault_config,
+            functional_description_database: Arc::from(
+                functional_description_config.description_database.as_str(),
+            ),
+            fault_config: Arc::new(fault_config),
             request_lock_provider,
             communication_access,
             communication_retry_after,
@@ -254,10 +256,9 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
         &self.variant_detection.activity
     }
 
-    /// Resets the physical ECUs that are still assumed online from a persisted
-    /// topology to `NotTested` (keeping `last_seen`), e.g. before an explicit
-    /// re-detection.
-    pub async fn reset_ecu_states(&self)
+    /// Resets physical ECUs to `NotTested` (keeping `last_seen`), e.g. before a
+    /// full rediscovery. The scope selects which physical ECUs are reset.
+    pub async fn reset_ecu_states(&self, scope: EcuStateResetScope)
     where
         T: EcuManager,
     {
@@ -269,7 +270,14 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
             let runtime_state = ecu.runtime_state();
             {
                 let mut state = cda_interfaces::util::std_ext::lock_write(&runtime_state.ecu_state);
-                if state.connectivity != Connectivity::AssumedOnline {
+                // Exhaustive, so a new scope has to decide which ECUs it resets.
+                let in_scope = match scope {
+                    EcuStateResetScope::AssumedOnlineOnly => {
+                        state.connectivity == Connectivity::AssumedOnline
+                    }
+                    EcuStateResetScope::AllPhysical => true,
+                };
+                if !in_scope {
                     continue;
                 }
                 *state = cda_interfaces::EcuState::default();
@@ -460,8 +468,8 @@ impl<S: Clone + EcuGateway, T: UdsEcuDb> Clone for UdsManager<S, T> {
             security_reset_tasks: Arc::clone(&self.security_reset_tasks),
             authentication_reset_tasks: Arc::clone(&self.authentication_reset_tasks),
             state_coordinator: self.state_coordinator.clone(),
-            functional_description_database: self.functional_description_database.clone(),
-            fault_config: self.fault_config.clone(),
+            functional_description_database: Arc::clone(&self.functional_description_database),
+            fault_config: Arc::clone(&self.fault_config),
             request_lock_provider: Arc::clone(&self.request_lock_provider),
             communication_access: Arc::clone(&self.communication_access),
             communication_retry_after: self.communication_retry_after,
@@ -504,6 +512,15 @@ impl<S: EcuGateway, T: EcuManager> cda_interfaces::Shutdown for UdsManager<S, T>
 }
 
 impl<S: EcuGateway, T: EcuManager> UdsEcu for UdsManager<S, T> {}
+
+impl<S: EcuGateway, T: EcuManager + EmbeddedFileAccess> EmbeddedFilesProvider for UdsManager<S, T> {
+    type Files = T::Files;
+
+    async fn embedded_files(&self, ecu_name: &str) -> Result<Arc<T::Files>, DiagServiceError> {
+        let files = self.uds_ecu_db(ecu_name)?.read().await.embedded_files();
+        Ok(files)
+    }
+}
 
 impl<S: EcuGateway, T: EcuManager> SchemaProvider for UdsManager<S, T> {
     async fn schema_for_request(

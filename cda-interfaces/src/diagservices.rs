@@ -69,6 +69,14 @@ pub trait DiagServiceResponse: Sized + Send + Sync + 'static + Clone {
     /// together with [`response_type`](Self::response_type) being `Positive`, to
     /// render a `204 No Content` result in either case.
     fn is_empty(&self) -> bool;
+    /// Returns whether a positive response contains data intended for the client,
+    /// excluding protocol fields such as echoed request parameters.
+    ///
+    /// Implementations that cannot distinguish protocol fields from service data
+    /// conservatively treat any non-empty payload as client data.
+    fn has_application_data(&self) -> bool {
+        !self.is_empty()
+    }
     fn service_name(&self) -> String;
     fn response_type(&self) -> DiagServiceResponseType;
     fn get_raw(&self) -> &[u8];
@@ -104,15 +112,14 @@ pub enum UdsPayloadData {
 impl std::fmt::Display for UdsPayloadData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UdsPayloadData::Raw(items) => write!(f, "Raw: {}", util::tracing::print_hex(items, 10)),
+            UdsPayloadData::Raw(items) => {
+                write!(f, "Raw: {}", util::tracing::UdsHex::new(items))
+            }
+            // Only the names: values can be secrets, e.g. a security access key.
             UdsPayloadData::ParameterMap(hash_map, _) => {
-                let dbg = format!("{hash_map:?}");
-                write!(f, "ParameterMap: ")?;
-                if dbg.len() > 40 {
-                    write!(f, "{} ...", dbg.get(..40).unwrap_or(&dbg))
-                } else {
-                    write!(f, "{dbg}")
-                }
+                let mut names: Vec<_> = hash_map.keys().map(String::as_str).collect();
+                names.sort_unstable();
+                write!(f, "Parameters: {}", names.join(", "))
             }
         }
     }
@@ -135,6 +142,7 @@ pub mod mock {
         impl diagservices::DiagServiceResponse for DiagServiceResponse {
             fn empty_positive(service: crate::DiagComm) -> Self;
             fn is_empty(&self) -> bool;
+            fn has_application_data(&self) -> bool;
             fn service_name(&self) -> String;
             fn get_raw(&self) -> &[u8];
             fn into_json(

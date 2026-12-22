@@ -48,7 +48,7 @@ It handles the communication to the ECUs, by using the communication parameters 
 3. Wait a few seconds for DoIP discovery, then confirm the CDA found your ECUs:
 
    ```shell
-   curl http://localhost:20002/vehicle/v15/components | jq
+   curl http://localhost:20002/sovd/v1/components | jq
    ```
 
 4. Browse the full API interactively at **<http://localhost:20002/swagger-ui>**.
@@ -99,8 +99,8 @@ lowercased to form the component path segment:
 
 | ODX `DiagLayerContainer` short name | SOVD path |
 |--------------------------------------|-----------|
-| `FLXC1000` | `/vehicle/v15/components/flxc1000` |
-| `FSNR2000` | `/vehicle/v15/components/fsnr2000` |
+| `FLXC1000` | `/sovd/v1/components/flxc1000` |
+| `FSNR2000` | `/sovd/v1/components/fsnr2000` |
 
 Every component path exposes a fixed set of sub-resources (data, operations,
 configurations, faults, modes, locks).
@@ -154,8 +154,8 @@ the configured protocol name are included. The matching name is lowercased:
 
 | ODX functional group short name | Protocol config | SOVD path |
 |---------------------------------|-----------------|-----------|
-| `FGL_UDS_Ethernet_DoIP_DOBT` | `UDS_Ethernet_DoIP_DOBT` | `/vehicle/v15/functions/fgl_uds_ethernet_doip_dobt` |
-| `FGL_UDS_Ethernet_DoIP` | `UDS_Ethernet_DoIP` | `/vehicle/v15/functions/fgl_uds_ethernet_doip` |
+| `FGL_UDS_Ethernet_DoIP_DOBT` | `UDS_Ethernet_DoIP_DOBT` | `/sovd/v1/functions/fgl_uds_ethernet_doip_dobt` |
+| `FGL_UDS_Ethernet_DoIP` | `UDS_Ethernet_DoIP` | `/sovd/v1/functions/fgl_uds_ethernet_doip` |
 
 ### Affix stripping
 
@@ -181,7 +181,7 @@ Reading the VIN from ECU `FLXC1000`:
 
 ```plain
 # SOVD request
-GET /vehicle/v15/components/flxc1000/data/VINDataIdentifier
+GET /sovd/v1/components/flxc1000/data/VINDataIdentifier
 
 # CDA looks up DiagService whose DiagComm short name matches "VINDataIdentifier_Read"
 # and whose request SID is 0x22 (ReadDataByIdentifier), DID = 0xF190
@@ -259,6 +259,66 @@ plugin signatures and generated vendor-override code.
 and the Sphinx configuration (`docs/conf.py`), so that a consuming workspace can
 build the CDA requirements for its own documentation.
 
+CDA does not commit Bazel lockfiles for `cda_crates`, `can_crates`, or
+`systemd_crates`. `MODULE.bazel.lock` is ignored, and those crate universes are
+resolved by `rules_rust` on every fresh fetch: `cda_crates` from `Cargo.lock`,
+`can_crates` and `systemd_crates` from their specs in `MODULE.bazel`, so transitive
+crates take the newest versions those specs allow (Tokio is shared with
+`cda_crates`). The separate `systemd_crates` universe provides `sd-notify` for the
+Linux-only `systemd-notify` feature without requiring the CAN crates.
+This needs network access and makes the first fetch slower.
+The root workspace and external-consumer example use `rules_rust` 0.71.3.
+
+#### Consuming CDA from another Bazel module
+
+`rules_rust` 0.71.1 and later reject a crate universe without a lockfile in a
+non-root module, so CDA and `mbedtls-rs` cannot be used with `bazel_dep`.
+Fetch both as source archives with `use_repo_rule(http_archive)` instead. Their
+`MODULE.bazel` files are then not evaluated, so the consuming module declares
+the repositories that CDA's BUILD files refer to under the same names:
+`cda_crates`, `can_crates`, `systemd_crates`, `cda_ed25519_dalek`, `rules_rust`, `rules_cc`,
+`platforms` and `bazel_skylib`. Copy the crate-universe tags (annotations,
+specs, platform triples) from CDA's `MODULE.bazel` and keep them in sync when
+bumping CDA:
+
+```starlark
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "classic-diagnostic-adapter",
+    integrity = "sha256-...",
+    strip_prefix = "classic-diagnostic-adapter-<commit>",
+    urls = ["https://github.com/eclipse-opensovd/classic-diagnostic-adapter/archive/<commit>.tar.gz"],
+)
+
+# Same commit as the mbedtls-rs http_archive in CDA's MODULE.bazel.
+http_archive(
+    name = "mbedtls-rs",
+    integrity = "sha256-...",
+    strip_prefix = "mbedtls-rs-<commit>",
+    urls = ["https://github.com/eclipse-opensovd/mbedtls-rs/archive/<commit>.tar.gz"],
+)
+
+# A module extension file of the consumer that re-exports
+# @rules_rust//crate_universe:extensions.bzl%crate, one per crate universe.
+cda_crates = use_extension("//bazel:cda_crate_extension.bzl", "crate")
+cda_crates.render_config(platforms_template = "@classic-diagnostic-adapter//bazel:{triple}")
+cda_crates.from_cargo(
+    name = "cda_crates",
+    cargo_lockfile = "@classic-diagnostic-adapter//:Cargo.lock",
+    manifests = ["@classic-diagnostic-adapter//:Cargo.toml"],
+    skip_cargo_lockfile_overwrite = True,
+)
+use_repo(cda_crates, "cda_crates", cda_ed25519_dalek = "cda_crates__ed25519-dalek-3.0.0")
+```
+
+`can_crates` and `systemd_crates` follow the same pattern with `from_specs`.
+The consuming module may also pass its own `lockfile` to each crate universe,
+since it is the root.
+See [eclipse-score/diagnostics](https://github.com/eclipse-score/diagnostics)
+for a complete consumer, and `bazel/vendor-consumer-test/MODULE.bazel` for the
+consumer that CI builds.
+
 `bazel/vendor-consumer-test` is a separate Bzlmod workspace that builds a
 custom CDA main with custom security, communication, runtime-update plugins,
 custom routes, and a vendor override. It validates the supported external
@@ -286,12 +346,10 @@ STABLE_GIT_COMMIT_HASH abc1234
 See `bazel/workspace_status.py` for the implementation used by this repository.
 Consumers that do not enable stamping do not need to provide these values.
 
-Until `mbedtls-rs` is published in a neutral Bazel registry, consuming modules
-must provide the same `git_override` revision used in this repository. Bzlmod
-overrides are intentionally controlled by the root module and do not propagate
-from dependencies. See `bazel/vendor-consumer-test/MODULE.bazel` for a complete
-example. The mbedTLS target receives its Rust dependencies from CDA's crate
-universe, so mbedTLS does not expose a second crate universe to consumers.
+Consuming workspaces fetch `mbedtls-rs` as a source archive at the commit used
+in CDA's `MODULE.bazel`. The mbedTLS target receives its Rust dependencies from
+CDA's crate universe, so mbedTLS does not expose a second crate universe to
+consumers, and its own `mbedtls_crates` hub does not have to be declared.
 
 ### Windows
 

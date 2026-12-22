@@ -340,6 +340,40 @@ Vehicle Identification
         @enduml
 
 
+Network Reset Rediscovery
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. arch:: Network Reset Rediscovery in every Discovery Mode
+    :id: arch~doip-discovery-mode-rediscovery
+    :links: dimpl~doip-discovery-mode-rediscovery, testset~doip-discovery-mode-rediscovery
+    :status: draft
+
+    The rediscovery of a ``networkreset`` (see :need:`arch~plugin-vehicle-topology-reset-persistence`)
+    sets a one-shot rediscovery request on the shared topology state before it hands communication over
+    to the activation. The next DoIP transport start takes the request first, before any early return,
+    so only this start acts on it, and a later normal start behaves as configured again.
+
+    A rediscovery always uses the plain VIR strategy and ignores the stored discovery strategy. A persist
+    still running from the previous start may store a reconnect plan after the reset planned the VIR;
+    following it would reconnect persisted gateways by unicast, which ``Disabled`` forbids, and would not
+    be a full VIR discovery.
+
+    With the request taken, the start runs the full discovery of `Vehicle Identification`_ and
+    broadcasts exactly one VIR in every ``doip.discovery`` mode:
+
+    - ``Full`` -- unchanged.
+    - ``VamOnly`` -- the VIR is sent in addition to the spontaneous VAM listener, which is started as
+      usual. The VIR is sent also if the reset kept the persisted topology (``clear_persisted=false``).
+    - ``Disabled`` -- the VIR socket is bound and the VIR is sent, but the spontaneous VAM listener is
+      not started. Gateways that are absent during this VIR or change their address afterwards are not
+      picked up later, as with ``doip-connect-ecu``.
+
+    The settled discovery reports whether it was a full VIR discovery. If it was not, e.g. because no
+    VIR socket could be bound, the rediscovery fails instead of completing. The addresses found by the
+    VIR are persisted (with ECU list persistence enabled), so later ``VamOnly`` starts reconnect these
+    gateways by unicast.
+
+
 Spontaneous VAM Handling Mode
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -371,8 +405,9 @@ Spontaneous VAM Handling Mode
 
     The mode is configured as ``communication.vam_handling_mode = "Always" | "PersistedOnly" | "Never"``.
     Whether a persisted topology exists is tracked in memory: it is set when a non-empty topology is loaded at
-    startup or written after a detection run. In ``PersistedOnly`` mode, the listener checks this flag for
-    every received announcement, so handling starts as soon as a topology has been persisted.
+    startup or written after a detection run, and cleared by a ``networkreset`` that clears the persisted
+    topology. In ``PersistedOnly`` mode, the listener checks this flag for every received announcement, so
+    handling starts as soon as a topology has been persisted.
 
     Independent of ``vam_handling_mode``, the spontaneous VAM listener task itself is only started once
     ECU/DoIP communication has actually been initialized (see :need:`arch~dt-deferred-initialization`).

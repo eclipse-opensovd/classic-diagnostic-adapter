@@ -12,6 +12,9 @@
 exports_files([
     "Cargo.lock",
     "Cargo.toml",
+    "patches/libc/001-qnx800-target-cfg.patch",
+    "patches/memmap2/001-qnx-posix-advice.patch",
+    "patches/linkme-impl/001-qnx-elf.patch",
 ])
 
 package_group(
@@ -101,6 +104,12 @@ alias(
 alias(
     name = "plugin_topology",
     actual = "//cda-plugin-topology:cda_plugin_topology",
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "plugin_vehicle_topology",
+    actual = "//cda-plugin-vehicle-topology:cda_plugin_vehicle_topology",
     visibility = ["//visibility:public"],
 )
 

@@ -1,6 +1,4 @@
-#!/usr/bin/env bash
-
-# SPDX-FileCopyrightText: 2025 Copyright (c) Contributors to the Eclipse Foundation
+# SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
 #
 # See the NOTICE file(s) distributed with this work for additional
 # information regarding copyright ownership.
@@ -11,5 +9,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-## Call cargo check to trigger the build script with the feature `gen-protos` enabled.
-cargo check -p cda-database --features gen-protos
+"""Separate crate-universe extension identity for the systemd notification dependency."""
+
+load("@rules_rust//crate_universe:extensions.bzl", _crate = "crate")
+
+crate = _crate
