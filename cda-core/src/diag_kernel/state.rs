@@ -393,7 +393,9 @@ mod tests {
 
     use super::*;
     use crate::diag_kernel::test_utils::ecu_manager_builder::{
-        ServiceSecurityTransition, create_ecu_manager_with_preconditions_and_functional_group,
+        ServiceSecurityTransition, SessionChartScenario,
+        create_ecu_manager_with_preconditions_and_functional_group,
+        create_ecu_manager_with_session_and_security_charts,
         create_ecu_manager_with_state_transitions,
     };
 
@@ -425,6 +427,70 @@ mod tests {
             result.is_ok(),
             "Service should be allowed from source state of state transition. Error: {:?}",
             result.err()
+        );
+    }
+
+    async fn run_with_states(
+        scenario: SessionChartScenario,
+        session: &str,
+        security: &str,
+    ) -> Result<(), DiagServiceError> {
+        let (ecu_manager, dc) = create_ecu_manager_with_session_and_security_charts(scenario);
+        {
+            let mut guard = std_ext::lock_write(&ecu_manager.runtime_state.service_states);
+            guard.insert(service_ids::SESSION_CONTROL, session.to_string());
+            guard.insert(service_ids::SECURITY_ACCESS, security.to_string());
+        }
+        let payload_data = UdsPayloadData::Raw(vec![service_ids::WRITE_DATA_BY_IDENTIFIER]);
+        ecu_manager
+            .create_uds_payload(&dc, &skip_sec_plugin!(), Some(payload_data), None)
+            .await
+            .map(|_| ())
+    }
+
+    #[tokio::test]
+    async fn test_session_transition_sources_do_not_restrict_security_chart() {
+        // Session preconditions plus session transitions must not add session state names
+        // to the allowed security states while security is locked.
+        let result = run_with_states(
+            SessionChartScenario::SessionPreconditionsAndTransitions,
+            "Default",
+            "Locked",
+        )
+        .await;
+        assert!(
+            result.is_ok(),
+            "Session service must be allowed while security is locked. Error: {:?}",
+            result.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_transition_source_is_assigned_to_owning_chart_not_by_state_name() {
+        // Both charts have a state named "Extended". The transition Extended -> Extended
+        // belongs to the session chart, so it must not make security "Extended" acceptable
+        // for the security precondition (Programming).
+        let rejected = run_with_states(
+            SessionChartScenario::SecurityPreconditionAndSessionTransition,
+            "Extended",
+            "Extended",
+        )
+        .await;
+        assert!(
+            rejected.is_err(),
+            "Security state Extended must not be allowed through a session transition source"
+        );
+
+        let allowed = run_with_states(
+            SessionChartScenario::SecurityPreconditionAndSessionTransition,
+            "Extended",
+            "Programming",
+        )
+        .await;
+        assert!(
+            allowed.is_ok(),
+            "Security precondition state must be allowed. Error: {:?}",
+            allowed.err()
         );
     }
 

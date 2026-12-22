@@ -284,19 +284,48 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 },
             );
 
-        // add state transition sources to allowed security states
-        state_transition_refs
-            .iter()
-            .filter_map(|st_ref| {
-                st_ref
-                    .state_transition()
-                    .and_then(|st| st.source_short_name_ref())
+        // A transition source is allowed in the state chart that owns the transition only.
+        // Ownership is derived from the transition itself (short name, source and target
+        // as listed by the chart), not from the state name, because charts may contain
+        // states with identical short names.
+        let session_chart =
+            self.lookup_state_chart(&self.database_naming_convention.semantics.session)?;
+        let security_chart =
+            self.lookup_state_chart(&self.database_naming_convention.semantics.security)?;
+        let chart_owns = |chart: &datatypes::StateChart<'_>,
+                          key: (Option<&str>, Option<&str>, Option<&str>)|
+         -> bool {
+            chart.state_transitions().is_some_and(|transitions| {
+                transitions.iter().any(|candidate| {
+                    (
+                        candidate.short_name(),
+                        candidate.source_short_name_ref(),
+                        candidate.target_short_name_ref(),
+                    ) == key
+                })
             })
-            .map(str::to_ascii_lowercase)
-            .for_each(|state| {
-                allowed_security.insert(state.clone());
-                allowed_session.insert(state);
-            });
+        };
+
+        for transition in state_transition_refs
+            .iter()
+            .filter_map(|st_ref| st_ref.state_transition())
+        {
+            let Some(source) = transition.source_short_name_ref() else {
+                continue;
+            };
+            let key = (
+                transition.short_name(),
+                Some(source),
+                transition.target_short_name_ref(),
+            );
+            let source = source.to_ascii_lowercase();
+            if chart_owns(&security_chart, key) {
+                allowed_security.insert(source.clone());
+            }
+            if chart_owns(&session_chart, key) {
+                allowed_session.insert(source);
+            }
+        }
 
         // Resolve the default states from the MDD state charts. When checking
         // preconditions we also accept the default state as a valid "current" state,

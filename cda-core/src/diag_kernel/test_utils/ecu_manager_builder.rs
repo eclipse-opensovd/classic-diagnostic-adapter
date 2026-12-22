@@ -1932,6 +1932,131 @@ pub(crate) fn create_ecu_manager_with_state_transitions(
     (new_ecu_manager(db), dc)
 }
 
+/// Which service `create_ecu_manager_with_session_and_security_charts` builds.
+#[derive(Copy, Clone)]
+pub(crate) enum SessionChartScenario {
+    /// Session control service with session preconditions (Default, Extended) and session
+    /// transitions (Default -> Extended, Extended -> Extended). No security references.
+    SessionPreconditionsAndTransitions,
+    /// Service with a security precondition (Programming) and a session transition
+    /// (Extended -> Extended). The security chart also has a state named "Extended".
+    SecurityPreconditionAndSessionTransition,
+}
+
+/// Creates an ECU manager with a session chart (Default, Extended) and a security chart
+/// (Locked, Extended or Unlocked, Programming) and one service referencing states and transitions as
+/// selected by `scenario`. In the second scenario both charts contain a state named "Extended".
+pub(crate) fn create_ecu_manager_with_session_and_security_charts(
+    scenario: SessionChartScenario,
+) -> (
+    crate::diag_kernel::ecumanager::EcuManager<DefaultSecurityPluginData>,
+    cda_interfaces::DiagComm,
+) {
+    let mut db_builder = EcuDataBuilder::new();
+    let protocol_name = Protocol::default().to_string();
+    let protocol = db_builder.create_protocol(&protocol_name, None, None, None);
+    let cp_ref = db_builder.create_com_param_ref(None, None, None, Some(protocol), None);
+
+    let default_session = db_builder.create_state("Default", None);
+    let extended_session = db_builder.create_state("Extended", None);
+    let locked_security = db_builder.create_state("Locked", None);
+    // Preconditions are still sorted into charts by state name, so only the scenario that
+    // tests transition ownership shares a state name between the charts.
+    let unlocked_name = match scenario {
+        SessionChartScenario::SessionPreconditionsAndTransitions => "Unlocked",
+        SessionChartScenario::SecurityPreconditionAndSessionTransition => "Extended",
+    };
+    let extended_security = db_builder.create_state(unlocked_name, None);
+    let programming_security = db_builder.create_state("Programming", None);
+
+    let default_to_extended =
+        db_builder.create_state_transition("DefaultToExtended", Some("Default"), Some("Extended"));
+    let extended_to_extended = db_builder.create_state_transition(
+        "ExtendedToExtended",
+        Some("Extended"),
+        Some("Extended"),
+    );
+    let locked_to_extended =
+        db_builder.create_state_transition("LockedToExtended", Some("Locked"), Some(unlocked_name));
+    let extended_to_programming = db_builder.create_state_transition(
+        "ExtendedToProgramming",
+        Some(unlocked_name),
+        Some("Programming"),
+    );
+
+    let semantics = Semantics::default();
+    let session_chart = db_builder.create_state_chart(
+        "Session",
+        Some(&semantics.session),
+        Some(vec![default_to_extended, extended_to_extended]),
+        Some("Default"),
+        Some(vec![default_session, extended_session]),
+    );
+    let security_chart = db_builder.create_state_chart(
+        "SecurityAccess",
+        Some(&semantics.security),
+        Some(vec![locked_to_extended, extended_to_programming]),
+        Some("Locked"),
+        Some(vec![
+            locked_security,
+            extended_security,
+            programming_security,
+        ]),
+    );
+
+    let (preconditions, transitions) = match scenario {
+        SessionChartScenario::SessionPreconditionsAndTransitions => (
+            vec![
+                db_builder.create_pre_condition_state_ref(default_session),
+                db_builder.create_pre_condition_state_ref(extended_session),
+            ],
+            vec![
+                db_builder.create_state_transition_ref(default_to_extended),
+                db_builder.create_state_transition_ref(extended_to_extended),
+            ],
+        ),
+        SessionChartScenario::SecurityPreconditionAndSessionTransition => (
+            vec![db_builder.create_pre_condition_state_ref(programming_security)],
+            vec![db_builder.create_state_transition_ref(extended_to_extended)],
+        ),
+    };
+
+    let sid = service_ids::WRITE_DATA_BY_IDENTIFIER;
+    let dc_name = "Extended_Start";
+    let diag_comm = db_builder.create_diag_comm(DiagCommParams {
+        short_name: dc_name,
+        pre_condition_state_refs: Some(preconditions),
+        state_transition_refs: Some(transitions),
+        protocols: Some(vec![protocol]),
+        ..Default::default()
+    });
+    let request = create_sid_only_request!(db_builder, sid);
+    let diag_service = new_diag_service!(db_builder, diag_comm, request, vec![], vec![]);
+
+    let diag_layer = db_builder.create_diag_layer(DiagLayerParams {
+        short_name: "TestVariantDiagLayer",
+        com_param_refs: Some(vec![cp_ref]),
+        diag_services: Some(vec![diag_service]),
+        state_charts: Some(vec![session_chart, security_chart]),
+        ..Default::default()
+    });
+    let variant = db_builder.create_variant(diag_layer, true, None, None);
+    let db = db_builder.finish(EcuDataParams {
+        revision: "revision_1",
+        version: "1.0.0",
+        variants: Some(vec![variant]),
+        ..Default::default()
+    });
+
+    let dc = cda_interfaces::DiagComm {
+        name: dc_name.to_owned(),
+        type_: DiagCommType::Configurations,
+        lookup_name: Some(dc_name.to_owned()),
+        subfunction_id: None,
+    };
+    (new_ecu_manager(db), dc)
+}
+
 /// Build an ECU manager with two services that share the same SID but are
 /// distinguished by the coded-constant bytes following the SID (as described
 /// by `extra_params`). The second service additionally requires a
