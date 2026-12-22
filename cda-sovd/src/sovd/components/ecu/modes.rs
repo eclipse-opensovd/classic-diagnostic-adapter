@@ -10,33 +10,34 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use aide::{UseApi, transform::TransformOperation};
 use axum::{
-    Json,
-    extract::{Query, State},
+    Extension, Json,
+    extract::{OriginalUri, Query, State},
     http::StatusCode,
     response::{IntoResponse as _, Response},
 };
 use axum_extra::extract::WithRejection;
 use cda_interfaces::{
-    BinaryEncoding, HashMap, UdsEcu,
+    BinaryEncoding, HashMap, UdsEcu, VariantLookupMode,
     diagservices::{DiagServiceResponse, DiagServiceResponseType, UdsPayloadData},
-    file_manager::FileManager,
+    service_ids,
 };
 use schemars::Schema;
 use serde::Serialize;
 use sovd_interfaces::{
     common::modes::{
         AUTHENTICATION_ID, AUTHENTICATION_NAME, COMM_CONTROL_ID, COMM_CONTROL_NAME, DTC_SETTING_ID,
-        DTC_SETTING_NAME, SECURITY_ID, SECURITY_NAME, SESSION_ID, SESSION_NAME,
+        SECURITY_ID, SECURITY_NAME, SESSION_ID, SESSION_NAME,
     },
     components::ecu::modes as sovd_modes,
 };
 
 use crate::{
     Locks,
+    dynamic_router::ResourceCatalog,
     sovd::{
         WebserverEcuState,
         binary_encoding::BinaryEncodingParam,
@@ -46,7 +47,9 @@ use crate::{
     },
 };
 
-pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    Extension(catalog): Extension<Arc<ResourceCatalog>>,
+    OriginalUri(uri): OriginalUri,
     UseApi(cda_plugin_security::Secured(security_plugin), _): UseApi<
         cda_plugin_security::Secured,
         (),
@@ -57,7 +60,7 @@ pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
         uds,
         locks,
         ..
-    }): State<WebserverEcuState<T, U>>,
+    }): State<WebserverEcuState<T>>,
 ) -> Response {
     require_ecu_access!(
         read,
@@ -71,40 +74,70 @@ pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
     } else {
         None
     };
-    let mut items = vec![
-        sovd_modes::get::ResponseItem {
-            id: SESSION_ID.to_owned(),
-            name: Some(SESSION_NAME.to_owned()),
-            translation_id: None,
-        },
-        sovd_modes::get::ResponseItem {
-            id: SECURITY_ID.to_owned(),
-            name: Some(SECURITY_NAME.to_owned()),
-            translation_id: None,
-        },
-        sovd_modes::get::ResponseItem {
-            id: COMM_CONTROL_ID.to_owned(),
-            name: Some(COMM_CONTROL_NAME.to_owned()),
-            translation_id: None,
-        },
-        sovd_modes::get::ResponseItem {
-            id: DTC_SETTING_ID.to_owned(),
-            name: Some(DTC_SETTING_NAME.to_owned()),
-            translation_id: None,
-        },
-    ];
-    if uds.has_authentication_services(&ecu_name).await {
-        items.push(sovd_modes::get::ResponseItem {
-            id: AUTHENTICATION_ID.to_owned(),
-            name: Some(AUTHENTICATION_NAME.to_owned()),
-            translation_id: None,
-        });
+    let mut items = Vec::new();
+    for (id, name) in catalog.modes(uri.path()) {
+        if is_mode_available(&uds, &ecu_name, &id, VariantLookupMode::RequestActivation).await {
+            items.push(sovd_modes::get::ResponseItem {
+                id,
+                name: Some(name),
+                translation_id: None,
+            });
+        }
     }
     (
         StatusCode::OK,
         Json(sovd_modes::get::Response { items, schema }),
     )
         .into_response()
+}
+
+/// Returns whether the ECU supports the mode `mode_id`.
+///
+/// Modes backed by an optional UDS service are only available if the diagnostic
+/// description of the detected variant (including its parent refs) contains that
+/// service. Until variant detection has concluded, these modes are not available;
+/// `lookup_mode` controls whether communication is activated in that case.
+pub(crate) async fn is_mode_available<T: UdsEcu>(
+    uds: &T,
+    ecu_name: &str,
+    mode_id: &str,
+    lookup_mode: VariantLookupMode,
+) -> bool {
+    match mode_id {
+        AUTHENTICATION_ID => uds.has_authentication_services(ecu_name, lookup_mode).await,
+        COMM_CONTROL_ID => {
+            uds.has_services_for_sid(ecu_name, service_ids::COMMUNICATION_CONTROL, lookup_mode)
+                .await
+        }
+        DTC_SETTING_ID => {
+            uds.has_services_for_sid(ecu_name, service_ids::CONTROL_DTC_SETTING, lookup_mode)
+                .await
+        }
+        _ => true,
+    }
+}
+
+/// Returns a `404 Not Found` response if the ECU does not support the mode `mode_id`,
+/// consistent with `/modes` not listing it.
+async fn mode_unavailable_response<T: UdsEcu>(
+    uds: &T,
+    ecu_name: &str,
+    mode_id: &str,
+    include_schema: bool,
+) -> Option<Response> {
+    if is_mode_available(uds, ecu_name, mode_id, VariantLookupMode::RequestActivation).await {
+        None
+    } else {
+        Some(
+            ErrorWrapper {
+                error: ApiError::NotFound(Some(format!(
+                    "ECU '{ecu_name}' does not support the mode '{mode_id}'"
+                ))),
+                include_schema,
+            }
+            .into_response(),
+        )
+    }
 }
 
 pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
@@ -151,6 +184,10 @@ async fn handle_mode_change<T: UdsEcu + Clone>(
     binary_encoding: BinaryEncoding,
 ) -> Response {
     require_ecu_access!(write, security_plugin, ecu_name, locks, include_schema);
+    if let Some(response) = mode_unavailable_response(uds, ecu_name, mode_id, include_schema).await
+    {
+        return response;
+    }
     match uds
         .set_ecu_state(
             ecu_name,
@@ -191,6 +228,10 @@ async fn handle_mode_change<T: UdsEcu + Clone>(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Struct would not improve readability here"
+)]
 async fn handle_mode_get<T: UdsEcu + Clone, R: schemars::JsonSchema + Serialize>(
     uds: &T,
     ecu_name: &str,
@@ -199,8 +240,13 @@ async fn handle_mode_get<T: UdsEcu + Clone, R: schemars::JsonSchema + Serialize>
     security_plugin: Box<dyn cda_plugin_security::SecurityPlugin>,
     include_schema: bool,
     create_response_type_callback: fn(value: String, schema: Option<Schema>) -> R,
+    mode_id: &str,
 ) -> Response {
     require_ecu_access!(read, security_plugin, ecu_name, locks, include_schema);
+    if let Some(response) = mode_unavailable_response(uds, ecu_name, mode_id, include_schema).await
+    {
+        return response;
+    }
     {
         let schema = if include_schema {
             Some(create_schema!(R))
@@ -232,14 +278,13 @@ pub(crate) mod session {
     use crate::{openapi, sovd::error::ErrorWrapper};
 
     #[tracing::instrument(
-        skip(locks, uds, security_plugin),
+        skip_all,
         fields(
             ecu_name = %ecu_name,
-            session_value = %request_body.value,
-            mode_expiration = ?request_body.mode_expiration
+            session = %request_body.value,
         )
-        )]
-    pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
+    )]
+    pub(crate) async fn put<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         State(WebserverEcuState {
@@ -247,7 +292,7 @@ pub(crate) mod session {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
         WithRejection(Json(request_body), _): WithRejection<
             Json<sovd_modes::security_and_session::put::SessionRequest>,
             ApiError,
@@ -262,7 +307,6 @@ pub(crate) mod session {
         } else {
             None
         };
-        tracing::info!("Setting ECU session mode");
         match uds
             .set_ecu_session(
                 &ecu_name,
@@ -330,7 +374,7 @@ pub(crate) mod session {
             .with(openapi::error_bad_gateway)
     }
 
-    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone, U: FileManager>(
+    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         State(WebserverEcuState {
@@ -338,7 +382,7 @@ pub(crate) mod session {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
     ) -> Response {
         handle_mode_get(
             &uds,
@@ -353,6 +397,7 @@ pub(crate) mod session {
                 translation_id: None,
                 schema,
             },
+            SESSION_ID,
         )
         .await
     }
@@ -387,7 +432,7 @@ pub(crate) mod security {
     use super::*;
     use crate::{openapi, sovd::error::ErrorWrapper};
 
-    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone, U: FileManager>(
+    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         State(WebserverEcuState {
@@ -395,7 +440,7 @@ pub(crate) mod security {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
     ) -> Response {
         handle_mode_get(
             &uds,
@@ -410,6 +455,7 @@ pub(crate) mod security {
                 translation_id: None,
                 schema,
             },
+            SECURITY_ID,
         )
         .await
     }
@@ -489,7 +535,7 @@ pub(crate) mod security {
         clippy::too_many_lines,
         reason = "Keep the existing security-access flow intact with both size checks"
     )]
-    pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
+    pub(crate) async fn put<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         BinaryEncodingParam(binary_encoding): BinaryEncodingParam,
@@ -498,7 +544,7 @@ pub(crate) mod security {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
         WithRejection(Json(request_body), _): WithRejection<
             Json<sovd_modes::security_and_session::put::Request>,
             ApiError,
@@ -718,7 +764,7 @@ pub(crate) mod authentication {
         }
     }
 
-    pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
+    pub(crate) async fn get<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         State(WebserverEcuState {
@@ -726,10 +772,15 @@ pub(crate) mod authentication {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
     ) -> Response {
         let include_schema = query.include_schema;
         require_ecu_access!(read, security_plugin, &ecu_name, &locks, include_schema);
+        if let Some(response) =
+            mode_unavailable_response(&uds, &ecu_name, AUTHENTICATION_ID, include_schema).await
+        {
+            return response;
+        }
 
         let offline = match uds.get_ecu_state(&ecu_name).await {
             Ok(state) => state.connectivity == Connectivity::Offline,
@@ -800,14 +851,13 @@ pub(crate) mod authentication {
     }
 
     #[tracing::instrument(
-        skip(locks, uds, security_plugin, request_body),
+        skip_all,
         fields(
             ecu_name = %ecu_name,
             value = %request_body.value,
-            mode_expiration = ?request_body.mode_expiration
         )
     )]
-    pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
+    pub(crate) async fn put<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         BinaryEncodingParam(binary_encoding): BinaryEncodingParam,
@@ -816,7 +866,7 @@ pub(crate) mod authentication {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
         WithRejection(Json(request_body), _): WithRejection<
             Json<sovd_modes::authentication::put::Request>,
             ApiError,
@@ -834,6 +884,11 @@ pub(crate) mod authentication {
             Ok(guard) => guard,
             Err(error) => return error.into_response(),
         };
+        if let Some(response) =
+            mode_unavailable_response(&uds, &ecu_name, AUTHENTICATION_ID, include_schema).await
+        {
+            return response;
+        }
         // Keep the UDS operation and its state update alive if the HTTP request
         // is cancelled after transmission. Cleanup waits for this guard.
         let task = cda_interfaces::spawn_named!("ecu-authentication", async move {
@@ -959,7 +1014,7 @@ pub(crate) mod commctrl {
         response::Response,
     };
     use axum_extra::extract::WithRejection;
-    use cda_interfaces::{SchemaProvider, UdsEcu, file_manager::FileManager, service_ids};
+    use cda_interfaces::{SchemaProvider, UdsEcu, service_ids};
     use cda_plugin_security::Secured;
     use sovd_interfaces::{
         common::modes::{COMM_CONTROL_ID, COMM_CONTROL_NAME},
@@ -976,7 +1031,7 @@ pub(crate) mod commctrl {
         },
     };
 
-    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone, U: FileManager>(
+    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         State(WebserverEcuState {
@@ -984,7 +1039,7 @@ pub(crate) mod commctrl {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
     ) -> Response {
         handle_mode_get(
             &uds,
@@ -999,6 +1054,7 @@ pub(crate) mod commctrl {
                 translation_id: None,
                 schema,
             },
+            COMM_CONTROL_ID,
         )
         .await
     }
@@ -1017,7 +1073,7 @@ pub(crate) mod commctrl {
             .with(openapi::error_not_found)
     }
 
-    pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
+    pub(crate) async fn put<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         BinaryEncodingParam(binary_encoding): BinaryEncodingParam,
@@ -1026,7 +1082,7 @@ pub(crate) mod commctrl {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
         WithRejection(Json(request_body), _): WithRejection<
             Json<sovd_modes::commctrl::put::Request>,
             ApiError,
@@ -1075,7 +1131,7 @@ pub(crate) mod dtcsetting {
         response::Response,
     };
     use axum_extra::extract::WithRejection;
-    use cda_interfaces::{SchemaProvider, UdsEcu, file_manager::FileManager, service_ids};
+    use cda_interfaces::{SchemaProvider, UdsEcu, service_ids};
     use cda_plugin_security::Secured;
     use sovd_interfaces::{
         common::modes::{DTC_SETTING_ID, DTC_SETTING_NAME},
@@ -1092,7 +1148,7 @@ pub(crate) mod dtcsetting {
         },
     };
 
-    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone, U: FileManager>(
+    pub(crate) async fn get<T: UdsEcu + SchemaProvider + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         State(WebserverEcuState {
@@ -1100,7 +1156,7 @@ pub(crate) mod dtcsetting {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
     ) -> Response {
         handle_mode_get(
             &uds,
@@ -1115,6 +1171,7 @@ pub(crate) mod dtcsetting {
                 translation_id: None,
                 schema,
             },
+            DTC_SETTING_ID,
         )
         .await
     }
@@ -1133,7 +1190,7 @@ pub(crate) mod dtcsetting {
             .with(openapi::error_not_found)
     }
 
-    pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
+    pub(crate) async fn put<T: UdsEcu + Clone>(
         UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
         WithRejection(Query(query), _): WithRejection<Query<sovd_modes::Query>, ApiError>,
         BinaryEncodingParam(binary_encoding): BinaryEncodingParam,
@@ -1142,7 +1199,7 @@ pub(crate) mod dtcsetting {
             uds,
             locks,
             ..
-        }): State<WebserverEcuState<T, U>>,
+        }): State<WebserverEcuState<T>>,
         WithRejection(Json(request_body), _): WithRejection<
             Json<sovd_modes::dtcsetting::put::Request>,
             ApiError,
@@ -1200,7 +1257,6 @@ mod tests {
         diagservices::{
             DiagServiceJsonResponse, DiagServiceResponseType, mock::MockDiagServiceResponse,
         },
-        file_manager::mock::MockFileManager,
         mock::{MockUdsEcu, mock_ecu_state_online_variant_detected},
     };
     use cda_plugin_security::{Secured, mock::TestSecurityPlugin};
@@ -1402,6 +1458,8 @@ mod tests {
 
     async fn get_handler_value(connectivity: Connectivity) -> Option<String> {
         let mut uds = MockUdsEcu::new();
+        uds.expect_has_authentication_services()
+            .returning(|_, _| true);
         uds.expect_get_ecu_state().returning(move |_| {
             Ok(EcuState {
                 connectivity,
@@ -1410,13 +1468,9 @@ mod tests {
         });
         uds.expect_get_ecu_authentication_state()
             .returning(|_| Ok(AuthenticationState::default()));
-        let state = create_test_webserver_state::<MockUdsEcu, MockFileManager>(
-            ECU.to_owned(),
-            uds,
-            MockFileManager::new(),
-        );
+        let state = create_test_webserver_state::<MockUdsEcu>(ECU.to_owned(), uds);
 
-        let response = authentication::get::<MockUdsEcu, MockFileManager>(
+        let response = authentication::get::<MockUdsEcu>(
             UseApi(
                 Secured(Box::new(TestSecurityPlugin)),
                 std::marker::PhantomData,
@@ -1440,6 +1494,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_handler_returns_not_found_without_authentication_services() {
+        let mut uds = MockUdsEcu::new();
+        uds.expect_has_authentication_services()
+            .returning(|_, _| false);
+        let state = create_test_webserver_state::<MockUdsEcu>(ECU.to_owned(), uds);
+
+        let response = authentication::get::<MockUdsEcu>(
+            UseApi(
+                Secured(Box::new(TestSecurityPlugin)),
+                std::marker::PhantomData,
+            ),
+            WithRejection(
+                Query(sovd_modes::Query {
+                    include_schema: false,
+                }),
+                std::marker::PhantomData,
+            ),
+            State(state),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn query() -> WithRejection<Query<sovd_modes::Query>, crate::sovd::error::ApiError> {
+        WithRejection(
+            Query(sovd_modes::Query {
+                include_schema: false,
+            }),
+            std::marker::PhantomData,
+        )
+    }
+
+    fn secured() -> UseApi<Secured, ()> {
+        UseApi(
+            Secured(Box::new(TestSecurityPlugin)),
+            std::marker::PhantomData,
+        )
+    }
+
+    /// Mock UDS where the ECU has either all or none of the optional mode services.
+    fn uds_with_mode_services(available: bool) -> MockUdsEcu {
+        let mut uds = MockUdsEcu::new();
+        uds.expect_has_authentication_services()
+            .returning(move |_, _| available);
+        uds.expect_has_services_for_sid()
+            .returning(move |_, _, _| available);
+        uds
+    }
+
+    async fn listed_modes(available: bool) -> Vec<String> {
+        let routes = [
+            "session",
+            "security",
+            "commctrl",
+            "dtcsetting",
+            "authentication",
+        ]
+        .into_iter()
+        .fold(crate::Routes::default(), |routes, id| {
+            routes.mode(
+                &format!("/components/test/modes/{id}"),
+                id,
+                aide::axum::routing::get(|| async {}),
+            )
+        });
+        let state = create_test_webserver_state::<MockUdsEcu>(
+            ECU.to_owned(),
+            uds_with_mode_services(available),
+        );
+        let response = super::get::<MockUdsEcu>(
+            axum::Extension(std::sync::Arc::new(routes.test_catalog())),
+            axum::extract::OriginalUri("/components/test/modes".parse().unwrap()),
+            secured(),
+            query(),
+            State(state),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        body_json(response)
+            .await
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn modes_lists_optional_modes_only_if_supported() {
+        assert_eq!(
+            listed_modes(true).await,
+            vec![
+                "session",
+                "security",
+                "commctrl",
+                "dtcsetting",
+                "authentication"
+            ]
+        );
+        assert_eq!(listed_modes(false).await, vec!["session", "security"]);
+    }
+
+    #[tokio::test]
+    async fn commctrl_get_returns_not_found_without_0x28_services() {
+        let state = create_test_webserver_state::<MockUdsEcu>(
+            ECU.to_owned(),
+            uds_with_mode_services(false),
+        );
+        let response = super::commctrl::get::<MockUdsEcu>(secured(), query(), State(state)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn dtcsetting_get_returns_not_found_without_0x85_services() {
+        let state = create_test_webserver_state::<MockUdsEcu>(
+            ECU.to_owned(),
+            uds_with_mode_services(false),
+        );
+        let response = super::dtcsetting::get::<MockUdsEcu>(secured(), query(), State(state)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
     async fn get_handler_reports_offline() {
         assert_eq!(
             get_handler_value(Connectivity::Offline).await.as_deref(),
@@ -1460,13 +1640,9 @@ mod tests {
 
     #[tokio::test]
     async fn put_handler_requires_lock() {
-        let state = create_test_webserver_state::<MockUdsEcu, MockFileManager>(
-            ECU.to_owned(),
-            MockUdsEcu::new(),
-            MockFileManager::new(),
-        );
+        let state = create_test_webserver_state::<MockUdsEcu>(ECU.to_owned(), MockUdsEcu::new());
 
-        let response = authentication::put::<MockUdsEcu, MockFileManager>(
+        let response = authentication::put::<MockUdsEcu>(
             UseApi(
                 Secured(Box::new(TestSecurityPlugin)),
                 std::marker::PhantomData,

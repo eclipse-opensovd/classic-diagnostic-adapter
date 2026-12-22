@@ -58,6 +58,9 @@ use cda_plugin_security::{SecurityPlugin, SecurityPluginLoader};
 use cda_plugin_topology::{
     DefaultTopologyPluginBuilder, TopologyPlugin, TopologyPluginBuilder, TopologySource,
 };
+use cda_plugin_vehicle_topology::{
+    DefaultVehicleTopologyPluginBuilder, VehicleTopologyDeps, VehicleTopologyPluginBuilder,
+};
 use cda_storage::LocalStorage;
 use cda_transport_router::DiagnosticTransportRouter;
 use futures::future::BoxFuture;
@@ -200,12 +203,14 @@ impl<SP: SecurityPlugin> CommunicationVariantDetection for UdsCommunicationHooks
 /// - `UPB`: update plugin builder, defaults to `()`
 /// - `CPB`: communication plugin builder, defaults to [`DefaultCommunicationPluginBuilder`]
 /// - `TPB`: topology plugin builder, defaults to [`DefaultTopologyPluginBuilder`]
+/// - `VTPB`: vehicle topology plugin builder, defaults to [`DefaultVehicleTopologyPluginBuilder`]
 pub struct Setup<
     SP: SecurityPlugin,
     SL: SecurityPluginLoader,
     UPB = (),
     CPB = DefaultCommunicationPluginBuilder,
     TPB = DefaultTopologyPluginBuilder,
+    VTPB = DefaultVehicleTopologyPluginBuilder,
 > {
     pub(crate) _phantom: std::marker::PhantomData<(SP, SL)>,
     /// Optional callback run after the webserver starts but before vehicle data is loaded.
@@ -215,6 +220,8 @@ pub struct Setup<
     pub(crate) build_update_plugin: Option<UPB>,
     pub(crate) build_communication_plugin: CPB,
     pub(crate) build_topology_plugin: TPB,
+    /// Builds the vehicle topology (`networkreset`) plugin.
+    pub(crate) build_vehicle_topology_plugin: VTPB,
     pub(crate) initialize_tracing: bool,
     pub(crate) shutdown_signal: Option<ShutdownSignal>,
     /// Lock-priority policy fixed for the lifetime of the lock store.
@@ -244,11 +251,14 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader> Setup<SP, SL> {
             shutdown_signal: None,
             lock_priority_policy: Arc::new(cda_plugin_lock_priority::NoPreemptionPolicy),
             always_accessible_routes: Vec::new(),
+            build_vehicle_topology_plugin: DefaultVehicleTopologyPluginBuilder,
         }
     }
 }
 
-impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, UPB, CPB, TPB> {
+impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB, VTPB>
+    Setup<SP, SL, UPB, CPB, TPB, VTPB>
+{
     /// Uses the tracing subscriber already installed by the embedding process.
     #[must_use]
     pub fn with_existing_tracing(mut self) -> Self {
@@ -306,7 +316,7 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
     pub fn with_update_plugin<UPB2: UpdatePluginBuilder<SP>>(
         self,
         builder: UPB2,
-    ) -> Setup<SP, SL, UPB2, CPB, TPB> {
+    ) -> Setup<SP, SL, UPB2, CPB, TPB, VTPB> {
         Setup {
             _phantom: self._phantom,
             pre_load: self.pre_load,
@@ -317,6 +327,31 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
             shutdown_signal: self.shutdown_signal,
             lock_priority_policy: self.lock_priority_policy,
             always_accessible_routes: self.always_accessible_routes,
+            build_vehicle_topology_plugin: self.build_vehicle_topology_plugin,
+        }
+    }
+
+    /// Replaces the default vehicle topology (`networkreset`) plugin.
+    ///
+    /// The factory is invoked after the communication runtime, topology reset handle,
+    /// and lock provider are ready. Use
+    /// [`vehicle_topology_plugin_fn`](cda_plugin_vehicle_topology::vehicle_topology_plugin_fn)
+    /// to wrap an async closure, or implement [`VehicleTopologyPluginBuilder`].
+    pub fn with_vehicle_topology_plugin<VTPB2: VehicleTopologyPluginBuilder>(
+        self,
+        builder: VTPB2,
+    ) -> Setup<SP, SL, UPB, CPB, TPB, VTPB2> {
+        Setup {
+            _phantom: self._phantom,
+            pre_load: self.pre_load,
+            build_update_plugin: self.build_update_plugin,
+            build_communication_plugin: self.build_communication_plugin,
+            build_topology_plugin: self.build_topology_plugin,
+            initialize_tracing: self.initialize_tracing,
+            shutdown_signal: self.shutdown_signal,
+            lock_priority_policy: self.lock_priority_policy,
+            always_accessible_routes: self.always_accessible_routes,
+            build_vehicle_topology_plugin: builder,
         }
     }
 
@@ -326,7 +361,7 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
     pub fn with_communication_plugin<CPB2: CommunicationPluginBuilder>(
         self,
         plugin: CPB2,
-    ) -> Setup<SP, SL, UPB, CPB2, TPB> {
+    ) -> Setup<SP, SL, UPB, CPB2, TPB, VTPB> {
         Setup {
             _phantom: self._phantom,
             pre_load: self.pre_load,
@@ -337,6 +372,7 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
             shutdown_signal: self.shutdown_signal,
             lock_priority_policy: self.lock_priority_policy,
             always_accessible_routes: self.always_accessible_routes,
+            build_vehicle_topology_plugin: self.build_vehicle_topology_plugin,
         }
     }
 
@@ -348,7 +384,7 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
     pub fn with_topology_plugin<TPB2: TopologyPluginBuilder>(
         self,
         plugin: TPB2,
-    ) -> Setup<SP, SL, UPB, CPB, TPB2> {
+    ) -> Setup<SP, SL, UPB, CPB, TPB2, VTPB> {
         Setup {
             _phantom: self._phantom,
             pre_load: self.pre_load,
@@ -359,6 +395,7 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
             shutdown_signal: self.shutdown_signal,
             lock_priority_policy: self.lock_priority_policy,
             always_accessible_routes: self.always_accessible_routes,
+            build_vehicle_topology_plugin: self.build_vehicle_topology_plugin,
         }
     }
 
@@ -387,6 +424,8 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
     /// Each route is a path prefix matched at segment boundaries, not an exact path (see
     /// [`HttpRouteMatcher`]): `/x-vendor/version` also exempts `/x-vendor/version/history`,
     /// but not `/x-vendor/version-info`.
+    /// For routes under the SOVD API, the prefix must include the configured
+    /// `sovd_api.base_path`.
     ///
     /// Repeated calls extend the list. The routes are validated when the CDA starts; an
     /// empty or relative prefix, or a route without methods, aborts the startup.
@@ -396,7 +435,7 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
     ///
     /// let setup = Setup::<MySecurityPlugin, MySecurityLoader>::new()
     ///     .with_always_accessible_routes([HttpRouteMatcher::new(
-    ///         "/vehicle/v15/apps/sovd2uds/x-vendor/version",
+    ///         "/sovd/v1/apps/sovd2uds/x-vendor/version",
     ///         vec![HttpMethod::GET],
     ///     )]);
     /// ```
@@ -407,6 +446,24 @@ impl<SP: SecurityPlugin, SL: SecurityPluginLoader, UPB, CPB, TPB> Setup<SP, SL, 
     ) -> Self {
         self.always_accessible_routes.extend(routes);
         self
+    }
+}
+
+/// Settings the communication runtime is built with.
+struct CommunicationPolicy {
+    init_mode: CommunicationInitMode,
+    variant_detection: VariantDetectionMode,
+    /// The retry hint of requests deferred while communication starts.
+    retry_after: Duration,
+}
+
+impl From<&Configuration> for CommunicationPolicy {
+    fn from(config: &Configuration) -> Self {
+        Self {
+            init_mode: config.communication.init_mode,
+            variant_detection: config.communication.variant_detection,
+            retry_after: config.deferred_retry_after(),
+        }
     }
 }
 
@@ -422,9 +479,7 @@ async fn build_communication_runtime_and_access<SP, CPB>(
         DiagnosticTransportRouter<DoipDiagGateway<EcuManager<SP>>, CanDiagGateway>,
     >,
     communication_plugin: CPB,
-    init_mode: CommunicationInitMode,
-    variant_detection: VariantDetectionMode,
-    retry_after: Duration,
+    policy: CommunicationPolicy,
     http_protections: &HttpProtectionRegistry,
 ) -> Result<(CommunicationRuntime, Arc<dyn CommunicationAccess>), AppError>
 where
@@ -441,15 +496,17 @@ where
     let communication_runtime = build_communication_runtime(
         communication_plugin,
         transport_control,
-        init_mode,
-        variant_detection,
+        policy.init_mode,
+        policy.variant_detection,
     )
     .await
     .map_err(|error| AppError::InitializationFailed(error.to_string()))?;
 
-    let communication_access: Arc<dyn CommunicationAccess> = Arc::new(
-        CommunicationAccessView::new(Arc::clone(&communication_runtime.plugin), retry_after),
-    );
+    let communication_access: Arc<dyn CommunicationAccess> =
+        Arc::new(CommunicationAccessView::new(
+            Arc::clone(&communication_runtime.plugin),
+            policy.retry_after,
+        ));
 
     Ok((communication_runtime, communication_access))
 }
@@ -548,6 +605,57 @@ where
     Ok(())
 }
 
+/// The direct-connect view of `gateway`, if `doip.direct_connect_enabled` is set.
+#[cfg(feature = "doip-direct-connect")]
+fn doip_connect_view<
+    G: cda_interfaces::communication_control::TransportControl + cda_interfaces::Shutdown,
+>(
+    enabled: bool,
+    gateway: &ComponentSlot<G>,
+) -> Option<Arc<dyn DoipConnect>> {
+    enabled.then(|| gateway.doip_connect())
+}
+
+/// Without the `doip-direct-connect` feature there is no direct-connect view.
+#[cfg(not(feature = "doip-direct-connect"))]
+fn doip_connect_view<
+    G: cda_interfaces::communication_control::TransportControl + cda_interfaces::Shutdown,
+>(
+    enabled: bool,
+    _gateway: &ComponentSlot<G>,
+) -> Option<Arc<dyn DoipConnect>> {
+    if enabled {
+        tracing::error!(
+            "doip.direct_connect_enabled is set, but this build lacks the `doip-direct-connect` \
+             feature; direct connect is unavailable"
+        );
+    }
+    None
+}
+
+/// Builds the vehicle topology plugin (a vendor builder takes precedence) and
+/// mounts its routes.
+async fn add_topology_routes<SL: SecurityPluginLoader, B: VehicleTopologyPluginBuilder>(
+    ws: &ApplicationState,
+    deps: VehicleTopologyDeps,
+    build: B,
+    lock_provider: &Arc<cda_sovd::SovdLockStateProvider>,
+    update_retry_after: Duration,
+) -> Result<(), AppError> {
+    let plugin = build
+        .build(deps)
+        .await
+        .map_err(|error| AppError::InitializationFailed(error.to_string()))?;
+    cda_sovd::add_vehicle_topology_routes::<SL>(
+        &ws.dynamic_router,
+        Arc::new(plugin),
+        Arc::clone(lock_provider),
+        update_retry_after,
+    )
+    .await;
+    Ok(())
+}
+
 /// Registers all SOVD routes, the runtime-update plugin, `OpenAPI` routes, and the update guard.
 ///
 /// This is called after vehicle data has been loaded. The `build_update_plugin` optional
@@ -556,7 +664,7 @@ where
     clippy::too_many_arguments,
     reason = "Each argument is an independent startup dependency, a struct would only wrap them"
 )]
-pub(crate) async fn setup_runtime_routes<SP, SL, UPB, CPB>(
+pub(crate) async fn setup_runtime_routes<SP, SL, UPB, CPB, VTPB>(
     config: Configuration,
     vehicle_data: VehicleData<SP>,
     ws: &ApplicationState,
@@ -565,12 +673,14 @@ pub(crate) async fn setup_runtime_routes<SP, SL, UPB, CPB>(
     storage: Arc<LocalStorage>,
     http_protections: HttpProtectionRegistry,
     topology: Arc<dyn TopologyPlugin>,
+    build_vehicle_topology_plugin: VTPB,
 ) -> Result<CommunicationRuntime, AppError>
 where
     SP: SecurityPlugin,
     SL: SecurityPluginLoader,
     UPB: UpdatePluginBuilder<SP>,
     CPB: CommunicationPluginBuilder,
+    VTPB: VehicleTopologyPluginBuilder,
 {
     let flash_files_path = config.flash_files_path.clone();
     let flash_functional_class_default = config.flash_functional_class_default.clone();
@@ -579,8 +689,6 @@ where
 
     let runtime_update_config = config.runtime_update_config.clone();
     let update_retry_after = Duration::from_secs(runtime_update_config.retry_after_seconds);
-    let communication_retry_after =
-        Duration::from_secs(config.communication.deferred_retry_after_seconds);
     let post_update_mode = config.communication.post_update_mode.clone();
 
     let lock_provider: Arc<cda_sovd::SovdLockStateProvider> = Arc::new(
@@ -589,29 +697,13 @@ where
 
     let shutdown_signal = cda_interfaces::shutdown_signal(ws.shutdown_signal.clone());
     let gateway = vehicle_data.diagnostic_gateway.clone();
-    #[cfg(feature = "doip-direct-connect")]
-    let doip_connect = config
-        .doip
-        .direct_connect_enabled
-        .then(|| gateway.doip_connect());
-    #[cfg(not(feature = "doip-direct-connect"))]
-    let doip_connect: Option<Arc<dyn DoipConnect>> = {
-        if config.doip.direct_connect_enabled {
-            tracing::error!(
-                "doip.direct_connect_enabled is set, but this build lacks the \
-                 `doip-direct-connect` feature; direct connect is unavailable"
-            );
-        }
-        None
-    };
+    let doip_connect = doip_connect_view(config.doip.direct_connect_enabled, &gateway);
 
     let (communication_runtime, communication_access) = build_communication_runtime_and_access(
         ws,
         vehicle_data.diagnostic_gateway.clone(),
         communication_plugin,
-        config.communication.init_mode,
-        config.communication.variant_detection,
-        communication_retry_after,
+        CommunicationPolicy::from(&config),
         &http_protections,
     )
     .await?;
@@ -625,7 +717,6 @@ where
         Arc::clone(&communication_access),
     );
     let uds_manager = ComponentSlot::new(components.uds_manager);
-    let file_managers = components.file_managers;
 
     register_communication_hooks(&plugin, &uds_manager).await?;
     let topology_source: Arc<dyn TopologySource> = Arc::new(UdsTopologySource {
@@ -637,9 +728,10 @@ where
         Arc::new(CommunicationDisableView::new(Arc::clone(&plugin)));
 
     // Routes are published only after the plugin, initializers, and narrow views are ready.
-    let vehicle_route_handle = cda_sovd::add_vehicle_routes::<_, _, SL>(
+    let vehicle_route_handle = cda_sovd::add_vehicle_routes::<_, SL>(
         &ws.dynamic_router,
         cda_sovd::VehicleConfig {
+            api_config: config.sovd_api.clone(),
             flash_files_path: config.flash_files_path.clone(),
             flash_functional_class_default: config.flash_functional_class_default.clone(),
             functional_group_config: config.functional_description.clone(),
@@ -647,7 +739,6 @@ where
         },
         cda_sovd::VehicleResources {
             ecu_uds: uds_manager.read().await.clone(),
-            file_managers,
             locks: Arc::clone(&vehicle_data.locks),
             communication_access: Arc::clone(&communication_access),
             doip_connect: doip_connect.clone(),
@@ -656,6 +747,30 @@ where
     .await?;
 
     activate_communication_per_init_mode(&plugin, config.communication.init_mode).await?;
+
+    // Mounted after activation: a network reset holding the disable lease would otherwise
+    // make the startup activation fail with DisableLeaseHeld and abort the CDA.
+    let topology_plugin_deps = VehicleTopologyDeps {
+        network_structure_path: config
+            .sovd_api
+            .path(cda_interfaces::topology::NETWORK_STRUCTURE_PATH),
+        network_reset: topology.reset_handle(topology_source),
+        communication_disable: Arc::clone(&communication_disable),
+        clear_resumes_transport: matches!(
+            config.communication.init_mode,
+            CommunicationInitMode::Always | CommunicationInitMode::WhenNotPersisted
+        ),
+        http_protections: http_protections.clone(),
+        rediscovery_timeout: config.network_reset_rediscovery_timeout(),
+    };
+    add_topology_routes::<SL, _>(
+        ws,
+        topology_plugin_deps,
+        build_vehicle_topology_plugin,
+        &lock_provider,
+        update_retry_after,
+    )
+    .await?;
 
     let infra = CdaRuntime {
         config: Arc::new(RwLock::new(config)),
@@ -876,6 +991,32 @@ mod tests {
     }
 
     #[test]
+    fn vehicle_topology_builder_survives_plugin_chaining() {
+        use cda_plugin_vehicle_topology::{
+            DefaultVehicleTopologyPlugin, vehicle_topology_plugin_fn,
+        };
+
+        fn assert_builder<B: VehicleTopologyPluginBuilder>(_: B) {}
+
+        let builder = vehicle_topology_plugin_fn(|deps| async move {
+            Ok::<_, std::convert::Infallible>(DefaultVehicleTopologyPlugin::new(deps))
+        });
+        let update = update_plugin_fn(|_infra: CdaRuntime<DefaultSecurityPluginData>| async {
+            Ok(NoOpPlugin)
+        });
+        let setup = TestSetup::new()
+            .with_vehicle_topology_plugin(builder)
+            .with_update_plugin(update)
+            .with_communication_plugin(DefaultCommunicationPluginBuilder)
+            .with_topology_plugin(DefaultTopologyPluginBuilder)
+            .with_preload(|_| async { Ok(()) });
+
+        assert_builder(setup.build_vehicle_topology_plugin);
+        assert!(setup.build_update_plugin.is_some());
+        assert!(setup.pre_load.is_some());
+    }
+
+    #[test]
     fn chaining_preload_then_plugin_retains_both() {
         let builder: UpdatePluginFn<_> =
             update_plugin_fn(|_infra: CdaRuntime<DefaultSecurityPluginData>| async {
@@ -917,10 +1058,8 @@ mod tests {
             update_plugin_fn(|_infra: CdaRuntime<DefaultSecurityPluginData>| async {
                 Ok(NoOpPlugin)
             });
-        let version = HttpRouteMatcher::new(
-            "/vehicle/v15/apps/sovd2uds/data/version",
-            vec![HttpMethod::GET],
-        );
+        let version =
+            HttpRouteMatcher::new("/sovd/v1/apps/sovd2uds/data/version", vec![HttpMethod::GET]);
         let health = HttpRouteMatcher::new("/health/vendor", vec![HttpMethod::GET]);
 
         let s = TestSetup::new()

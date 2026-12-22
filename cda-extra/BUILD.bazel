@@ -26,7 +26,7 @@ workspace_rust_library(
         "//cda-health:cda_health",
         "//cda-interfaces:cda_interfaces",
     ] + select({
-        "@platforms//os:linux": ["@can_crates//:sd-notify"],
+        "@platforms//os:linux": ["@systemd_crates//:sd-notify"],
         "//conditions:default": [],
     }),
 )

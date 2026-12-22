@@ -21,11 +21,12 @@ use axum::{
 use cda_interfaces::runtime_update_api::{
     LockStateProvider, RuntimeFilesUpdatePlugin, RuntimeUpdateError,
 };
-use sovd_interfaces::error::{ApiErrorResponse, ErrorCode};
+use sovd_interfaces::error::ErrorCode;
 
 use crate::VendorErrorCode;
 
 pub struct RuntimeUpdateRouteState<P, L> {
+    pub api_config: crate::api_config::SovdApiConfig,
     pub plugin: Arc<P>,
     pub vehicle_lock_states: Arc<L>,
     pub retry_after: Duration,
@@ -34,6 +35,7 @@ pub struct RuntimeUpdateRouteState<P, L> {
 impl<P, L> Clone for RuntimeUpdateRouteState<P, L> {
     fn clone(&self) -> Self {
         Self {
+            api_config: self.api_config.clone(),
             plugin: Arc::clone(&self.plugin),
             vehicle_lock_states: Arc::clone(&self.vehicle_lock_states),
             retry_after: self.retry_after,
@@ -59,18 +61,12 @@ impl IntoResponse for DbUpdateErrorResponse {
              error_code: ErrorCode,
              vendor_code: Option<VendorErrorCode>,
              retry_after: Option<Duration>| {
-                let resp = (
+                let resp = crate::sovd::error::api_error_response(
                     status_code,
-                    Json(ApiErrorResponse {
-                        message: self.error.to_string(),
-                        error_code,
-                        vendor_code,
-                        parameters: None,
-                        error_source: None,
-                        schema: None,
-                    }),
-                )
-                    .into_response();
+                    error_code,
+                    vendor_code,
+                    self.error.to_string(),
+                );
 
                 crate::sovd::with_retry_after(resp, retry_after)
             };
@@ -79,7 +75,7 @@ impl IntoResponse for DbUpdateErrorResponse {
             RuntimeUpdateError::OperationsInProgress(_) | RuntimeUpdateError::LockConflict(_) => {
                 build_api_error_response(
                     StatusCode::CONFLICT,
-                    ErrorCode::PreconditionsNotFulfilled,
+                    ErrorCode::PreconditionNotFulfilled,
                     None,
                     None,
                 )
@@ -157,6 +153,7 @@ fn bulk_data_list_response(
 
 fn bulk_data_created_response(
     host: &str,
+    api_config: &crate::api_config::SovdApiConfig,
     result: cda_interfaces::runtime_update_api::BulkDataCreatedList,
 ) -> Response {
     let Some(first) = result.items.first() else {
@@ -169,7 +166,8 @@ fn bulk_data_created_response(
         .into_response();
     };
     let location = format!(
-        "http://{host}/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-nextupdate/{}",
+        "http://{host}{}/{}",
+        api_config.path("/apps/sovd2uds/bulk-data/runtimefiles-nextupdate"),
         first.id
     );
     (StatusCode::CREATED, [(LOCATION, location)], Json(result)).into_response()
@@ -479,7 +477,7 @@ pub(crate) mod nextupdate {
 
         route_state.plugin.upload(files).await.map_or_else(
             |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
-            |result| super::bulk_data_created_response(&host, result),
+            |result| super::bulk_data_created_response(&host, &route_state.api_config, result),
         )
     }
 
@@ -536,7 +534,7 @@ pub(crate) mod nextupdate {
             .await
             .map_or_else(
                 |e| DbUpdateErrorResponse::new(e, route_state.retry_after).into_response(),
-                |result| super::bulk_data_created_response(&host, result),
+                |result| super::bulk_data_created_response(&host, &route_state.api_config, result),
             )
     }
 
@@ -662,18 +660,9 @@ pub(crate) mod backup {
     }
 }
 
-const RUNTIMEFILES_CURRENT_ROUTE: &str =
-    "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-current";
-const RUNTIMEFILES_NEXTUPDATE_ROUTE: &str =
-    "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-nextupdate";
-const RUNTIMEFILES_BACKUP_ROUTE: &str = "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-backup";
-
-/// The categories served by [`routes`], to be listed by the bulk-data collection.
-pub(crate) const CATEGORY_PATHS: [&str; 3] = [
-    RUNTIMEFILES_CURRENT_ROUTE,
-    RUNTIMEFILES_NEXTUPDATE_ROUTE,
-    RUNTIMEFILES_BACKUP_ROUTE,
-];
+const RUNTIMEFILES_CURRENT_ROUTE: &str = "/apps/sovd2uds/bulk-data/runtimefiles-current";
+const RUNTIMEFILES_NEXTUPDATE_ROUTE: &str = "/apps/sovd2uds/bulk-data/runtimefiles-nextupdate";
+const RUNTIMEFILES_BACKUP_ROUTE: &str = "/apps/sovd2uds/bulk-data/runtimefiles-backup";
 
 pub fn routes<
     S: cda_plugin_security::SecurityPluginLoader,
@@ -682,25 +671,27 @@ pub fn routes<
 >(
     state: RuntimeUpdateRouteState<P, L>,
     upload_limit: usize,
-) -> axum::Router {
-    axum::Router::new()
-        .route(
-            RUNTIMEFILES_CURRENT_ROUTE,
+) -> crate::Routes {
+    crate::Routes::new(aide::axum::ApiRouter::new())
+        .bulk_data(
+            &state.api_config.path(RUNTIMEFILES_CURRENT_ROUTE),
             axum::routing::get(current::get::<P, L>),
         )
-        .route(
-            RUNTIMEFILES_NEXTUPDATE_ROUTE,
+        .bulk_data(
+            &state.api_config.path(RUNTIMEFILES_NEXTUPDATE_ROUTE),
             axum::routing::get(nextupdate::get::<P, L>)
                 .post(nextupdate::post::<P, L>)
                 .layer(axum::extract::DefaultBodyLimit::max(upload_limit))
                 .delete(nextupdate::delete::<P, L>),
         )
         .route(
-            "/vehicle/v15/apps/sovd2uds/bulk-data/runtimefiles-nextupdate/{id}",
+            &state
+                .api_config
+                .path("/apps/sovd2uds/bulk-data/runtimefiles-nextupdate/{id}"),
             axum::routing::delete(nextupdate::id::delete::<P, L>),
         )
-        .route(
-            RUNTIMEFILES_BACKUP_ROUTE,
+        .bulk_data(
+            &state.api_config.path(RUNTIMEFILES_BACKUP_ROUTE),
             axum::routing::get(backup::get::<P, L>).delete(backup::delete::<P, L>),
         )
         .layer(axum::middleware::from_fn(

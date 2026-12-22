@@ -20,9 +20,12 @@ mod background;
 pub(crate) mod can_id;
 pub(crate) mod connection;
 pub mod error;
+mod functional;
 pub mod keepalive;
 mod probe;
 mod rediscovery;
+#[cfg(test)]
+pub(crate) mod test_utils;
 mod topology;
 
 use std::{sync::Arc, time::Duration};
@@ -191,7 +194,7 @@ async fn check_answer_or_report(
         return true;
     }
     tracing::debug!(
-        data = %hex::encode(data),
+        data = %cda_interfaces::util::tracing::UdsHex::new(data),
         request_sid = format_args!("{sent_sid:#04x}"),
         "Dropping response not belonging to the pending request, continue reading"
     );
@@ -370,8 +373,8 @@ impl PhysicalTransport for CanDiagGateway {
             ));
         }
 
-        tracing::debug!(
-            request_data = %hex::encode(&message.data),
+        tracing::trace!(
+            request_data = %cda_interfaces::util::tracing::UdsHex::new(&message.data),
             "Sending CAN message"
         );
 
@@ -527,7 +530,10 @@ impl PhysicalTransport for CanDiagGateway {
         Ok(handle)
     }
 
-    #[tracing::instrument(skip(self, _ecu_db), fields(dlt_context = dlt_ctx!("CAN")))]
+    #[tracing::instrument(
+        skip_all,
+        fields(ecu_name = %ecu_name, dlt_context = dlt_ctx!("CAN"))
+    )]
     async fn ecu_online<E: EcuAddresses>(
         &self,
         ecu_name: &str,
@@ -582,29 +588,24 @@ impl NetworkTopology for CanDiagGateway {
 }
 
 impl FunctionalTransport for CanDiagGateway {
-    fn send_functional(
+    async fn send_functional(
         &self,
         _transmission_params: cda_interfaces::TransmissionParameters,
-        _message: cda_interfaces::ServicePayload,
-        _expected_ecu_logical_addrs: cda_interfaces::HashMap<u16, String>,
-        _timeout: std::time::Duration,
-        _expect_positive_response: bool,
-    ) -> impl Future<
-        Output = Result<
-            cda_interfaces::HashMap<
-                String,
-                Result<cda_interfaces::ServicePayload, DiagServiceError>,
-            >,
-            DiagServiceError,
-        >,
-    > + Send {
-        // CAN functional addressing is not implemented yet, see #417.
-        // Fail the whole request honestly; the UDS layer maps a gateway-level
-        // error to a per-ECU error result, so clients see WHY it failed
-        // instead of every ECU appearing to be offline.
-        std::future::ready(Err(DiagServiceError::RequestNotSupported(
-            "functional addressing is not implemented for the CAN transport".to_owned(),
-        )))
+        message: cda_interfaces::ServicePayload,
+        expected_ecu_logical_addrs: cda_interfaces::HashMap<u16, String>,
+        timeout: std::time::Duration,
+        expect_positive_response: bool,
+    ) -> Result<
+        cda_interfaces::HashMap<String, Result<cda_interfaces::ServicePayload, DiagServiceError>>,
+        DiagServiceError,
+    > {
+        self.send_functional_can(
+            message,
+            expected_ecu_logical_addrs,
+            timeout,
+            expect_positive_response,
+        )
+        .await
     }
 }
 
@@ -854,47 +855,6 @@ impl CanDiagGateway {
 }
 
 #[cfg(test)]
-pub(crate) mod test_utils {
-    use std::sync::Arc;
-
-    use cda_interfaces::CanId;
-
-    use crate::{CanEcuAddressing, CanTopology, config::CanAddressingMode};
-
-    /// Longer than the 15 character interface name limit, so no backend can
-    /// resolve it and opening a socket fails immediately (no daemon connect).
-    pub(crate) const UNOPENABLE_INTERFACE: &str = "cda-test-does-not-exist0";
-
-    /// A topology with one ECU on [`UNOPENABLE_INTERFACE`]: `enable()` fails at
-    /// its socket check before any discovery or bus I/O.
-    pub(crate) fn unopenable_interface_topology() -> CanTopology {
-        shared_topology(vec![(
-            "ecu1",
-            CanEcuAddressing::new(
-                "ecu1".to_owned(),
-                UNOPENABLE_INTERFACE.to_owned(),
-                CanId::try_from(0x700).expect("valid test CAN ID"),
-                CanId::try_from(0x708).expect("valid test CAN ID"),
-                CanAddressingMode::Standard,
-            ),
-        )])
-    }
-
-    pub(crate) fn shared_topology(connections: Vec<(&str, CanEcuAddressing)>) -> CanTopology {
-        let connections = connections
-            .into_iter()
-            .map(|(name, addressing)| (name.to_lowercase(), Arc::new(addressing)))
-            .collect();
-        CanTopology::new(
-            connections,
-            cda_interfaces::HashMap::default(),
-            cda_interfaces::HashMap::default(),
-            cda_interfaces::CanId::try_from(0x7DF).expect("valid test CAN ID"),
-        )
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use cda_interfaces::{CanId, HashMap};
 
@@ -1099,6 +1059,7 @@ mod tests {
                     timeout_ack: Duration::from_millis(100),
                     ecu_name: "ecu1".to_owned(),
                     repeat_request_count_transmission: 0,
+                    transport: None,
                 },
                 ServicePayload {
                     data: vec![0x3E, 0x00],

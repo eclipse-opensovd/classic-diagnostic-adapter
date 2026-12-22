@@ -39,6 +39,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         self.runtime_state.publish_variant_state(variant_state);
         self.db_cache.reset().await;
         self.diag_database.unload();
+        self.embedded_files.request_release();
     }
 }
 
@@ -49,7 +50,6 @@ impl<S: SecurityPlugin> VariantDetection for EcuManager<S> {
     }
 
     #[tracing::instrument(
-        target = "variant detection check",
         skip(self, service_responses),
         fields(
             ecu_name = self.ecu_name,

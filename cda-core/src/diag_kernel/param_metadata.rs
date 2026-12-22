@@ -27,11 +27,13 @@ use cda_interfaces::{
 /// Byte layout of the raw data returned for a positive response.
 ///
 /// `data_offset` is the first DATA parameter position. `fixed_data_size` is
-/// `None` when the response has a variable or unresolved layout.
+/// `None` when the response has a variable or unresolved layout. `min_data_size`
+/// covers the extents of parameters whose positions and lengths are known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RawResponseLayout {
     pub(crate) data_offset: u32,
     pub(crate) fixed_data_size: Option<usize>,
+    pub(crate) min_data_size: usize,
 }
 
 /// Returns a parameter's fixed encoded size when its coded length is known.
@@ -121,13 +123,11 @@ fn raw_response_layout_from_parameters(
     };
 
     let mut data_end = data_offset;
+    let mut fully_resolved = true;
     for (index, (_, byte_position, byte_size)) in layout.iter().enumerate() {
         let Some(byte_position) = byte_position else {
             if index >= data_index {
-                return Ok(Some(RawResponseLayout {
-                    data_offset,
-                    fixed_data_size: None,
-                }));
+                fully_resolved = false;
             }
             continue;
         };
@@ -135,10 +135,8 @@ fn raw_response_layout_from_parameters(
             continue;
         }
         let Some(byte_size) = byte_size else {
-            return Ok(Some(RawResponseLayout {
-                data_offset,
-                fixed_data_size: None,
-            }));
+            fully_resolved = false;
+            continue;
         };
         let Some(parameter_end) = byte_position.checked_add(*byte_size) else {
             return Err(DiagServiceError::InvalidDatabase(
@@ -153,12 +151,13 @@ fn raw_response_layout_from_parameters(
             "Diagnostic data ends before its DATA parameter".to_owned(),
         )
     })?;
-    let fixed_data_size = usize::try_from(data_size).map_err(|_| {
+    let min_data_size = usize::try_from(data_size).map_err(|_| {
         DiagServiceError::InvalidDatabase("Diagnostic data size does not fit in usize".to_owned())
     })?;
     Ok(Some(RawResponseLayout {
         data_offset,
-        fixed_data_size: Some(fixed_data_size),
+        fixed_data_size: fully_resolved.then_some(min_data_size),
+        min_data_size,
     }))
 }
 
@@ -612,6 +611,7 @@ mod tests {
             Ok(Some(RawResponseLayout {
                 data_offset: 2,
                 fixed_data_size: Some(3),
+                min_data_size: 3,
             }))
         );
     }
@@ -627,6 +627,7 @@ mod tests {
             Ok(Some(RawResponseLayout {
                 data_offset: 1,
                 fixed_data_size: None,
+                min_data_size: 1,
             }))
         );
         assert_eq!(

@@ -22,11 +22,11 @@ use cda_plugin_security::SecurityPlugin;
 use super::ecumanager::EcuManager;
 
 impl<S: SecurityPlugin> DiagCommLookup for EcuManager<S> {
-    #[tracing::instrument(skip(self),
+    #[tracing::instrument(skip_all,
         fields(
             ecu_name = self.ecu_name,
             dlt_context = dlt_ctx!("CORE"),
-            job_name
+            job_name = %job_name
         )
     )]
     fn lookup_single_ecu_job(&self, job_name: &str) -> Result<single_ecu::Job, DiagServiceError> {

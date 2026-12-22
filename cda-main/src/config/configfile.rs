@@ -11,6 +11,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use std::time::Duration;
+
 // `CanConfig` is always available: the `config` module of cda-comm-can is not
 // gated on the `can` feature, only the SocketCAN transport code is. This keeps
 // the configuration schema (and all public function signatures that mention
@@ -76,6 +78,9 @@ impl StrictConfig {
 pub struct Configuration {
     /// SOVD HTTP server settings.
     pub server: ServerConfig,
+    /// SOVD API surface settings.
+    #[serde(default)]
+    pub sovd_api: cda_sovd::api_config::SovdApiConfig,
     /// `DoIP` (Diagnostics over IP) transport layer settings.
     pub doip: DoipConfig,
     /// Optional CAN bus transport configuration.
@@ -311,6 +316,7 @@ impl Default for Configuration {
             flash_files_path: ".".to_owned(),
             flash_functional_class_default: "flash_download_upload".to_owned(),
             server: ServerConfig::default(),
+            sovd_api: cda_sovd::api_config::SovdApiConfig::default(),
             #[cfg(feature = "health")]
             health: cda_health::config::HealthConfig::default(),
             doip: DoipConfig {
@@ -357,6 +363,16 @@ impl Default for Configuration {
 }
 
 impl Configuration {
+    /// The retry hint of requests refused while communication is deferred.
+    pub(crate) fn deferred_retry_after(&self) -> Duration {
+        Duration::from_secs(self.communication.deferred_retry_after_seconds)
+    }
+
+    /// The upper bound of each `networkreset` rediscovery wait.
+    pub(crate) fn network_reset_rediscovery_timeout(&self) -> Duration {
+        Duration::from_secs(self.communication.network_reset_rediscovery_timeout_seconds)
+    }
+
     /// A CDA without any transport cannot talk to a single ECU; refuse to
     /// start instead of serving a healthy-looking API that can do nothing.
     fn validate_transport_presence(&self) -> Result<(), ConfigSanityError> {
@@ -441,6 +457,15 @@ impl Configuration {
                 // ECU may get its CAN addressing from the MDD com-params,
                 // which the config layer cannot see.
                 TransportType::Can => {}
+                TransportType::KLine => {
+                    return Err(ConfigSanityError::InvalidValue {
+                        field: "can.transport_overrides".to_owned(),
+                        reason: format!(
+                            "Pins ECU '{}' to K-Line, but K-Line transport is not supported yet",
+                            transport_override.ecu_name
+                        ),
+                    });
+                }
                 TransportType::DoIP => {
                     if !self.doip.enabled {
                         return Err(ConfigSanityError::InvalidValue {
@@ -467,6 +492,29 @@ impl Configuration {
             });
         }
         Ok(())
+    }
+
+    /// A zero bound would fail every `networkreset` rediscovery before it could
+    /// bring communication up. A bound that cannot be added to the current time
+    /// cannot be turned into a deadline, so the rediscovery would fail at once.
+    fn validate_network_reset_rediscovery_timeout(&self) -> Result<(), ConfigSanityError> {
+        let field = "communication.network_reset_rediscovery_timeout_seconds";
+        match self.communication.network_reset_rediscovery_timeout_seconds {
+            0 => Err(ConfigSanityError::InvalidValue {
+                field: field.to_owned(),
+                reason: "must be greater than 0".to_owned(),
+            }),
+            _ if std::time::Instant::now()
+                .checked_add(self.network_reset_rediscovery_timeout())
+                .is_none() =>
+            {
+                Err(ConfigSanityError::InvalidValue {
+                    field: field.to_owned(),
+                    reason: "is too large".to_owned(),
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Logs topology settings that are valid but have no effect in
@@ -506,7 +554,9 @@ impl ConfigSanity for Configuration {
         self.validate_transport_overrides()?;
         self.locks.validate_sanity()?;
         self.validate_flash_functional_class_default()?;
+        self.validate_network_reset_rediscovery_timeout()?;
         self.validate_topology();
+        self.sovd_api.validate_sanity()?;
         // Add more checks for Configuration fields here if needed
         Ok(())
     }
@@ -542,6 +592,38 @@ mod tests {
                     if field == "flash_functional_class_default"
             ));
         }
+    }
+
+    #[test]
+    fn zero_network_reset_rediscovery_timeout_is_rejected() {
+        assert!(
+            Configuration::default()
+                .validate_network_reset_rediscovery_timeout()
+                .is_ok()
+        );
+        let mut config = Configuration::default();
+        config
+            .communication
+            .network_reset_rediscovery_timeout_seconds = 0;
+        assert!(matches!(
+            config.validate_sanity(),
+            Err(ConfigSanityError::InvalidValue { field, .. })
+                if field == "communication.network_reset_rediscovery_timeout_seconds"
+        ));
+    }
+
+    #[test]
+    fn unrepresentable_network_reset_rediscovery_timeout_is_rejected() {
+        let mut config = Configuration::default();
+        config
+            .communication
+            .network_reset_rediscovery_timeout_seconds = u64::MAX;
+        assert!(matches!(
+            config.validate_sanity(),
+            Err(ConfigSanityError::InvalidValue { field, reason })
+                if field == "communication.network_reset_rediscovery_timeout_seconds"
+                    && reason == "is too large"
+        ));
     }
 
     #[tokio::test]
@@ -583,6 +665,7 @@ priority_policy_timeout_ms = 750
 priority_policy_stale_retries = 2
 priority_lifecycle_timeout_ms = 500
 priority_lifecycle_queue_capacity = 32
+max_lock_expiration_secs = 3600
 
 "#;
 
@@ -635,6 +718,7 @@ priority_lifecycle_queue_capacity = 32
         assert_eq!(config.locks.priority_policy_stale_retries, 2);
         assert_eq!(config.locks.priority_lifecycle_timeout_ms, 500);
         assert_eq!(config.locks.priority_lifecycle_queue_capacity, 32);
+        assert_eq!(config.locks.max_lock_expiration_secs, 3600);
 
         assert_eq!(
             config
@@ -803,6 +887,25 @@ address = "127.0.0.1"
     }
 
     #[test]
+    fn a_kline_pin_is_rejected_as_not_supported_yet() {
+        let config = Configuration {
+            can: Some(CanConfig {
+                transport_overrides: vec![TransportOverride {
+                    ecu_name: "ECU_K".to_owned(),
+                    transport: TransportType::KLine,
+                }],
+                ..CanConfig::default()
+            }),
+            ..Configuration::default()
+        };
+        assert!(matches!(
+            config.validate_transport_overrides(),
+            Err(ConfigSanityError::InvalidValue { field, reason })
+                if field == "can.transport_overrides" && reason.ends_with("not supported yet")
+        ));
+    }
+
+    #[test]
     fn zero_priority_lifecycle_timeout_is_rejected() {
         assert_invalid_lock_config(
             |config| config.locks.priority_lifecycle_timeout_ms = 0,
@@ -815,6 +918,14 @@ address = "127.0.0.1"
         assert_invalid_lock_config(
             |config| config.locks.priority_lifecycle_queue_capacity = 0,
             "locks.priority_lifecycle_queue_capacity",
+        );
+    }
+
+    #[test]
+    fn zero_max_lock_expiration_is_rejected() {
+        assert_invalid_lock_config(
+            |config| config.locks.max_lock_expiration_secs = 0,
+            "locks.max_lock_expiration_secs",
         );
     }
 
@@ -1152,11 +1263,18 @@ parameter_validation = true
             !defaults.communication.topology.ecu_list_persistence.enabled,
             "ECU list persistence must be disabled by default"
         );
+        assert_eq!(
+            defaults
+                .communication
+                .network_reset_rediscovery_timeout_seconds,
+            60
+        );
 
         for init_mode in ["OnDemand", "Disabled"] {
             let config_str = format!(
                 "[communication]\ninit_mode = \"{init_mode}\"\npost_update_mode = \
-                 \"Deferred\"\ndeferred_retry_after_seconds = 7\n"
+                 \"Deferred\"\ndeferred_retry_after_seconds = \
+                 7\nnetwork_reset_rediscovery_timeout_seconds = 42\n"
             );
             let config: Configuration =
                 Figment::from(Serialized::defaults(Configuration::default()))
@@ -1175,6 +1293,12 @@ parameter_validation = true
                 PostUpdateCommunicationMode::Deferred
             );
             assert_eq!(config.communication.deferred_retry_after_seconds, 7);
+            assert_eq!(
+                config
+                    .communication
+                    .network_reset_rediscovery_timeout_seconds,
+                42
+            );
         }
     }
 }

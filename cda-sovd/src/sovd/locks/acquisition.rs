@@ -133,7 +133,7 @@ pub(super) async fn stop_tester_present_unless_needed<T: UdsEcu>(
         .read_store(|store| store.state.tester_present_needed(&type_))
         .await
     {
-        tracing::info!(
+        tracing::debug!(
             ?type_,
             "Tester present still needed by an active lock; handing it over"
         );
@@ -142,6 +142,6 @@ pub(super) async fn stop_tester_present_unless_needed<T: UdsEcu>(
     if let Err(e) = uds.stop_tester_present(type_).await {
         tracing::error!("Failed to stop tester present for lock cleanup: {e}");
     } else {
-        tracing::info!("Tester present stopped for lock cleanup");
+        tracing::debug!("Tester present stopped for lock cleanup");
     }
 }

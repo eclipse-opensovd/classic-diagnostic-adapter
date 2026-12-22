@@ -218,6 +218,8 @@ data class SimpleInterceptorDto(
     val delayMs: Long? = null,
     val pendingResponses: Int? = null,
     val pendingIntervalMs: Long? = null,
+    val precedingResponses: List<String>? = null,
+    val precedingIntervalMs: Long? = null,
 )
 
 private const val NRC_RESPONSE_PENDING: Byte = 0x78
@@ -292,6 +294,10 @@ fun Route.addInterceptorRoutes() {
                         request.respond(pending)
                         Thread.sleep(interval)
                     }
+                }
+                dto.precedingResponses?.forEach { preceding ->
+                    Thread.sleep(dto.precedingIntervalMs ?: DEFAULT_PENDING_INTERVAL_MS)
+                    request.respond(preceding.replace(" ", "").decodeHex())
                 }
                 val response = dto.response
                 if (response == null) {

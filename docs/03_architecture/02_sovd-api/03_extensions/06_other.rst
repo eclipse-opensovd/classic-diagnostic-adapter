@@ -27,6 +27,9 @@ ECU Variant Detection
 
     A PUT on the path ``/components/{ecuName}`` must trigger a variant detection
 
+    The request needs a valid token and write access to the ECU: the caller must hold a vehicle, ECU or
+    functional group lock that covers the ECU, and no other client may hold one. Variant detection sends UDS
+    requests and changes the ECU state other clients rely on, so it is treated like any other ECU write.
     .. uml:: /03_architecture/02_sovd-api/03_extensions/images/ecu_variant_detection.puml
 
 Binary Encoding

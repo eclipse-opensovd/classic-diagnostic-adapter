@@ -40,18 +40,22 @@ pub(crate) struct ExecutionParams<'a, S, R: ?Sized, T, L> {
     pub(crate) communication_access: &'a Arc<dyn CommunicationAccess>,
     pub(crate) http_protections: &'a HttpProtectionRegistry,
     pub(crate) update_retry_after: Duration,
+    pub(crate) api_config: cda_sovd::api_config::SovdApiConfig,
     pub(crate) post_update_mode: PostUpdateCommunicationMode,
     pub(crate) mdd_decompress: bool,
     pub(crate) lock_state_provider: &'a L,
 }
 
-fn http_protection_config_for_update(retry_after: Duration) -> HttpProtectionConfig {
+fn http_protection_config_for_update(
+    retry_after: Duration,
+    api_config: &cda_sovd::api_config::SovdApiConfig,
+) -> HttpProtectionConfig {
     HttpProtectionConfig::new(
         HttpProtectionReason::UpdateInProgress,
         HttpStatusCode::CONFLICT,
         "Update in progress",
     )
-    .with_exempt_routes(cda_sovd::routes_accessible_during_update())
+    .with_exempt_routes(cda_sovd::routes_accessible_during_update(api_config))
     .with_retry_after(retry_after)
 }
 
@@ -96,7 +100,10 @@ async fn acquire_execution_guards<S, R: ?Sized, T, L>(
 ) -> Result<(OwnedHttpProtection, Box<dyn DisableGuard>), RuntimeUpdateError> {
     let protection = params
         .http_protections
-        .protect(http_protection_config_for_update(params.update_retry_after))
+        .protect(http_protection_config_for_update(
+            params.update_retry_after,
+            &params.api_config,
+        ))
         .map_err(|error| {
             // Built in-process, so this is a programming error. Refuse the
             // execution rather than run it unprotected.
@@ -269,9 +276,10 @@ fn spawn_execution<S, R>(
 
         // Only a successful Apply/Rollback defers. A failed update or a Cleanup
         // leaves communication as it found it.
-        let should_defer = result.is_ok()
-            && matches!(mode, ExecutionMode::Apply | ExecutionMode::Rollback)
-            && matches!(post_update_mode, PostUpdateCommunicationMode::Deferred);
+        let successful_update =
+            result.is_ok() && matches!(mode, ExecutionMode::Apply | ExecutionMode::Rollback);
+        let should_defer =
+            successful_update && matches!(post_update_mode, PostUpdateCommunicationMode::Deferred);
         if should_defer {
             drop(disable_lease);
         } else {
@@ -283,12 +291,14 @@ fn spawn_execution<S, R>(
                     "Failed to resume transport after runtime update"
                 );
             }
-            // Releasing only restores what the lease displaced, so an update
-            // started from a deferred runtime comes back deferred. Requesting
-            // the configured end state through `CommunicationAccess` leaves
-            // `init_mode` the final word, and is a no-op when the release
-            // already resumed.
-            communication_access.request_activate(ActivationCause::DisableRelease);
+            if successful_update {
+                // Releasing only restores what the lease displaced, so an update
+                // started from a deferred runtime comes back deferred. Requesting
+                // the configured end state through `CommunicationAccess` leaves
+                // `init_mode` the final word, and is a no-op when the release
+                // already resumed.
+                communication_access.request_activate(ActivationCause::DisableRelease);
+            }
         }
         drop(protection);
 
@@ -372,16 +382,23 @@ mod tests {
     use cda_interfaces::{
         HashMap,
         communication_control::{
-            CommunicationAccess, PostUpdateCommunicationMode, TransportControl, TransportState,
+            CommunicationAccess, CommunicationInitMode, CommunicationState,
+            PostUpdateCommunicationMode, TransportControl, TransportState, VariantDetectionMode,
             error::CommControlError,
         },
         http_protection::registry::{HttpProtectionRegistry, HttpRestrictionGuard},
         runtime_update_api::{ExecutionMode, ExecutionStatus, RuntimeUpdateError, UpdateExecution},
-        storage_api::CollectionName,
+        storage_api::{Collection as _, CollectionName, Storage as _, StorageError},
     };
-    use cda_plugin_communication_management::lifecycle::{
-        communication_disable_for_test, disable::DisableCommunication,
-        enabled_communication_access_for_test,
+    use cda_plugin_communication_management::{
+        lifecycle::{
+            access::CommunicationAccessView,
+            communication_disable_for_test,
+            controller::build_communication_runtime,
+            disable::{CommunicationDisableView, DisableCommunication},
+            enabled_communication_access_for_test,
+        },
+        plugin::default::DefaultCommunicationPluginBuilder,
     };
     use cda_storage::LocalStorage;
     use tokio::sync::RwLock;
@@ -491,6 +508,9 @@ mod tests {
                 communication_disable: &self.communication_disable,
                 http_protections: &self.http_restriction_manager,
                 update_retry_after: Duration::from_secs(1),
+                api_config: cda_sovd::api_config::SovdApiConfig {
+                    base_path: "/sovd/v1".to_owned(),
+                },
                 post_update_mode: PostUpdateCommunicationMode::Enabled,
                 mdd_decompress: false,
                 lock_state_provider: &self.lock_provider,
@@ -535,6 +555,27 @@ mod tests {
             http_restriction_manager: mgr,
             _dir: dir,
         }
+    }
+
+    async fn make_lifecycle_fixture(mode: CommunicationInitMode, enabled: bool) -> TestFixture {
+        let mut f = make_fixture();
+        let runtime = build_communication_runtime(
+            DefaultCommunicationPluginBuilder,
+            Arc::clone(&f.transport) as Arc<dyn TransportControl>,
+            mode,
+            VariantDetectionMode::Never,
+        )
+        .await
+        .unwrap();
+        if enabled {
+            runtime.plugin.trigger_detection().await.unwrap();
+        }
+        f.communication_access = Arc::new(CommunicationAccessView::new(
+            Arc::clone(&runtime.plugin),
+            Duration::from_secs(1),
+        ));
+        f.communication_disable = Arc::new(CommunicationDisableView::new(runtime.plugin));
+        f
     }
 
     async fn poll_until_terminal(
@@ -603,6 +644,208 @@ mod tests {
             TransportState::Disabled
         );
         assert!(!f.http_restriction_manager.is_active());
+    }
+
+    #[tokio::test]
+    async fn cleanup_after_deferred_apply_preserves_disabled_communication_and_cleans_storage() {
+        let f = make_lifecycle_fixture(CommunicationInitMode::OnDemand, true).await;
+        write_test_file(
+            &f.storage,
+            &CollectionName::DiagnosticDatabase,
+            "old.mdd",
+            b"old_data",
+        )
+        .await;
+        write_test_file(
+            &f.storage,
+            &CollectionName::DiagnosticDatabaseNextUpdate,
+            "ecu.mdd",
+            b"mdd_data",
+        )
+        .await;
+        let params = f.params_with_post_update_mode(PostUpdateCommunicationMode::Deferred);
+        let apply_id = super::start_execution(&params, ExecutionMode::Apply)
+            .await
+            .unwrap();
+        assert_eq!(
+            poll_until_terminal(&f.executions, &apply_id).await,
+            ExecutionStatus::Completed
+        );
+        assert_eq!(f.communication_access.state(), CommunicationState::Disabled);
+        assert!(
+            !f.storage
+                .get_collection(&CollectionName::DiagnosticDatabaseBackup)
+                .await
+                .unwrap()
+                .is_empty()
+                .await
+                .unwrap()
+        );
+
+        write_test_file(
+            &f.storage,
+            &CollectionName::DiagnosticDatabaseNextUpdate,
+            "staged.mdd",
+            b"staged_data",
+        )
+        .await;
+        let cleanup_id = super::start_execution(&params, ExecutionMode::Cleanup)
+            .await
+            .unwrap();
+        assert_eq!(
+            poll_until_terminal(&f.executions, &cleanup_id).await,
+            ExecutionStatus::Completed
+        );
+        assert_eq!(f.communication_access.state(), CommunicationState::Disabled);
+        assert_eq!(f.transport.state().await, TransportState::Disabled);
+        assert!(!f.http_restriction_manager.is_active());
+        assert!(
+            super::get_execution_status(&f.executions, &apply_id)
+                .await
+                .is_none()
+        );
+        assert!(matches!(
+            f.storage
+                .get_collection(&CollectionName::DiagnosticDatabaseNextUpdate)
+                .await,
+            Err(StorageError::CollectionNotFound(_))
+        ));
+        assert!(
+            f.storage
+                .get_collection(&CollectionName::DiagnosticDatabaseBackup)
+                .await
+                .unwrap()
+                .is_empty()
+                .await
+                .unwrap()
+        );
+        assert!(
+            !f.storage
+                .get_collection(&CollectionName::DiagnosticDatabase)
+                .await
+                .unwrap()
+                .is_empty()
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_restores_preexisting_communication_state() {
+        for enabled in [false, true] {
+            for post_update_mode in [
+                PostUpdateCommunicationMode::Deferred,
+                PostUpdateCommunicationMode::Enabled,
+            ] {
+                let f = make_lifecycle_fixture(CommunicationInitMode::OnDemand, enabled).await;
+                let params = f.params_with_post_update_mode(post_update_mode);
+                let id = super::start_execution(&params, ExecutionMode::Cleanup)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    poll_until_terminal(&f.executions, &id).await,
+                    ExecutionStatus::Completed
+                );
+                let expected = if enabled {
+                    CommunicationState::Enabled
+                } else {
+                    CommunicationState::Disabled
+                };
+                assert_eq!(f.communication_access.state(), expected);
+                assert!(!f.http_restriction_manager.is_active());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_apply_restores_preexisting_communication_state() {
+        for enabled in [false, true] {
+            for post_update_mode in [
+                PostUpdateCommunicationMode::Deferred,
+                PostUpdateCommunicationMode::Enabled,
+            ] {
+                let f = make_lifecycle_fixture(CommunicationInitMode::OnDemand, enabled).await;
+                write_test_file(
+                    &f.storage,
+                    &CollectionName::DiagnosticDatabaseNextUpdate,
+                    "ecu.mdd",
+                    b"mdd_data",
+                )
+                .await;
+                let failing_reload_handler = Arc::new(crate::test_utils::FailingReloadHandler);
+                let base = f.params_with_post_update_mode(post_update_mode);
+                let params = super::ExecutionParams {
+                    reload_handler: &failing_reload_handler,
+                    storage: base.storage,
+                    security_handler: base.security_handler,
+                    executions: base.executions,
+                    communication_disable: base.communication_disable,
+                    communication_access: base.communication_access,
+                    http_protections: base.http_protections,
+                    update_retry_after: base.update_retry_after,
+                    api_config: base.api_config,
+                    post_update_mode: base.post_update_mode,
+                    mdd_decompress: base.mdd_decompress,
+                    lock_state_provider: base.lock_state_provider,
+                };
+                let id = super::start_execution(&params, ExecutionMode::Apply)
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    poll_until_terminal(&f.executions, &id).await,
+                    ExecutionStatus::Failed(_)
+                ));
+                let expected = if enabled {
+                    CommunicationState::Enabled
+                } else {
+                    CommunicationState::Disabled
+                };
+                assert_eq!(f.communication_access.state(), expected);
+                assert!(!f.http_restriction_manager.is_active());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_enabled_update_activates_only_when_init_mode_allows_it() {
+        for mode in [
+            CommunicationInitMode::OnDemand,
+            CommunicationInitMode::Always,
+            CommunicationInitMode::WhenNotPersisted,
+            CommunicationInitMode::Disabled,
+        ] {
+            for enabled in [false, true] {
+                for execution in [ExecutionMode::Apply, ExecutionMode::Rollback] {
+                    let f = make_lifecycle_fixture(mode, enabled).await;
+                    let collection = match execution {
+                        ExecutionMode::Apply => CollectionName::DiagnosticDatabaseNextUpdate,
+                        ExecutionMode::Rollback => CollectionName::DiagnosticDatabaseBackup,
+                        ExecutionMode::Cleanup => unreachable!(),
+                    };
+                    write_test_file(&f.storage, &collection, "ecu.mdd", b"mdd_data").await;
+                    let id = super::start_execution(&f.params(), execution)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        poll_until_terminal(&f.executions, &id).await,
+                        ExecutionStatus::Completed
+                    );
+                    if mode == CommunicationInitMode::Disabled && !enabled {
+                        assert_eq!(f.communication_access.state(), CommunicationState::Disabled);
+                        assert_eq!(f.transport.state().await, TransportState::Disabled);
+                    } else {
+                        tokio::time::timeout(Duration::from_secs(5), async {
+                            while f.communication_access.state() != CommunicationState::Enabled {
+                                tokio::task::yield_now().await;
+                            }
+                        })
+                        .await
+                        .expect("activation did not complete");
+                        assert_eq!(f.transport.state().await, TransportState::Enabled);
+                    }
+                }
+            }
+        }
     }
 
     /// [[ test~deferred-post-update-rollback, Successful rollback leaves communication disabled in deferred post-update mode, test ]]
@@ -793,6 +1036,7 @@ mod tests {
             communication_disable: &f.communication_disable,
             http_protections: &f.http_restriction_manager,
             update_retry_after: Duration::from_secs(1),
+            api_config: cda_sovd::api_config::SovdApiConfig::default(),
             post_update_mode: PostUpdateCommunicationMode::Enabled,
             mdd_decompress: false,
             lock_state_provider: &f.lock_provider,
@@ -829,6 +1073,7 @@ mod tests {
             communication_disable: &f.communication_disable,
             http_protections: &f.http_restriction_manager,
             update_retry_after: Duration::from_secs(1),
+            api_config: cda_sovd::api_config::SovdApiConfig::default(),
             post_update_mode: PostUpdateCommunicationMode::Enabled,
             mdd_decompress: false,
             lock_state_provider: &f.lock_provider,

@@ -130,11 +130,11 @@ impl CanEcuConnection {
     pub async fn begin_exchange(&self, request: &[u8]) -> Result<CanExchange, CanError> {
         let socket = self.open_socket()?;
 
-        tracing::debug!(
+        tracing::trace!(
             ecu = %self.addressing.ecu_name,
             request_id = %self.addressing.request_id,
             response_id = %self.addressing.response_id,
-            data = %hex::encode(request),
+            data = %cda_interfaces::util::tracing::UdsHex::new(request),
             "Sending CAN request"
         );
 
@@ -147,6 +147,18 @@ impl CanEcuConnection {
 
         Ok(CanExchange {
             socket,
+            ecu_name: self.addressing.ecu_name.clone(),
+        })
+    }
+
+    /// Opens this ECU's ISO-TP socket without sending anything.
+    ///
+    /// Used for CAN functional requests: the request goes out once on the
+    /// functional ID, and this socket receives this ECU's physical answer
+    /// (and sends the flow control on its request ID if it is segmented).
+    pub(crate) fn open_listener(&self) -> Result<CanExchange, CanError> {
+        Ok(CanExchange {
+            socket: self.open_socket()?,
             ecu_name: self.addressing.ecu_name.clone(),
         })
     }
@@ -199,10 +211,9 @@ impl CanExchange {
 
         match read_result {
             Ok(Ok(response_buf)) => {
-                tracing::debug!(
+                tracing::trace!(
                     ecu = %self.ecu_name,
-                    data = %hex::encode(&response_buf),
-                    len = response_buf.len(),
+                    data = %cda_interfaces::util::tracing::UdsHex::new(&response_buf),
                     "Received CAN response"
                 );
                 Ok(response_buf)

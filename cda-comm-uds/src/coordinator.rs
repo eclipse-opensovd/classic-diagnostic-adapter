@@ -59,7 +59,7 @@ impl EcuCoordinator {
                 ecu = %self.ecu_name,
                 dlt_context = dlt_ctx!("UDS"),
                 previous = ?ecu_state.connectivity,
-                "ECU disconnected. Setting connectivity to Offline"
+                "ECU offline"
             );
             let variant_reset = ecu_state.mark_unreachable();
             let variant_state = variant_reset.then(|| ecu_state.variant_state.clone());
@@ -283,7 +283,7 @@ impl Message<ClearServiceStates> for EcuCoordinator {
         _msg: ClearServiceStates,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        tracing::info!(
+        tracing::debug!(
             ecu = %self.ecu_name,
             "Clearing all service states"
         );
@@ -366,7 +366,7 @@ impl Message<EcuConnected> for EcuCoordinator {
             tracing::info!(
                 ecu = %self.ecu_name,
                 dlt_context = dlt_ctx!("UDS"),
-                "ECU connected. Setting connectivity to Online"
+                "ECU online"
             );
             ecu_state.connectivity = Connectivity::Online;
             ecu_state.variant_state = VariantState::NotTested;
@@ -402,7 +402,7 @@ impl Message<EcuResponded> for EcuCoordinator {
             tracing::info!(
                 ecu = %self.ecu_name,
                 dlt_context = dlt_ctx!("UDS"),
-                "Assumed online ECU responded. Setting connectivity to Online"
+                "ECU online, the restored ECU responded"
             );
             ecu_state.connectivity = Connectivity::Online;
         }
@@ -423,7 +423,7 @@ impl Message<SuppressDisconnectHandling> for EcuCoordinator {
         _msg: SuppressDisconnectHandling,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        tracing::debug!(
+        tracing::trace!(
             ecu = %self.ecu_name,
             "Variant detection starting. Suppressing disconnect events"
         );
@@ -442,7 +442,7 @@ impl Message<RestoreDisconnectHandling> for EcuCoordinator {
         _msg: RestoreDisconnectHandling,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        tracing::debug!(
+        tracing::trace!(
             ecu = %self.ecu_name,
             "Variant detection finished. Re-enabling disconnect events"
         );

@@ -29,7 +29,7 @@ use cda_interfaces::{
     DiagServiceError, HashMap, HashMapExtensions, HashSet,
     communication_control::CommunicationError,
     diagservices::{DiagServiceResponse, MappedNRC},
-    file_manager::MddError,
+    mdd_chunks::MddError,
 };
 use serde::{Deserialize, Serialize};
 use serde_qs::axum::QsQueryRejection;
@@ -376,7 +376,7 @@ impl IntoResponse for ErrorWrapper {
             ApiError::Conflict(message) => (
                 StatusCode::CONFLICT,
                 message,
-                ErrorCode::PreconditionsNotFulfilled,
+                ErrorCode::PreconditionNotFulfilled,
                 None,
                 None,
             ),
@@ -466,6 +466,28 @@ impl IntoResponse for ErrorWrapper {
         )
             .into_response()
     }
+}
+
+/// Builds a response with an `ApiErrorResponse` body without parameters,
+/// error source and schema.
+pub(crate) fn api_error_response(
+    status: StatusCode,
+    error_code: ErrorCode,
+    vendor_code: Option<VendorErrorCode>,
+    message: String,
+) -> Response {
+    (
+        status,
+        Json(ApiErrorResponse::<VendorErrorCode> {
+            message,
+            error_code,
+            vendor_code,
+            parameters: None,
+            error_source: None,
+            schema: None,
+        }),
+    )
+        .into_response()
 }
 
 fn error_response_schema(include_schema: bool) -> Option<schemars::Schema> {

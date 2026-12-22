@@ -14,7 +14,7 @@
 use aide::{
     openapi::{
         Contact, Header, HeaderStyle, License, MediaType, ParameterSchemaOrContent, ReferenceOr,
-        SchemaObject, Server, Tag,
+        SchemaObject, Server, StatusCode, Tag,
     },
     transform::{TransformOpenApi, TransformOperation, TransformPathItem, TransformResponse},
 };
@@ -50,27 +50,57 @@ pub(crate) fn lock_created_example() -> sovd_interfaces::locking::post_put::Resp
     }
 }
 
+/// Documents a `Location` header with the URI of a created resource.
+pub(crate) fn location_header(description: &str, example: &str) -> ReferenceOr<Header> {
+    response_header(
+        description,
+        true,
+        schemars::json_schema!({ "type": "string", "format": "uri-reference" }),
+        serde_json::json!(example),
+    )
+}
+
+/// Documents a `Retry-After` header with the delay in seconds.
+pub(crate) fn retry_after_header() -> ReferenceOr<Header> {
+    response_header(
+        "Seconds after which the request may be retried.",
+        false,
+        schemars::json_schema!({ "type": "integer", "minimum": 0 }),
+        serde_json::json!(5),
+    )
+}
+
+fn response_header(
+    description: &str,
+    required: bool,
+    schema: schemars::Schema,
+    example: serde_json::Value,
+) -> ReferenceOr<Header> {
+    ReferenceOr::Item(Header {
+        description: Some(description.to_owned()),
+        style: HeaderStyle::Simple,
+        required,
+        deprecated: None,
+        format: ParameterSchemaOrContent::Schema(SchemaObject {
+            json_schema: schema,
+            external_docs: None,
+            example: Some(example),
+        }),
+        example: None,
+        examples: IndexMap::default(),
+        extensions: IndexMap::default(),
+    })
+}
+
 pub(crate) fn lock_created_response<T>(
     mut response: TransformResponse<'_, T>,
 ) -> TransformResponse<'_, T> {
     response.inner().headers.insert(
         "Location".to_owned(),
-        ReferenceOr::Item(Header {
-            description: Some("URI of the created lock resource.".to_owned()),
-            style: HeaderStyle::Simple,
-            required: true,
-            deprecated: None,
-            format: ParameterSchemaOrContent::Schema(SchemaObject {
-                json_schema: schemars::json_schema!({ "type": "string", "format": "uri-reference" }),
-                external_docs: None,
-                example: Some(serde_json::json!(
-                    "/vehicle/v15/locks/550e8400-e29b-41d4-a716-446655440000"
-                )),
-            }),
-            example: None,
-            examples: IndexMap::default(),
-            extensions: IndexMap::default(),
-        }),
+        location_header(
+            "URI of the created lock resource.",
+            "/sovd/v1/locks/550e8400-e29b-41d4-a716-446655440000",
+        ),
     );
     response
 }
@@ -317,7 +347,7 @@ pub(crate) fn error_conflict(op: TransformOperation) -> TransformOperation {
         res.description("Conflict: The preconditions to execute the method are not fulfilled.")
             .example(ApiErrorResponse {
                 message: "Conflict".to_string(),
-                error_code: sovd_interfaces::error::ErrorCode::PreconditionsNotFulfilled,
+                error_code: sovd_interfaces::error::ErrorCode::PreconditionNotFulfilled,
                 vendor_code: None,
                 parameters: None,
                 error_source: None,
@@ -327,6 +357,35 @@ pub(crate) fn error_conflict(op: TransformOperation) -> TransformOperation {
 }
 
 /// Documents lock and update-guard failures shared by diagnostic routes.
+/// Documents the configured maximum `lock_expiration` in the request body of a lock
+/// operation (ISO 17978-3 Table 240: the capability description defines the maximum
+/// expiration time).
+///
+/// The request schema is shared by all lock routes, so the maximum is added next to a
+/// reference to it instead of changing the shared schema.
+pub(crate) fn lock_expiration_maximum(
+    mut op: TransformOperation,
+    max_lock_expiration_secs: u64,
+) -> TransformOperation {
+    if let Some(schema) = op
+        .inner_mut()
+        .request_body
+        .as_mut()
+        .and_then(ReferenceOr::as_item_mut)
+        .and_then(|body| body.content.get_mut("application/json"))
+        .and_then(|media| media.schema.as_mut())
+    {
+        let request = std::mem::take(&mut schema.json_schema);
+        schema.json_schema = schemars::json_schema!({
+            "allOf": [request],
+            "properties": {
+                "lock_expiration": { "maximum": max_lock_expiration_secs }
+            }
+        });
+    }
+    op
+}
+
 pub(crate) fn lock_responses(op: TransformOperation) -> TransformOperation {
     op.response_with::<409, Json<ApiErrorResponse<VendorErrorCode>>, _>(|res| {
         res.description(
@@ -343,6 +402,30 @@ pub(crate) fn lock_responses(op: TransformOperation) -> TransformOperation {
     .response_with::<503, Json<ApiErrorResponse<VendorErrorCode>>, _>(|res| {
         res.description("Service Unavailable: Lock state cannot currently be evaluated.")
     })
+}
+
+const DEFUNCT_LOCK_DESCRIPTION: &str =
+    "A lock previously held by this client was broken by preemption.";
+
+/// Documents the response `R` for status `N` with `description`. If the output of the
+/// handler already documents the status, only its description is set, as a second
+/// response for the same status is an `OpenAPI` generation error.
+pub(crate) fn response_with_description<'t, const N: u16, R: aide::OperationOutput>(
+    mut op: TransformOperation<'t>,
+    description: &str,
+) -> TransformOperation<'t> {
+    let documented = op
+        .inner_mut()
+        .responses
+        .as_mut()
+        .and_then(|responses| responses.responses.get_mut(&StatusCode::Code(N)));
+    match documented {
+        Some(ReferenceOr::Item(response)) => {
+            description.clone_into(&mut response.description);
+            op
+        }
+        _ => op.response_with::<N, R, _>(|res| res.description(description)),
+    }
 }
 
 /// Documents defunct-lock rejection on every diagnostic operation.
@@ -362,12 +445,30 @@ pub(crate) fn defunct_lock_path(mut path: TransformPathItem) -> TransformPathIte
         .into_iter()
         .flatten()
         {
-            let _ = TransformOperation::new(operation)
-                .response_with::<409, Json<ApiErrorResponse<VendorErrorCode>>, _>(|response| {
-                    response.description(
-                        "Conflict: A lock previously held by this client was broken by preemption.",
-                    )
-                });
+            // Operations documenting other conflicts already have a 409 response, a
+            // second one is an `OpenAPI` generation error.
+            let documented = operation
+                .responses
+                .as_mut()
+                .and_then(|responses| responses.responses.get_mut(&StatusCode::Code(409)));
+            match documented {
+                Some(ReferenceOr::Item(response)) => {
+                    if !response.description.contains(DEFUNCT_LOCK_DESCRIPTION) {
+                        response.description =
+                            format!("{} Or: {DEFUNCT_LOCK_DESCRIPTION}", response.description);
+                    }
+                }
+                Some(ReferenceOr::Reference { .. }) => {}
+                None => {
+                    let _ = TransformOperation::new(operation).response_with::<409, Json<
+                        ApiErrorResponse<VendorErrorCode>,
+                    >, _>(
+                        |response| {
+                            response.description(&format!("Conflict: {DEFUNCT_LOCK_DESCRIPTION}"))
+                        },
+                    );
+                }
+            }
         }
     }
     path
@@ -418,6 +519,64 @@ mod tests {
         openapi::{Operation, StatusCode},
         transform::TransformOperation,
     };
+
+    /// [[ test~sovd-api-lock-max-expiration-docs, The capability description states the configured maximum lock expiration, test ]]
+    #[tokio::test]
+    async fn lock_requests_document_the_configured_maximum_expiration() {
+        use aide::axum::{ApiRouter, routing};
+        use sovd_interfaces::locking::{Request, UpdateRequest};
+
+        let dr = crate::dynamic_router::DynamicRouter::new();
+        dr.add_routes(
+            ApiRouter::new()
+                .api_route(
+                    "/locks",
+                    routing::post_with(
+                        |axum::Json(_): axum::Json<Request>| async {},
+                        |op| super::lock_expiration_maximum(op, 60),
+                    ),
+                )
+                .api_route(
+                    "/locks/{lock}",
+                    routing::put_with(
+                        |axum::Json(_): axum::Json<UpdateRequest>| async {},
+                        |op| super::lock_expiration_maximum(op, 60),
+                    ),
+                ),
+        )
+        .await;
+        let doc: serde_json::Value =
+            serde_json::from_slice(&dr.openapi_json(|api| api).await.unwrap()).unwrap();
+
+        for (path, schema_name) in [
+            ("/paths/~1locks/post", "CreateLockRequest"),
+            ("/paths/~1locks~1{lock}/put", "UpdateLockRequest"),
+        ] {
+            let schema = doc
+                .pointer(&format!(
+                    "{path}/requestBody/content/application~1json/schema"
+                ))
+                .expect("JSON request body schema");
+            assert_eq!(
+                schema.pointer("/properties/lock_expiration/maximum"),
+                Some(&serde_json::json!(60)),
+                "{path}"
+            );
+            // The shared request schema stays referenced and resolvable.
+            assert_eq!(
+                schema
+                    .pointer("/allOf/0/$ref")
+                    .and_then(serde_json::Value::as_str),
+                Some(format!("#/components/schemas/{schema_name}").as_str()),
+                "{path}"
+            );
+            assert!(
+                doc.pointer(&format!("/components/schemas/{schema_name}"))
+                    .is_some(),
+                "{schema_name}"
+            );
+        }
+    }
 
     #[test]
     fn lock_responses_document_shared_json_error_schema() {

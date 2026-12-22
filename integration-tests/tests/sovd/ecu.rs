@@ -23,7 +23,8 @@ use sovd_interfaces::{
 use crate::{
     sovd::{
         self, ECU_FLXC1000, ECU_FSNR2000, ECU_HOVR4000, ECU_JGWT5000, ECU_TMCC3000,
-        compute_security_key, ecu_status, force_variant_detection, get_ecu_component, put_mode,
+        compute_security_key, ecu_entity_status, ecu_status, force_variant_detection,
+        get_ecu_component, put_mode, variant_name,
     },
     util::{
         TestingError,
@@ -31,7 +32,7 @@ use crate::{
         endpoints::APPS_SOVD2UDS_DATA_NETWORKSTRUCTURE,
         http::{
             QueryParams, extract_field_from_json, response_to_json, response_to_t,
-            send_authenticated_cda_request, send_cda_request,
+            send_authenticated_cda_request, send_cda_request, vehicle_url,
         },
         locks::{self, create_lock, lock_operation},
         test_env::{TestEnv, Transport, skip_unless},
@@ -89,7 +90,8 @@ async fn test_tmcc3000_ecu_online() {
 }
 
 /// The `bulk-data` collection of a component is an alias of `x-sovd2uds-bulk-data`:
-/// both list the same categories and the same embedded files.
+/// both list the same categories and the same embedded files. The deprecated alias is
+/// always linked, `bulk-data` only if the MDD embeds files.
 #[tokio::test]
 async fn test_component_bulk_data_alias() {
     let test_env = TestEnv::builder().await.unwrap();
@@ -98,14 +100,12 @@ async fn test_component_bulk_data_alias() {
     let component = get_ecu_component(&test_env.config, ecu, StatusCode::OK, None)
         .await
         .expect("FLXC1000 component should be reachable");
-    for link in ["bulk-data", "x-sovd2uds-bulk-data"] {
-        let href: String = extract_field_from_json(&component, link)
-            .unwrap_or_else(|e| panic!("capability document should link {link}: {e:?}"));
-        assert!(
-            href.ends_with(&format!("{ecu}/{link}")),
-            "{link} link: {href}"
-        );
-    }
+    let deprecated_href: String = extract_field_from_json(&component, "x-sovd2uds-bulk-data")
+        .unwrap_or_else(|e| panic!("capability document should link x-sovd2uds-bulk-data: {e:?}"));
+    assert!(
+        deprecated_href.ends_with(&format!("{ecu}/x-sovd2uds-bulk-data")),
+        "x-sovd2uds-bulk-data link: {deprecated_href}"
+    );
 
     let mut listings = Vec::new();
     for collection in ["bulk-data", "x-sovd2uds-bulk-data"] {
@@ -140,6 +140,146 @@ async fn test_component_bulk_data_alias() {
         listings.get(1),
         "bulk-data and x-sovd2uds-bulk-data should list the same resources"
     );
+
+    // `bulk-data` is only linked if the MDD embeds files (ISO 17978-3 Table 53 C1).
+    let has_embedded_files = listings
+        .get(1)
+        .and_then(|ids| ids.get(1))
+        .is_some_and(|files| !files.is_empty());
+    assert_eq!(
+        component.get("bulk-data").is_some(),
+        has_embedded_files,
+        "bulk-data link must be present exactly if the MDD embeds files"
+    );
+    if let Ok(href) = extract_field_from_json::<String>(&component, "bulk-data") {
+        assert!(
+            href.ends_with(&format!("{ecu}/bulk-data")),
+            "bulk-data link: {href}"
+        );
+    }
+}
+
+/// [[ itest~sovd-api-ecu-status-restart, ECU status and restart over HTTP, itest ]]
+#[tokio::test]
+async fn test_status_restart_end_to_end() {
+    let test_env = TestEnv::builder().await.unwrap();
+    let ecu = sovd::COMPONENTS_FLXC1000_BASE;
+    let status_path = format!("{ecu}/status");
+    let restart_path = format!("{status_path}/restart");
+    let body = r#"{"parameters":{"ResetType":"hardreset"}}"#;
+
+    send_authenticated_cda_request(
+        &test_env,
+        &restart_path,
+        StatusCode::CONFLICT,
+        Method::PUT,
+        Some(body),
+        None,
+    )
+    .await
+    .expect("restart without a write lock must be rejected");
+
+    let lock = locks::Lock::acquire(
+        &test_env,
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        locks::default_timeout(),
+    )
+    .await;
+    force_variant_detection(&test_env, ecu).await.unwrap();
+
+    let response = send_authenticated_cda_request(
+        &test_env,
+        &status_path,
+        StatusCode::OK,
+        Method::GET,
+        None,
+        None,
+    )
+    .await
+    .expect("status request should succeed");
+    let status = response_to_json(&response).unwrap();
+    assert_eq!(status.get("status"), Some(&json!("ready")));
+    assert_eq!(
+        status.get("restart"),
+        Some(&json!(vehicle_url(&test_env.config, &restart_path)))
+    );
+
+    for invalid_body in [r"{}", r#"{"parameters":{"ResetType":"invalid"}}"#] {
+        send_authenticated_cda_request(
+            &test_env,
+            &restart_path,
+            StatusCode::BAD_REQUEST,
+            Method::PUT,
+            Some(invalid_body),
+            None,
+        )
+        .await
+        .expect("invalid restart request must be rejected");
+    }
+
+    switch_session("extended", &test_env, ecu, StatusCode::OK)
+        .await
+        .unwrap();
+    let response = send_authenticated_cda_request(
+        &test_env,
+        &restart_path,
+        StatusCode::ACCEPTED,
+        Method::PUT,
+        Some(body),
+        None,
+    )
+    .await
+    .expect("restart should be accepted");
+    assert_eq!(
+        response
+            .header(http::header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        vehicle_url(&test_env.config, &status_path)
+    );
+    assert_eq!(
+        session(&test_env, ecu).await.unwrap().value.to_lowercase(),
+        "default"
+    );
+    lock.release(&test_env).await;
+}
+
+/// [[ itest~sovd-api-ecu-restart-nrc, ECU restart negative response over HTTP, itest ]]
+#[tokio::test]
+async fn test_status_restart_nrc_end_to_end() {
+    const INTERCEPTOR: &str = "restart_nrc";
+    let test_env = TestEnv::builder().await.unwrap();
+    let ecu = sovd::COMPONENTS_FLXC1000_BASE;
+    let lock = locks::Lock::acquire(
+        &test_env,
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        locks::default_timeout(),
+    )
+    .await;
+    force_variant_detection(&test_env, ecu).await.unwrap();
+    ecusim::set_interceptor(&test_env.ecu_sim, "FLXC1000", INTERCEPTOR, "1101", "7f1122")
+        .await
+        .expect("failed to install reset interceptor");
+
+    let response = send_authenticated_cda_request(
+        &test_env,
+        &format!("{ecu}/status/restart"),
+        StatusCode::BAD_GATEWAY,
+        Method::PUT,
+        Some(r#"{"parameters":{"ResetType":"hardreset"}}"#),
+        None,
+    )
+    .await;
+    ecusim::clear_interceptor(&test_env.ecu_sim, "FLXC1000", INTERCEPTOR)
+        .await
+        .expect("failed to remove reset interceptor");
+    let error = response_to_json(&response.expect("negative reset response should return 502"))
+        .expect("negative reset response should be JSON");
+    assert_eq!(error.get("error_code"), Some(&json!("error-response")));
+    assert_eq!(error.pointer("/parameters/NRC"), Some(&json!(0x22)));
+    assert_eq!(error.pointer("/parameters/SID"), Some(&json!(0x11)));
+    lock.release(&test_env).await;
 }
 
 /// HOVR4000 uses a non-default protocol (`DMC_DoIP`) in its MDD. The global
@@ -326,7 +466,7 @@ async fn test_ecu_session_switching() {
 
     let ecu = ecu_status(&test_env, ecu_endpoint).await.unwrap();
     assert!(ecu.name.eq_ignore_ascii_case(ECU_FLXC1000));
-    assert_eq!(ecu.variant.name, "FLXC1000_App_0101".to_string());
+    assert_eq!(variant_name(&ecu), "FLXC1000_App_0101");
 
     switch_session(
         "this status does not exist",
@@ -413,7 +553,7 @@ async fn test_ecu_session_switching() {
         .await
         .unwrap();
     let ecu = ecu_status(&test_env, ecu_endpoint).await.unwrap();
-    assert_eq!(ecu.variant.name, "FLXC1000_Boot_Variant".to_string());
+    assert_eq!(variant_name(&ecu), "FLXC1000_Boot_Variant");
 
     let seed_response = request_seed("Level_5_RequestSeed".to_owned(), &test_env, ecu_endpoint)
         .await
@@ -632,6 +772,99 @@ async fn send_key_rejects_request_seed_parameters() {
     .await;
 }
 
+/// Triggers variant detection on `ecu_endpoint` while holding the vehicle lock,
+/// expecting `status`.
+async fn variant_detection_with_vehicle_lock(
+    test_env: &TestEnv,
+    ecu_endpoint: &str,
+    status: StatusCode,
+) {
+    let vehicle_lock = create_lock(
+        Duration::from_secs(60),
+        locks::LOCKS,
+        StatusCode::CREATED,
+        test_env,
+    )
+    .await;
+    let vehicle_lock_json =
+        response_to_json(&vehicle_lock).expect("vehicle lock response is not JSON");
+    let vehicle_lock_id = extract_field_from_json::<String>(&vehicle_lock_json, "id")
+        .expect("vehicle lock response has no id");
+    send_authenticated_cda_request(test_env, ecu_endpoint, status, Method::PUT, None, None)
+        .await
+        .expect("variant detection returned an unexpected status");
+    lock_operation(
+        locks::LOCKS,
+        Some(&vehicle_lock_id),
+        test_env,
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_variant_detection_requires_token_and_lock() {
+    let test_env = TestEnv::builder().await.unwrap();
+
+    for method in [Method::PUT, Method::POST] {
+        send_cda_request(
+            &test_env.config,
+            sovd::COMPONENTS_FLXC1000_BASE,
+            StatusCode::UNAUTHORIZED,
+            method.clone(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("variant detection without a token must be rejected");
+
+        send_authenticated_cda_request(
+            &test_env,
+            sovd::COMPONENTS_FLXC1000_BASE,
+            StatusCode::CONFLICT,
+            method,
+            None,
+            None,
+        )
+        .await
+        .expect("variant detection without a lock must be rejected");
+    }
+
+    let ecu_lock = create_lock(
+        Duration::from_secs(60),
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        StatusCode::CREATED,
+        &test_env,
+    )
+    .await;
+    let lock_id =
+        extract_field_from_json::<String>(&response_to_json(&ecu_lock).unwrap(), "id").unwrap();
+
+    for method in [Method::PUT, Method::POST] {
+        send_authenticated_cda_request(
+            &test_env,
+            sovd::COMPONENTS_FLXC1000_BASE,
+            StatusCode::OK,
+            method,
+            None,
+            None,
+        )
+        .await
+        .expect("variant detection with an ECU lock must succeed");
+    }
+
+    lock_operation(
+        locks::COMPONENTS_FLXC1000_LOCKS,
+        Some(&lock_id),
+        &test_env,
+        StatusCode::NO_CONTENT,
+        Method::DELETE,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn test_variant_detection_duplicates() {
     // DoIP-only: relies on spontaneous VAM announcements and restarts the sim's
@@ -655,11 +888,19 @@ async fn test_variant_detection_duplicates() {
     let ecu = ecu_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
         .await
         .unwrap();
+    let entity_status = ecu_entity_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
+        .await
+        .unwrap();
     assert_eq!(
-        ecu.variant.state,
+        entity_status.state,
         sovd_interfaces::components::ecu::State::Online
     );
-    assert_eq!(ecu.variant.logical_address, "0x1000");
+    assert_eq!(
+        ecu.variant
+            .get(sovd_interfaces::components::ecu::variant::LOGICAL_ADDRESS)
+            .map(String::as_str),
+        Some("0x1000")
+    );
 
     // Switch variant, and check if the NG variant is now online.
     ecusim::switch_variant(&test_env.ecu_sim, "FLXC1000", "APPLICATION2")
@@ -705,16 +946,14 @@ async fn test_variant_detection_duplicates() {
 
     // Stop sim and check if ECUs are marked as disconnected after variant detection
     test_env.stop_ecu_sim().await.unwrap();
-    send_authenticated_cda_request(
+    // The ECU is unreachable, so an ECU lock cannot be acquired; the vehicle
+    // lock grants the write access variant detection needs.
+    variant_detection_with_vehicle_lock(
         &test_env,
         sovd::COMPONENTS_FLXCNG1000_BASE,
         StatusCode::GATEWAY_TIMEOUT,
-        Method::PUT,
-        None,
-        None,
     )
-    .await
-    .expect("manual variant detection should report the unreachable ECU");
+    .await;
 
     validate_ecu_state(
         &test_env,
@@ -751,11 +990,11 @@ async fn test_variant_detection_duplicates() {
 
     // wait in loop, to check if the CDA receives the spontaneous VAM when is online
     for attempt in 0..=5 {
-        let status = ecu_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
+        let status = ecu_entity_status(&test_env, sovd::COMPONENTS_FLXC1000_BASE)
             .await
             .expect("failed to get ecu status");
 
-        if status.variant.state == sovd_interfaces::components::ecu::State::Online {
+        if status.state == sovd_interfaces::components::ecu::State::Online {
             break;
         }
 
@@ -1131,7 +1370,7 @@ async fn test_boot_variant_service_inheritance() {
         .unwrap();
 
     let ecu = ecu_status(&test_env, ecu_endpoint).await.unwrap();
-    assert_eq!(ecu.variant.name, "FLXC1000_Boot_Variant".to_string());
+    assert_eq!(variant_name(&ecu), "FLXC1000_Boot_Variant");
 
     let data_services = get_data_services(&test_env, ecu_endpoint).await.unwrap();
     let service_ids: Vec<_> = data_services
@@ -1254,65 +1493,48 @@ async fn test_ecu_sdg_retrieval() {
     .await
     .unwrap();
 
+    let base = vehicle_url(&test_env.config, ecu_endpoint);
     let d = data
         .get("data")
         .unwrap()
         .as_str()
         .expect("should contain data");
-    assert_eq!(
-        d,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/data"
-    );
+    assert_eq!(d, format!("{base}/data"));
 
     let operations = data
         .get("operations")
         .unwrap()
         .as_str()
         .expect("should contain operations");
-    assert_eq!(
-        operations,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/operations"
-    );
+    assert_eq!(operations, format!("{base}/operations"));
 
     let configurations = data
         .get("configurations")
         .unwrap()
         .as_str()
         .expect("should contain configurations");
-    assert_eq!(
-        configurations,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/configurations"
-    );
+    assert_eq!(configurations, format!("{base}/configurations"));
 
     let modes = data
         .get("modes")
         .unwrap()
         .as_str()
         .expect("should contain modes");
-    assert_eq!(
-        modes,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/modes"
-    );
+    assert_eq!(modes, format!("{base}/modes"));
 
     let locks = data
         .get("locks")
         .unwrap()
         .as_str()
         .expect("should contain locks");
-    assert_eq!(
-        locks,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/locks"
-    );
+    assert_eq!(locks, format!("{base}/locks"));
 
     let faults = data
         .get("faults")
         .unwrap()
         .as_str()
         .expect("should contain faults");
-    assert_eq!(
-        faults,
-        "http://localhost:20002/vehicle/v15/components/flxc1000/faults"
-    );
+    assert_eq!(faults, format!("{base}/faults"));
 
     let sdgs = data
         .get("sdgs")
@@ -1540,17 +1762,17 @@ async fn validate_ecu_state(
     expected_state: sovd_interfaces::components::ecu::State,
 ) {
     let started = std::time::Instant::now();
-    let mut status = ecu_status(test_env, ecu)
+    let mut status = ecu_entity_status(test_env, ecu)
         .await
         .expect("failed to get ecu status");
-    while status.variant.state != expected_state && started.elapsed() < Duration::from_secs(10) {
+    while status.state != expected_state && started.elapsed() < Duration::from_secs(10) {
         cda_interfaces::util::tokio_ext::sleep_for(Duration::from_millis(200)).await;
-        status = ecu_status(test_env, ecu)
+        status = ecu_entity_status(test_env, ecu)
             .await
             .expect("failed to get ecu status");
     }
     assert_eq!(
-        status.variant.state, expected_state,
+        status.state, expected_state,
         "ECU {ecu} state does not match {status:?}"
     );
 }

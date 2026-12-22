@@ -133,6 +133,7 @@ where
     SL: SecurityPluginLoader,
 {
     let database_dir = PathBuf::from(&infra.config.read().await.database.dir);
+    let api_config = infra.dynamic_router.api_config().clone();
     let health_for_factory = infra.health.clone();
     let factory = Arc::new(CdaMainVehicleFactory::<SP>::new(
         health_for_factory,
@@ -183,6 +184,7 @@ where
         Arc::clone(&infra.communication_access),
         infra.http_protections,
         infra.update_retry_after,
+        api_config,
         infra.post_update_mode,
     ))
 }

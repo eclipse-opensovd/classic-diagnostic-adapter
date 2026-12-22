@@ -20,6 +20,8 @@ pub mod genericservice;
 pub mod modes;
 pub mod operations;
 
+/// Connection and variant detection state of an ECU, reported by the status
+/// resource (`x-sovd2uds-state`) and the network structure.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 pub enum State {
     Online,
@@ -30,15 +32,24 @@ pub enum State {
     NoVariantDetected,
 }
 
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Variant {
-    pub name: String,
-    pub is_base_variant: bool,
-    pub state: State,
-    pub logical_address: String,
+/// Variant identification of an ECU (Table 53 C3): a map of string values.
+pub type Variant = std::collections::BTreeMap<String, String>;
+
+/// Keys of the [`Variant`] map.
+pub mod variant {
+    /// Name of the detected variant.
+    pub const NAME: &str = "name";
+    /// Logical address of the ECU as hex string, e.g. `0x1000`.
+    pub const LOGICAL_ADDRESS: &str = "logical_address";
+    /// `true` if the base variant is in use because no variant was detected.
+    pub const IS_BASE_VARIANT: &str = "is_base_variant";
 }
 
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+/// Capability document of an ECU component (ISO 17978-3 Table 53).
+///
+/// A collection link is only present if the ECU supports the collection
+/// (Table 53 C1); its absence is how the standard reports "not supported".
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Ecu {
     pub id: String,
     pub name: String,
@@ -48,25 +59,65 @@ pub struct Ecu {
     // [[ dimpl~sovd-ecu-last-seen, A component reports the last contact of its ECU, dimpl ]]
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_seen: Option<String>,
-    pub locks: String,
-    pub operations: String,
-    pub data: String,
-    pub configurations: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operations: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configurations: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faults: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<String>,
+    #[serde(default, rename = "bulk-data", skip_serializing_if = "Option::is_none")]
+    pub bulk_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs: Option<String>,
+    #[serde(
+        default,
+        rename = "data-lists",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub data_lists: Option<String>,
+    #[serde(
+        default,
+        rename = "cyclic-subscriptions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cyclic_subscriptions: Option<String>,
+    #[serde(
+        default,
+        rename = "communication-logs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub communication_logs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcomponents: Option<String>,
+    #[serde(
+        default,
+        rename = "belongs-to",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub belongs_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdgs: Option<Vec<SdSdg>>,
-    #[serde(rename = "x-single-ecu-jobs")]
-    pub single_ecu_jobs: String,
-    #[serde(rename = "bulk-data")]
-    pub bulk_data: String,
     #[serde(rename = "x-sovd2uds-bulk-data")]
     pub x_sovd2uds_bulk_data: String,
     #[serde(rename = "x-sovd2uds-download")]
     pub x_sovd2uds_download: String,
-    pub faults: String,
     pub genericservice: String,
-    pub modes: String,
+    #[serde(
+        default,
+        rename = "x-single-ecu-jobs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub single_ecu_jobs: Option<String>,
     #[schemars(skip)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<schemars::Schema>,
 }
 
@@ -129,6 +180,63 @@ pub struct ServiceSdgs {
 pub mod get {
     use super::Ecu;
     pub type Response = Ecu;
+}
+
+/// The status resource of an entity (ISO 17978-3 §7.19).
+pub mod status {
+    use super::{Deserialize, Serialize, State};
+
+    /// Runtime status of an entity (Table 281).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(rename_all = "camelCase")]
+    pub enum EntityStatus {
+        /// The entity is able to answer requests of the SOVD server.
+        Ready,
+        /// The entity is not able to answer requests of the SOVD server.
+        NotReady,
+    }
+
+    /// Response body of `GET {entity}/status` (Table 280).
+    #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct EntityStatusResponse {
+        /// Whether the entity is able to answer requests from the SOVD server.
+        pub status: EntityStatus,
+        /// The resource which controls the restart of the entity. Only present if the
+        /// ECU supports `ECUReset` (§8.7).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub restart: Option<String>,
+        /// Connection and variant detection state of the ECU.
+        #[serde(rename = "x-sovd2uds-state")]
+        pub state: State,
+        /// JSON schema for this response, included when requested.
+        #[schemars(skip)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub schema: Option<schemars::Schema>,
+    }
+
+    pub mod get {
+        pub type Response = super::EntityStatusResponse;
+        pub type Query = crate::IncludeSchemaQuery;
+    }
+
+    pub mod restart {
+        pub mod put {
+            use serde::Deserialize;
+
+            /// Name of the parameter selecting the `ECUReset` subfunction (§8.7).
+            pub const RESET_TYPE_PARAMETER: &str = "ResetType";
+
+            /// Request body of `PUT {entity}/status/restart` (Table 284).
+            #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+            #[schemars(rename = "RestartEntityRequest")]
+            pub struct Request {
+                /// Parameters of the restart. The CDA expects an object with a
+                /// `ResetType` member naming one of the ECU's reset services.
+                #[serde(default)]
+                pub parameters: Option<serde_json::Value>,
+            }
+        }
+    }
 }
 
 pub mod configurations {
@@ -619,15 +727,18 @@ pub mod faults {
         pub status: Option<FaultStatus>,
     }
 
+    /// DTC status bits, keyed as in ISO 14229-1 Annex D.2.3 (ISO 17978-3 Table 61 Note).
     #[derive(Serialize, Deserialize, Debug, schemars::JsonSchema)]
+    #[serde(rename_all = "camelCase")]
     pub struct FaultStatus {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub test_failed: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub test_failed_this_operation_cycle: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        // `rename_all` would give `pendingDtc`; ISO 14229-1 spells the bit `pendingDTC`.
+        #[serde(rename = "pendingDTC", skip_serializing_if = "Option::is_none")]
         pub pending_dtc: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "confirmedDTC", skip_serializing_if = "Option::is_none")]
         pub confirmed_dtc: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub test_not_completed_since_last_clear: Option<bool>,
@@ -652,9 +763,9 @@ pub mod faults {
             /// all selected bits are 'OR' combined into the UDS status mask, so a fault is
             /// returned if any of the selected bits is set.
             /// Currently supported (case-insensitive) keys are:
-            /// * confirmedDtc
+            /// * confirmedDTC
             /// * mask (raw status mask as hex, e.g. `29` or `0x29`)
-            /// * pendingDtc
+            /// * pendingDTC
             /// * testFailed
             /// * testFailedSinceLastClear
             /// * testFailedThisOperationCycle
@@ -668,7 +779,7 @@ pub mod faults {
             ///
             /// Example:
             ///
-            /// `?status[confirmedDtc]=true&status[warningIndicatorRequested]=1`
+            /// `?status[confirmedDTC]=true&status[warningIndicatorRequested]=1`
             pub status: Option<HashMap<String, serde_json::Value>>,
             /// Filters the elements based on their severity
             pub severity: Option<u32>,
@@ -776,6 +887,19 @@ pub mod faults {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn variant_serialization_is_deterministic() {
+        let variant = super::Variant::from([
+            ("name".to_owned(), "ecu".to_owned()),
+            ("logical_address".to_owned(), "0x10".to_owned()),
+            ("is_base_variant".to_owned(), "false".to_owned()),
+        ]);
+        assert_eq!(
+            serde_json::to_string(&variant).unwrap(),
+            r#"{"is_base_variant":"false","logical_address":"0x10","name":"ecu"}"#
+        );
+    }
+
     #[test]
     fn test_deserialize_dtc_id_query() {
         let query_str = "include-extended-data=false&include-snapshot-data=true";

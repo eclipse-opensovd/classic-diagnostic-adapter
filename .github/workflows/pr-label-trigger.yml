@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
+#
+# See the NOTICE file(s) distributed with this work for additional
+# information regarding copyright ownership.
+#
+# This program and the accompanying materials are made available under the
+# terms of the Apache License Version 2.0 which is available at
+# https://www.apache.org/licenses/LICENSE-2.0
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Records PR events for the label workflows (pr-label-review-state.yml,
+# pr-label-merge-conflict.yml). This workflow runs with a read-only token and
+# only uploads the event details as an artifact. The label workflows consume it
+# via workflow_run, which runs in the context of the base repository and has
+# write permissions even when the PR originates from a fork. This replaces
+# pull_request_target, which is blocked by default in public repositories.
+
+name: PR Label Trigger
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, review_requested, ready_for_review, converted_to_draft, labeled]
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request_review_comment:
+    types: [created, deleted]
+
+permissions: {}
+
+jobs:
+  record-event:
+    runs-on: ubuntu-latest
+    name: "Record PR event"
+    steps:
+      - name: Write PR event
+        uses: actions/github-script@v7.1.0
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const dir = path.join(process.env.RUNNER_TEMP, 'pr-label-event');
+            fs.mkdirSync(dir, { recursive: true });
+
+            const event = {
+              pr_number: context.payload.pull_request.number,
+              event: context.eventName,
+              action: context.payload.action,
+              label: context.payload.label?.name ?? null,
+              review_state: context.payload.review?.state ?? null,
+            };
+            fs.writeFileSync(path.join(dir, 'event.json'), JSON.stringify(event));
+            core.info(`Recorded event: ${JSON.stringify(event)}`);
+
+      - name: Upload PR event
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pr-label-event
+          path: ${{ runner.temp }}/pr-label-event/
+          retention-days: 1

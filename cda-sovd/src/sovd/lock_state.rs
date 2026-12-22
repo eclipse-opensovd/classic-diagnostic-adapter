@@ -37,6 +37,16 @@ pub(crate) enum ScopeKey {
     FunctionalGroup(String),
 }
 
+impl std::fmt::Display for ScopeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Vehicle => f.write_str("vehicle"),
+            Self::Ecu(name) => write!(f, "ecu:{name}"),
+            Self::FunctionalGroup(name) => write!(f, "functional_group:{name}"),
+        }
+    }
+}
+
 impl From<&LockScope> for ScopeKey {
     fn from(scope: &LockScope) -> Self {
         match scope {
@@ -215,6 +225,20 @@ impl LockState {
     /// Finds an active lock by ID.
     pub(super) fn active_by_id(&self, lock_id: &str) -> Option<&ActiveLock> {
         self.active_by_id.get(lock_id)
+    }
+
+    /// Returns whether `lock` grants anything at `now`: it is not past its expiration and,
+    /// for a child lock, neither is its vehicle parent. A lock past its expiration that
+    /// the expiration task has not removed yet is not effective.
+    pub(super) fn is_effective(&self, lock: &ActiveLock, now: SystemTime) -> bool {
+        lock.expires_at > now
+            && lock
+                .parent_vehicle_lock_id
+                .as_deref()
+                .is_none_or(|parent_id| {
+                    self.active_by_id(parent_id)
+                        .is_some_and(|parent| parent.expires_at > now)
+                })
     }
 
     /// Finds a defunct lock by ID.

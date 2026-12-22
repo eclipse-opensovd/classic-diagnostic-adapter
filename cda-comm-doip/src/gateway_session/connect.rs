@@ -228,7 +228,6 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
         let gateway_ecu_map = ecu_addresses_by_gateway(&self.ecus).await;
         let gateway_ecu_name_map = ecu_names_by_gateway(&self.ecus).await;
         let logical_address = gateway.logical_address;
-        let gateway_name = gateway.ecu_name.clone();
         let known_gateway = KnownGateway::from(&gateway);
         let gateway_ecu_names = gateway_ecu_name_map
             .get(&logical_address)
@@ -257,7 +256,7 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
         .await
         .map_err(|error| {
             tracing::warn!(
-                gateway = %gateway_name,
+                gateway = %logical_address_hex(logical_address),
                 error = %error,
                 "Failed to connect to gateway"
             );
@@ -277,7 +276,6 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
             Arc::clone(&self.topology),
             known_gateway,
             matches!(request, ConnectRequest::Discovered),
-            gateway_name,
         );
         spawn_commit_task(
             &session.commit_tasks,
@@ -305,7 +303,6 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
         topology: Arc<TopologyState>,
         known_gateway: KnownGateway,
         is_discovered: bool,
-        gateway_name: String,
     ) -> Result<(), ConnectFailure> {
         // A cancelled session must not change the ECU states or the shared topology.
         if !session.is_active() {
@@ -342,7 +339,7 @@ impl<T: EcuAddresses + DoipComParams> DoipGatewayState<T> {
         {
             let kind = if is_discovered { "gateway" } else { "direct" };
             tracing::warn!(
-                gateway = %gateway_name,
+                gateway = %logical_address_hex(logical_address),
                 error = ?error,
                 "Failed to trigger variant detection after {kind} connection"
             );

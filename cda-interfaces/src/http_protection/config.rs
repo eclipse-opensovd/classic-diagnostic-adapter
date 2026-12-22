@@ -58,6 +58,8 @@ pub enum HttpProtectionReason {
     CommunicationNotReady,
     /// A runtime update is currently in progress.
     UpdateInProgress,
+    /// A network reset is currently in progress.
+    NetworkResetInProgress,
     /// A caller-defined restriction reason.
     Custom(String),
 }
@@ -67,6 +69,7 @@ impl std::fmt::Display for HttpProtectionReason {
         match self {
             Self::CommunicationNotReady => write!(f, "CommunicationNotReady"),
             Self::UpdateInProgress => write!(f, "UpdateInProgress"),
+            Self::NetworkResetInProgress => write!(f, "NetworkResetInProgress"),
             Self::Custom(reason) => write!(f, "{reason}"),
         }
     }
@@ -213,6 +216,14 @@ mod tests {
     }
 
     #[test]
+    fn network_reset_reason_has_a_stable_display_value() {
+        assert_eq!(
+            HttpProtectionReason::NetworkResetInProgress.to_string(),
+            "NetworkResetInProgress"
+        );
+    }
+
+    #[test]
     fn rejects_invalid_response_and_route_data() {
         let status = HttpProtectionConfig::new(
             HttpProtectionReason::CommunicationNotReady,
@@ -240,7 +251,7 @@ mod tests {
     #[test]
     fn rejects_empty_route_prefix() {
         // "" matches every path, which would silently defeat the route scope.
-        assert!(http_path_prefix_matches("/vehicle/v15", ""));
+        assert!(http_path_prefix_matches("/sovd/v1", ""));
 
         let empty = HttpProtectionConfig::new(
             HttpProtectionReason::CommunicationNotReady,

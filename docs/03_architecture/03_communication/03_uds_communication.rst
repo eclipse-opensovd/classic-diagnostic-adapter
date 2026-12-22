@@ -58,6 +58,28 @@ Communication Parameters
          - 2
          - Only applies to application layer messages
 
+    **Request Serialization Parameters**
+
+    .. list-table::
+       :header-rows: 1
+       :widths: 25 40 15 20
+
+       * - Name
+         - Function
+         - Default value
+         - Comment
+       * - CP_RequestPermitTimeout
+         - Maximum time a request waits for the per-ECU semaphore before it fails with a
+           timeout error (in uS)
+         - Holder deadline
+         - CDA specific, not part of ISO 14229-5. Can be set in the diagnostic database or
+           in the CDA configuration; precedence follows the regular com param handling.
+           When set, it replaces the holder deadline, see :need:`arch~uds-request-response`.
+
+    In addition, the CDA configuration provides a maximum total wait for the permit and a
+    grace margin added to the holder deadline.
+
+
     **NRC Handling Parameters**
 
     .. list-table::
@@ -165,6 +187,7 @@ Request-Response Flow
 
 .. arch:: UDS Request-Response Flow
     :id: arch~uds-request-response
+    :links: testset~uds-request-permit-timeout
     :status: draft
 
     The UDS application layer implements the request-response flow using per-ECU
@@ -179,6 +202,86 @@ Request-Response Flow
     before the request is sent and held for the entire send-and-receive cycle, including
     any NRC-driven waiting or retransmission. It is released only after the final response
     is received or an error occurs.
+
+    **Permit Acquisition Timeout**
+
+    Waiting for the semaphore is bounded. If the wait ends without a permit, the request
+    fails with a timeout error and nothing is transmitted to the ECU. The bound is resolved
+    as follows:
+
+    1. **Explicit timeout**: If ``CP_RequestPermitTimeout`` is provided for the target ECU
+       by the diagnostic database or the CDA configuration (the regular com param
+       precedence, ``ComParamPrecedence``, decides between both), it is used as a fixed
+       timeout starting when the request starts waiting. The holder deadline is ignored.
+    2. **Holder deadline** (default): Otherwise the request waits until the deadline of the
+       request currently holding the semaphore, plus a configurable grace margin.
+
+    **Holder Deadline**
+
+    Each semaphore stores the deadline of its current holder, i.e. the latest point in time
+    the in-flight request can still occupy the ECU. The holder computes it from *its own*
+    communication parameters (physical or functional link) and request options:
+
+    .. code-block:: text
+
+       on permit acquired:
+         deadline = now + (CP_RepeatReqCountApp + 1) * T_response
+         T_response = caller supplied response timeout, otherwise CP_P6Max
+
+       on entering NRC handling (first NRC of the kind):
+         deadline += CP_RC21CompletionTimeout   (NRC 0x21, handling = until timeout)
+         deadline += CP_RC78CompletionTimeout   (NRC 0x78, handling = until timeout)
+         deadline += CP_RC94CompletionTimeout   (NRC 0x94, handling = until timeout)
+         deadline  = unbounded                  (handling = unlimited)
+
+    The holder deadline is used rather than a value derived from the waiting request,
+    because how long the ECU stays occupied depends on the in-flight request: its caller
+    supplied timeout, its link (a functional request uses the functional com params and
+    waits for multiple ECUs), and, before variant detection, the com params of another ECU
+    description sharing the same logical address.
+
+    A waiting request re-evaluates its wait whenever the holder deadline is extended or the
+    permit is handed to the next request. If several requests are queued, the wait thus
+    follows each holder in turn. The total wait is capped by the configured maximum, which
+    also bounds waits behind holders with unlimited NRC handling or a misbehaving holder.
+
+    For requests that need permits of multiple ECUs (e.g. functional group communication),
+    the wait is bounded by the latest holder deadline of the involved ECUs. With an explicit
+    ``CP_RequestPermitTimeout``, the largest value of the involved ECUs is used.
+
+    .. uml::
+        :caption: Permit acquisition with holder deadline
+
+        @startuml
+        skinparam backgroundColor #FFFFFF
+        participant "Request A\n(holder)" as A
+        participant "Per-ECU\nsemaphore" as S
+        participant "Request B\n(waiting)" as B
+        participant "ECU" as ECU
+
+        A -> S: acquire permit
+        S -> S: deadline = now + (RepeatReqCountApp + 1) * T_response
+        A -> ECU: request
+        B -> S: acquire permit
+        note right of B: No CP_RequestPermitTimeout:\nwait until deadline + grace\n(capped by maximum)
+        ECU --> A: NRC 0x78
+        A -> S: deadline += CP_RC78CompletionTimeout
+        S --> B: deadline changed, re-evaluate wait
+        ECU --> A: final response
+        A -> S: release permit
+        S --> B: permit granted
+        B -> S: set own deadline
+        B -> ECU: request
+        @enduml
+
+    .. note::
+
+       No ISO 14229-5 communication parameter describes this waiting time, so a CDA
+       specific parameter is used. ``CP_P3Phys`` / ``CP_P3Func`` define a *minimum* delay
+       between requests without response, ``CP_P6Max`` / ``CP_P6Star`` bound the wait for a
+       response *after* transmission, and the ``CP_RCxxCompletionTimeout`` parameters bound
+       the NRC handling of the request that currently holds the ECU. These parameters are
+       only used as inputs for the holder deadline.
 
     **Request Transmission**
 
@@ -252,6 +355,11 @@ Request-Response Flow
     layer retries (``CP_RepeatReqCountApp``) are independent of any transport-level
     retries configured by the selected transport.
 
+    The active timeout is a deadline for the attempt: frames of the ECU that do not
+    answer the request (e.g. responses to functional ``TesterPresent`` requests, or late
+    responses to earlier requests) are ignored and do not extend it. Only NRC 0x78 sets
+    a new deadline, ``CP_P6Star`` after its reception.
+
     Each application-layer attempt uses a *fresh* response channel. When an attempt
     is retried (transmission error, receive error, or plain timeout with no response),
     the previous attempt's channel is dropped, which signals the gateway's per-request
@@ -287,7 +395,7 @@ Request-Response Flow
         activate UDS
 
         UDS -> UDS: Acquire per-ECU\nsemaphore (by logical addr)
-        note right: 10s timeout\nfor acquisition
+        note right: Timeout: CP_RequestPermitTimeout\n(or holder deadline)
 
         UDS -> UDS: Extract request prefix\nfor response matching\n(length varies by SID)
 
@@ -603,6 +711,7 @@ Tester Present
 
 .. arch:: UDS Tester Present
     :id: arch~uds-tester-present
+    :links: testset~uds-tester-present-recovery
     :status: draft
 
     The CDA maintains active diagnostic sessions with ECUs by periodically sending UDS
@@ -847,6 +956,7 @@ Functional Communication
 
 .. arch:: UDS Functional Communication
     :id: arch~uds-functional-communication
+    :links: testset~uds-functional-communication-can
     :status: draft
 
     The CDA supports functional group communication, where a single UDS request is sent
@@ -897,6 +1007,57 @@ Functional Communication
     Unlike physical (unicast) communication, the functional communication path does not
     implement UDS-level NRC 0x21/0x78/0x94 handling. NRC responses on the functional path
     are returned as-is to the caller.
+
+    **CAN Transport**
+
+    The UDS layer asks the transport router which transport each ECU is pinned or bound to
+    (without probing it) and groups the ECUs by that transport first. ECUs bound to CAN or
+    K-Line do not take part in the grouping by gateway address, also when their database
+    carries ``DoIP`` addressing; CAN-only databases share the fallback logical address
+    anyway. The ECUs bound to CAN go into one extra group that is sent once, and so do the
+    ECUs bound to K-Line. ECUs bound to ``DoIP``, or not bound yet, are grouped by gateway
+    address. The ECUs of the group are processed in name order, so the grouping does not
+    depend on map order: of several online ECUs with the same request lock key, the first by
+    name is used, and the others are logged and reported with a resource error. The group
+    takes the longest ``CP_P6Max`` of its ECUs as timeout and its other parameters from the
+    first ECU by name, so they do not depend on map order.
+
+    The UDS layer names the transport of every group in the transmission parameters
+    (``CAN`` or ``K-Line`` for these groups, ``DoIP`` for the gateway groups). The router
+    sends the request to that transport only; if it is not configured, the request fails
+    instead of being sent over another transport. Functional communication over K-Line is
+    not implemented yet, so the router rejects a K-Line group as not supported without
+    using any gateway, and every ECU of that group gets this error.
+
+    The response window and the rule for silent ECUs are shared with ``DoIP``
+    (``functional_response_window`` and ``record_functional_silence`` in
+    ``cda-interfaces``).
+
+    The CAN gateway then:
+
+    1. Rejects requests that do not fit into one ISO-TP single frame (7 bytes with classic
+       CAN and normal addressing).
+    2. Resolves the CAN addressing of every expected ECU and the functional ID from one
+       snapshot of the CAN topology. Unknown or undiscovered ECUs are skipped, as on
+       ``DoIP``. ECUs with extended addressing are reported as not supported, as the
+       functional frame is sent with normal addressing.
+    3. Opens one ISO-TP socket per ECU on its physical request/response IDs without sending
+       anything, so that no early response is missed. Only the first ECU by name whose
+       socket opens gets a response ID of an interface: two sockets on it would both receive
+       every answer and both send flow control for a segmented one. An ID whose socket
+       failed to open stays free for the next ECU. This also covers ECUs whose request lock
+       keys differ, e.g. two databases with ``DoIP`` addressing describing the same CAN
+       node. The others are logged and reported with a resource error.
+    4. Sends the request once on the functional ID, using the same broadcast socket as the
+       functional tester present.
+    5. Reads the response of every ECU in parallel within the response window (the full
+       timeout, or the short window when the positive response is suppressed). The first
+       frame answering the sent service is returned as it is, negative responses included;
+       frames answering another service are dropped, but reported as a reply of the ECU,
+       as on the physical CAN path.
+    6. Returns one result per ECU, with the ECU's logical address from the CAN topology as
+       source address. Silence, also of a skipped ECU, is a timeout error only when a
+       positive response is expected.
 
     .. uml::
         :caption: UDS Functional Communication Flow

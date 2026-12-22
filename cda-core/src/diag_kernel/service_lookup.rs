@@ -1081,8 +1081,8 @@ mod tests {
     }
 
     /// Test `lookup_service_by_request_prefix` with a routine control service.
-    #[test]
-    fn test_lookup_service_by_request_prefix_routine_control() {
+    #[tokio::test]
+    async fn test_lookup_service_by_request_prefix_routine_control() {
         const SERVICE_ID: u8 = 0x31;
         const SERVICE_NAME: &str = "Test";
 

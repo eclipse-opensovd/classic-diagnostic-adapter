@@ -251,6 +251,36 @@
 # nanos = 0
 # secs = 30
 
+# Functional request target address byte for broadcast requests
+[com_params.kline.functional_target_address]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_FuncReqTargetAddr"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0x33
+
+# Physical request target address byte (tester -> ECU)
+[com_params.kline.physical_target_address]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_PhysReqTargetAddr"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0x10
+
+# Source address byte of the tester
+[com_params.kline.tester_source_address]
+# Communication parameter identifier (`CP_xxx` name from the database).
+# name = "CP_TesterSourceAddress"
+# Controls whether a com-parameter value is resolved from the MDD database
+# or forced from the configuration file.
+# precedence = "Database"
+# Value used when the database does not provide one, or precedence is set to `Config`.
+# value = 0xF1
+
 # Time period the tester accepts for repeated NRC 0x21 (busy repeat request) and retries,
 # while waiting for a positive response in uS
 [com_params.uds.rc_21_completion_timeout]
@@ -482,9 +512,14 @@
 # - "OnDemand": HTTP/SOVD starts first. The first qualifying ECU diagnostic
 #   request, or an explicit `activate()` call, triggers initialization.
 # - "Disabled": HTTP/SOVD starts first. The default communication plugin
-#   provides no activation path, and `trigger_detection()` needs an
-#   already-enabled transport.
+#   provides no activation path. Only an explicit detection request
+#   (`trigger_detection()`) or a `networkreset` rediscovery brings the
+#   transport up.
 # init_mode = "Always"
+# Upper bound in seconds of each `networkreset` wait, must be greater than 0: first for
+# the bring-up of the rediscovery, including its variant detection, then for the
+# resulting rediscovery to settle (and be persisted, if enabled).
+# network_reset_rediscovery_timeout_seconds = 60
 # Controls transport behavior after a runtime database update:
 # - "Enabled": resume the transport the update displaced, requesting
 #   activation if it started from a deferred runtime, subject to `init_mode`
@@ -732,7 +767,8 @@
 # initialized (independent of `communication.init_mode`):
 # - `Disabled`: no VIR, VAMs are ignored and persisted gateways are not
 #   reconnected. ECUs are only connected through an explicit direct-connect
-#   request.
+#   request or a `networkreset` rediscovery. Gateways absent during it or
+#   with a new address afterwards are not picked up later.
 # - `VamOnly`: no VIR, neither at startup nor as a fallback. VAMs are handled
 #   as `communication.vam_handling_mode` allows. Persisted gateways are
 #   reconnected by unicast; one that cannot be connected is reported
@@ -740,6 +776,8 @@
 # - `Full`: broadcast a VIR on startup and handle VAMs as
 #   `communication.vam_handling_mode` allows. A persisted gateway that cannot
 #   be reached at its persisted address is searched by VIR.
+#
+# In every mode, the rediscovery of a `networkreset` broadcasts one VIR.
 # discovery = "Full"
 # Whether the `DoIP` transport is enabled.
 # When `false`, CDA skips `DoIP` initialization entirely (useful for
@@ -869,6 +907,9 @@
 # lock_acquisition_policy = "unrestricted"
 # Default used when `x-sovd2uds-isexclusive` is omitted.
 # lock_exclusivity_policy = "exclusive_by_default"
+# Longest `lock_expiration` (seconds) a client may request. ISO 17978-3 §7.17
+# requires a maximum expiration time; longer requests are rejected.
+# max_lock_expiration_secs = 86400
 # Number of lifecycle events buffered for ordered best-effort delivery.
 # priority_lifecycle_queue_capacity = 256
 # Maximum duration of one best-effort lifecycle callback.
@@ -880,6 +921,10 @@
 
 # Logging, file output, and tracing backend settings.
 [logging]
+# Whether data that may contain customer data is logged, like the payload of UDS
+# messages (e.g. the VIN) and the bodies of HTTP requests and responses at DEBUG.
+# For development only. Seeds, keys and tokens are never logged.
+# log_sensitive_data = false
 # strftime-compatible format string for log timestamps.
 # timestamp_format = "%T%.3f"
 
@@ -911,6 +956,10 @@
 # enabled = false
 # OTLP collector endpoint URL (e.g. `http://localhost:4317`).
 # endpoint = "http://localhost:4317"
+# Which spans and events are exported, in `RUST_LOG` syntax (e.g.
+# `debug,cda_comm_doip=info`). Independent of the terminal, log file and DLT
+# output, which use `RUST_LOG`.
+# filter = "debug"
 
 # tokio-console runtime tracing configuration.
 [logging.tokio_tracing]
@@ -957,6 +1006,11 @@
 # TCP port the server listens on.
 # port = 20002
 # transport = "tcp"
+
+# SOVD API surface settings.
+[sovd_api]
+# Base path under which the SOVD API is served.
+# base_path = "/sovd/v1"
 
 # Strict-mode validation flags.
 [strict]

@@ -101,7 +101,9 @@ jobs:
               issue_number: context.issue.number,
             });
             const existing = comments.find(c => c.body.includes(marker));
-            if (existing) {
+            if (existing?.body === body) {
+              core.info('Duplicate code comment is unchanged, not updating it.');
+            } else if (existing) {
               await github.rest.issues.updateComment({
                 owner: context.repo.owner,
                 repo: context.repo.repo,

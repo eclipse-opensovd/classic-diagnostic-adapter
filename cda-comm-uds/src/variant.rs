@@ -24,12 +24,13 @@ use async_trait::async_trait;
 use cda_interfaces::{
     Connectivity, DiagComm, DiagServiceError, DynamicPlugin, EcuGateway, EcuManager, EcuState,
     HashMap, HashMapExtensions, HashSet, HashSetExtensions, PayloadDecoder, ServicePayload,
-    UdsVariant, VariantState,
+    UdsVariant, VariantLookupMode, VariantState,
     communication_control::{
         ActivationCause, CommunicationLifecycle, CommunicationState, CommunicationVariantDetection,
         DetectionPhase, VariantDetectionMode, error::CommControlError,
     },
     dlt_ctx,
+    topology::EcuStateResetScope,
 };
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -374,7 +375,7 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
         let result = self
             .evaluate_duplicate_group(with_schema, &responses_by_member)
             .await;
-        tracing::debug!(?result, "ECU variant detection result");
+        tracing::trace!(?result, "ECU variant detection result");
         Ok(result)
     }
 
@@ -408,6 +409,34 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
             return Ok(None);
         }
         Ok(Some(gathered))
+    }
+
+    /// Returns the ECU database handle if variant detection has concluded for
+    /// `ecu_name`, depending on `mode`.
+    ///
+    /// With [`VariantLookupMode::RequestActivation`] this is
+    /// [`Self::uds_ecu_variant_detection_concluded`]. With
+    /// [`VariantLookupMode::Passive`] only the current variant state is checked and
+    /// communication is never activated.
+    pub(crate) async fn uds_ecu_variant_lookup(
+        &self,
+        ecu_name: &str,
+        mode: VariantLookupMode,
+    ) -> Result<&RwLock<T>, DiagServiceError> {
+        match mode {
+            VariantLookupMode::RequestActivation => {
+                self.uds_ecu_variant_detection_concluded(ecu_name).await
+            }
+            VariantLookupMode::Passive => {
+                let ecu = self.uds_ecu_db(ecu_name)?;
+                if ecu.read().await.ecu_status().variant_state == VariantState::NotTested {
+                    Err(self
+                        .build_communication_not_ready_err("Variant detection has not concluded"))
+                } else {
+                    Ok(ecu)
+                }
+            }
+        }
     }
 
     /// Ensures variant detection has concluded for `ecu_name` before serving
@@ -979,8 +1008,9 @@ fn is_connectivity_failure(error: &DiagServiceError) -> bool {
 
 #[async_trait]
 impl<S: EcuGateway, T: EcuManager> UdsVariant for UdsManager<S, T> {
-    #[tracing::instrument(skip(self), err,
+    #[tracing::instrument(skip_all,
         fields(
+            ecu_name = %ecu_name,
             dlt_context = dlt_ctx!("UDS")
         )
     )]
@@ -995,8 +1025,9 @@ impl<S: EcuGateway, T: EcuManager> UdsVariant for UdsManager<S, T> {
         Ok(status)
     }
 
-    #[tracing::instrument(skip(self), err,
+    #[tracing::instrument(skip_all,
         fields(
+            ecu_name = %ecu_name,
             dlt_context = dlt_ctx!("UDS")
         )
     )]
@@ -1017,10 +1048,9 @@ impl<S: EcuGateway, T: EcuManager> UdsVariant for UdsManager<S, T> {
 
         // Hold the guard so communication is not torn down mid-probe.
         let _guard = self.require_communication_ready()?;
-        tracing::info!(
+        tracing::debug!(
             ecu_name,
-            variant_state = ?status.variant_state,
-            "ECU marked offline, probing reachability via variant detection"
+            "ECU is offline, probing its reachability with variant detection"
         );
         // Let the transport re-discover the ECU first: CAN drops silent ECUs
         // from its discovered set and refuses sends until they are probed
@@ -1153,7 +1183,8 @@ impl<S: EcuGateway, T: EcuManager> CommunicationVariantDetection for UdsManager<
             DetectionPhase::Activation => true,
             DetectionPhase::Redetection => {
                 // Explicit re-detection: AssumedOnline -> NotTested.
-                self.reset_ecu_states().await;
+                self.reset_ecu_states(EcuStateResetScope::AssumedOnlineOnly)
+                    .await;
                 false
             }
         };
@@ -1171,7 +1202,7 @@ mod tests {
 
     use cda_interfaces::{
         Connectivity, DiagServiceError, EcuState, HashMap, ServicePayload, TransportResponse,
-        UdsVariant, VariantDetection, VariantState,
+        UdsVariant, VariantDetection, VariantLookupMode, VariantState,
         communication_control::{
             ActivationCause, CommunicationAccess, CommunicationError, CommunicationGuard,
             CommunicationState, VariantDetectionMode,
@@ -1452,6 +1483,69 @@ mod tests {
             variant_state,
             variant_index: None,
         }
+    }
+
+    /// Disabled communication that counts activation requests.
+    #[derive(Default)]
+    struct DisabledAccess {
+        activations: AtomicUsize,
+    }
+
+    impl CommunicationAccess for DisabledAccess {
+        fn state(&self) -> CommunicationState {
+            CommunicationState::Disabled
+        }
+
+        fn acquire(&self) -> Result<CommunicationGuard, CommunicationError> {
+            Err(CommunicationError::Disabled)
+        }
+
+        fn request_activate(&self, _cause: ActivationCause) -> CommunicationState {
+            self.activations.fetch_add(1, Ordering::SeqCst);
+            CommunicationState::Disabled
+        }
+
+        fn variant_detection(&self) -> VariantDetectionMode {
+            VariantDetectionMode::Always
+        }
+    }
+
+    /// Runs a variant lookup for an untested ECU with disabled communication and
+    /// returns whether it succeeded and how often activation was requested.
+    async fn untested_variant_lookup(mode: VariantLookupMode) -> (bool, usize) {
+        let access = Arc::new(DisabledAccess::default());
+        let gateway = probe_reply_gateway(vec![], Arc::new(AtomicUsize::new(0)));
+        let ecus = Arc::new(HashMap::from_iter([(
+            "TestECU".to_owned(),
+            RwLock::new(TestEcuDb::new().with_status(offline(VariantState::NotTested))),
+        )]));
+        let manager = UdsManager::new_for_raw_payload_tests(
+            gateway,
+            ecus,
+            FaultConfig::default(),
+            Arc::clone(&access) as Arc<dyn CommunicationAccess>,
+        );
+        let found = manager
+            .uds_ecu_variant_lookup("TestECU", mode)
+            .await
+            .is_ok();
+        (found, access.activations.load(Ordering::SeqCst))
+    }
+
+    #[tokio::test]
+    async fn passive_variant_lookup_does_not_activate_communication() {
+        assert_eq!(
+            untested_variant_lookup(VariantLookupMode::Passive).await,
+            (false, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn activating_variant_lookup_requests_activation() {
+        assert_eq!(
+            untested_variant_lookup(VariantLookupMode::RequestActivation).await,
+            (false, 1)
+        );
     }
 
     #[tokio::test]

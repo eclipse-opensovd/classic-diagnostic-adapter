@@ -175,6 +175,8 @@ pub(crate) mod docs_endpoint {
             is_async,
             request_params_schema,
             response_params_schema,
+            capability_put: true,
+            async_post_response_schema: None,
         };
 
         let base_path =

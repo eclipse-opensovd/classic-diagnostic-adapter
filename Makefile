@@ -106,6 +106,10 @@ actions-update-lockfile:
 	# Install with: gh extension install github/gh-actions-lock
 	gh actions-lock
 
+bazel-update-lockfile:
+	CARGO_BAZEL_REPIN=1 bazel fetch --lockfile_mode=update @cda_crates//... @can_crates//... @systemd_crates//...
+	bazel mod deps --lockfile_mode=update
+	cd bazel/vendor-consumer-test && bazel mod deps --lockfile_mode=update
 lint:
 	cargo +$(STABLE) clippy --all-targets $(ARGS) -- --deny=warnings
 

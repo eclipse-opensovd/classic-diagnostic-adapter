@@ -29,10 +29,8 @@
 //! Do not add tests here that rely on the default `lookup_request_seed_service`
 //! behavior with `TestSecurityPlugin`.
 
-use std::path::PathBuf;
-
 use cda_core::EcuManager;
-use cda_interfaces::DiagServiceError;
+use cda_interfaces::{DiagServiceError, util::test_utils::test_mdd_path};
 use cda_plugin_security::{DefaultSecurityPluginData, mock::TestSecurityPlugin};
 use opensovd_cda_lib::{config::configfile::Configuration, mdd::load_databases};
 
@@ -46,13 +44,6 @@ fn lookup_request_seed_vendor_override(
     let _ = (ecu_mgr, level);
     Err(DiagServiceError::InvalidRequest(
         "vendor override called".to_owned(),
-    ))
-}
-
-fn test_mdd_path() -> PathBuf {
-    PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../testcontainer/odx/FLXC1000.mdd"
     ))
 }
 
@@ -75,11 +66,10 @@ fn describe_result(result: &Result<cda_interfaces::SecurityAccess, DiagServiceEr
 #[tokio::test]
 async fn vendor_override_is_dispatched_for_matching_concrete_type() {
     let config = Configuration::default();
-    let mdd_paths = vec![test_mdd_path()];
-    let (databases, _file_managers) =
-        load_databases::<TestSecurityPlugin>(&config, &mdd_paths, None)
-            .await
-            .expect("failed to load test ECU database");
+    let mdd_paths = vec![test_mdd_path("FLXC1000.mdd")];
+    let databases = load_databases::<TestSecurityPlugin>(&config, &mdd_paths, None)
+        .await
+        .expect("failed to load test ECU database");
     let (_, ecu_lock) = databases.iter().next().expect("no ECU was loaded");
     let ecu_manager = ecu_lock.read().await;
 
@@ -95,11 +85,10 @@ async fn vendor_override_is_dispatched_for_matching_concrete_type() {
 #[tokio::test]
 async fn dispatcher_falls_back_when_concrete_type_does_not_match() {
     let config = Configuration::default();
-    let mdd_paths = vec![test_mdd_path()];
-    let (databases, _file_managers) =
-        load_databases::<DefaultSecurityPluginData>(&config, &mdd_paths, None)
-            .await
-            .expect("failed to load test ECU database");
+    let mdd_paths = vec![test_mdd_path("FLXC1000.mdd")];
+    let databases = load_databases::<DefaultSecurityPluginData>(&config, &mdd_paths, None)
+        .await
+        .expect("failed to load test ECU database");
     let (_, ecu_lock) = databases.iter().next().expect("no ECU was loaded");
     let ecu_manager = ecu_lock.read().await;
 

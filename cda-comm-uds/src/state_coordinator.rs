@@ -77,7 +77,7 @@ impl EcuStateCoordinator {
     /// Requesting the variant detection is up to the caller.
     #[tracing::instrument(skip_all, fields(ecu_name, dlt_context = dlt_ctx!("UDS")))]
     pub(crate) async fn handle_ecu_connected(&self, ecu_name: &str) -> EcuConnectOutcome {
-        tracing::info!(ecu_name, "ECU connected - setting connectivity to Online");
+        tracing::debug!(ecu_name, "ECU connected");
 
         let Some(handle) = self.handles.get(ecu_name) else {
             return EcuConnectOutcome::default();
@@ -112,10 +112,7 @@ impl EcuStateCoordinator {
     /// Does NOT acquire any `RwLock<EcuManager>` - safe to call from any context.
     #[tracing::instrument(skip_all, fields(ecu_name, dlt_context = dlt_ctx!("UDS")))]
     pub(crate) async fn handle_ecu_disconnected(&self, ecu_name: &str) {
-        tracing::info!(
-            ecu_name,
-            "ECU disconnected - setting connectivity to Offline"
-        );
+        tracing::debug!(ecu_name, "ECU disconnected");
 
         if let Some(handle) = self.handles.get(ecu_name)
             && let Err(error) = handle.actor_ref.ask(EcuDisconnected).await
@@ -131,10 +128,7 @@ impl EcuStateCoordinator {
     /// [`Self::handle_ecu_disconnected`].
     #[tracing::instrument(skip_all, fields(ecu_name, dlt_context = dlt_ctx!("UDS")))]
     async fn handle_gateway_connection_lost(&self, ecu_name: &str) {
-        tracing::info!(
-            ecu_name,
-            "Gateway connection lost - setting connectivity to Offline"
-        );
+        tracing::debug!(ecu_name, "Gateway connection lost");
 
         if let Some(handle) = self.handles.get(ecu_name)
             && let Err(error) = handle.actor_ref.ask(EcuConnectionLost).await

@@ -17,18 +17,28 @@ module(
 
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.0.0")
-bazel_dep(name = "rules_rust", version = "0.68.1")
+bazel_dep(name = "rules_rust", version = "0.71.3")
 single_version_override(
     module_name = "rules_rust",
-    version = "0.68.1",
+    version = "0.71.3",
 )
 
-bazel_dep(name = "mbedtls-rs", version = "0.1.0")
-git_override(
-    module_name = "mbedtls-rs",
-    commit = "1dac0d8c6a80feb3864e86aac80b35cf34b10f87",
-    remote = "https://github.com/eclipse-opensovd/mbedtls-rs.git",
+# mbedtls-rs is fetched as a plain source archive, not as a Bazel module, so CDA
+# does not rely on it shipping a crate-universe lockfile, which rules_rust
+# requires from non-root modules. Its MODULE.bazel is not evaluated, and its
+# mbedtls_crates hub is not needed: //bazel:rust_crate.bzl builds mbedtls-rs
+# against cda_crates. Its BUILD files need rules_cc and rules_rust. Keep the
+# commit in sync with the mbedtls-rs rev in Cargo.toml.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "mbedtls-rs",
+    integrity = "sha256-NQxu0aCvsyG5wTud2ibdFhZJarDChmJeqEVLOLOowQw=",
+    strip_prefix = "mbedtls-rs-550462fca12e67d7581085d0417aa11371029c84",
+    urls = ["https://github.com/eclipse-opensovd/mbedtls-rs/archive/550462fca12e67d7581085d0417aa11371029c84.tar.gz"],
 )
+
+bazel_dep(name = "rules_cc", version = "0.2.18")
 
 rust = use_extension(
     "@rules_rust//rust:extensions.bzl",
@@ -93,7 +103,7 @@ cda_crate_universe.from_cargo(
 use_repo(
     cda_crate_universe,
     cda_crates = "cda_crates",
-    cda_ed25519_dalek = "cda_crates__ed25519-dalek-2.2.0",
+    cda_ed25519_dalek = "cda_crates__ed25519-dalek-3.0.0",
 )
 
 can_crate_universe = use_extension(
@@ -105,16 +115,25 @@ can_crate_universe.spec(
     package = "tokio-socketcan-isotp",
     tag = "v0.6.0",
 )
-can_crate_universe.spec(
-    package = "sd-notify",
-    version = "=0.5.0",
-)
+
 # CAN must share CDA's Tokio crate so sockets can register with its runtime.
 can_crate_universe.annotation(
     crate = "tokio",
     override_target_lib = "@cda_crates//:tokio",
 )
-can_crate_universe.from_specs(
-    name = "can_crates",
-)
+can_crate_universe.from_specs(name = "can_crates")
 use_repo(can_crate_universe, "can_crates")
+
+# sd-notify for cda-extra's systemd-notify feature, which the Linux build enables. cda_crates resolves
+# the workspace with default features only, so the optional dependency gets a hub of its own. It is
+# kept out of can_crates, so a consumer can build the CDA for Linux without the CAN crates.
+systemd_crate_universe = use_extension(
+    "//bazel:systemd_crate_extension.bzl",
+    "crate",
+)
+systemd_crate_universe.spec(
+    package = "sd-notify",
+    version = "=0.5.0",
+)
+systemd_crate_universe.from_specs(name = "systemd_crates")
+use_repo(systemd_crate_universe, "systemd_crates")

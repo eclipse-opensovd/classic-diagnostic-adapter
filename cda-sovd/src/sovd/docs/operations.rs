@@ -41,13 +41,21 @@ pub struct OperationDocsMeta {
     /// JSON Schema describing the operation's response parameters. `None` if
     /// the operation produces no response data.
     pub response_params_schema: Option<Schema>,
+    /// Whether the execution supports capability changes through PUT
+    /// (ISO 17978-3 Section 7.14.9). Unsupported capabilities must not be described
+    /// (Section 7.14.5), so the PUT method is omitted when `false`.
+    pub capability_put: bool,
+    /// JSON Schema of the 202 body of an asynchronous POST. `None` uses the
+    /// default schema with `id`, `status`, `parameters` and `errors`.
+    pub async_post_response_schema: Option<Schema>,
 }
 
 /// Build the `PathItem` entries for a single operation's execution endpoints.
 ///
 /// Returns an ordered map with two entries:
 /// - `{base_path}/executions` - POST (start), GET (list)
-/// - `{base_path}/executions/{execution-id}` - GET (status), PUT (capabilities), DELETE (terminate)
+/// - `{base_path}/executions/{execution-id}` - GET (status), DELETE (terminate) and, if
+///   [`OperationDocsMeta::capability_put`] is set, PUT (capabilities)
 ///
 /// The second entry is only present for asynchronous operations.
 pub fn build_path_items(base_path: &str, meta: &OperationDocsMeta) -> IndexMap<String, PathItem> {
@@ -81,7 +89,10 @@ fn build_post_operation(meta: &OperationDocsMeta) -> Operation {
     post_op.request_body = Some(json_request_body(post_request_schema));
 
     if meta.is_async {
-        let async_response_schema = build_async_response_schema(meta);
+        let async_response_schema = meta
+            .async_post_response_schema
+            .clone()
+            .unwrap_or_else(|| build_async_response_schema(meta));
         post_op.responses = Some(responses(vec![
             (
                 202,
@@ -148,11 +159,14 @@ fn build_list_executions_operation(meta: &OperationDocsMeta) -> Operation {
 
 /// Build the `PathItem` for `/executions/{execution-id}` (async operations only).
 ///
-/// Contains GET (status, 7.14.7), PUT (capabilities, 7.14.9) and DELETE (terminate, 7.14.8).
+/// Contains GET (status, 7.14.7), DELETE (terminate, 7.14.8) and, if supported, PUT
+/// (capabilities, 7.14.9).
 fn build_execution_id_path_item(meta: &OperationDocsMeta) -> PathItem {
     PathItem {
         get: Some(build_get_status_operation(meta)),
-        put: Some(build_put_capability_operation(meta)),
+        put: meta
+            .capability_put
+            .then(|| build_put_capability_operation(meta)),
         delete: Some(build_delete_terminate_operation(meta)),
         extensions: path_item_extensions(meta),
         ..Default::default()
@@ -428,6 +442,8 @@ mod tests {
                     "result": { "type": "string" }
                 }
             })),
+            capability_put: true,
+            async_post_response_schema: None,
         };
 
         let schema = build_async_response_schema(&meta);
@@ -452,6 +468,58 @@ mod tests {
                 .get("parameters")
                 .and_then(|parameters| parameters.get("required"))
                 .is_none()
+        );
+    }
+
+    fn async_meta(
+        capability_put: bool,
+        async_post_response_schema: Option<Schema>,
+    ) -> OperationDocsMeta {
+        OperationDocsMeta {
+            name: "Test operation".to_owned(),
+            is_async: true,
+            request_params_schema: None,
+            response_params_schema: None,
+            capability_put,
+            async_post_response_schema,
+        }
+    }
+
+    fn execution_id_path_item(meta: &OperationDocsMeta) -> PathItem {
+        build_path_items("/test", meta)
+            .swap_remove("/test/executions/{execution-id}")
+            .expect("async operations must have an execution path item")
+    }
+
+    #[test]
+    fn capability_put_controls_the_put_method() {
+        let with_put = execution_id_path_item(&async_meta(true, None));
+        assert!(with_put.put.is_some());
+
+        let without_put = execution_id_path_item(&async_meta(false, None));
+        assert!(without_put.put.is_none());
+        assert!(without_put.get.is_some());
+        assert!(without_put.delete.is_some());
+    }
+
+    #[test]
+    fn async_post_response_schema_replaces_the_default() {
+        let custom = schemars::json_schema!({
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        });
+        let paths = build_path_items("/test", &async_meta(true, Some(custom.clone())));
+        let post = serde_json::to_value(
+            paths
+                .get("/test/executions")
+                .and_then(|item| item.post.as_ref())
+                .expect("POST must be documented"),
+        )
+        .expect("operation serializes");
+        assert_eq!(
+            post.pointer("/responses/202/content/application~1json/schema"),
+            Some(&serde_json::Value::from(custom))
         );
     }
 }

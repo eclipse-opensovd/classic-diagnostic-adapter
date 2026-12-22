@@ -11,21 +11,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use aide::{axum::IntoApiResponse, transform::TransformOperation};
+use aide::{UseApi, axum::IntoApiResponse, transform::TransformOperation};
 use axum::{
     Json,
     body::Bytes,
-    extract::{Query, State},
+    extract::{OriginalUri, Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
 use cda_interfaces::{
     BinaryEncoding, DiagComm, DiagServiceError, DynamicPlugin, SchemaProvider, UdsEcu,
     diagservices::{DiagServiceJsonResponse, DiagServiceResponseType},
-    file_manager::FileManager,
+    mdd_chunks::{EmbeddedFiles, EmbeddedFilesProvider},
 };
-use cda_plugin_security::SecurityPlugin;
+use cda_plugin_security::{Secured, SecurityPlugin};
 use http::{HeaderMap, StatusCode};
+use opensovd_axum_extra::ExtractHost;
 
 use crate::{
     openapi,
@@ -46,20 +47,23 @@ pub(crate) mod faults;
 pub(crate) mod genericservice;
 pub(crate) mod modes;
 pub(crate) mod operations;
+pub(crate) mod status;
 pub(crate) mod x_single_ecu_jobs;
 pub(crate) mod x_sovd2uds_bulk_data;
 pub(crate) mod x_sovd2uds_download;
 
 // [[ dimpl~sovd-api-component-sdgsd, GET /components/{ecu} SDG handler ]]
-pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T, U>>,
+pub(crate) async fn get<T: UdsEcu + EmbeddedFilesProvider + Clone>(
+    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::components::ComponentQuery>,
         ApiError,
     >,
+    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+    OriginalUri(uri): OriginalUri,
 ) -> impl IntoApiResponse {
     let include_schema = query.include_schema;
-    let base_path = format!("http://localhost:20002/vehicle/v15/components/{ecu_name}");
+    let base_path = format!("http://{host}{}", uri.path());
     let variant = match get_variant(&ecu_name, &uds).await {
         Ok(v) => v,
         Err(e) => {
@@ -108,6 +112,10 @@ pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
         None
     };
 
+    let available = AvailableCollections::query(&uds, &ecu_name).await;
+    let link =
+        |present: bool, collection: &str| present.then(|| format!("{base_path}/{collection}"));
+
     (
         StatusCode::OK,
         Json(sovd_interfaces::components::ecu::get::Response {
@@ -115,70 +123,110 @@ pub(crate) async fn get<T: UdsEcu + Clone, U: FileManager>(
             name: ecu_name.to_string(),
             variant,
             last_seen,
-            locks: format!("{base_path}/locks"),
-            operations: format!("{base_path}/operations"),
-            configurations: format!("{base_path}/configurations"),
-            data: format!("{base_path}/data"),
+            // Locks, modes, faults and the comparam operations are provided by the CDA
+            // for every ECU, independent of the diagnostic description.
+            // `configurations/{service}` serves every DID, even when no service is in a
+            // configuration functional class, so the collection is always available.
+            locks: link(true, "locks"),
+            operations: link(true, "operations"),
+            configurations: link(true, "configurations"),
+            data: link(available.data, "data"),
+            faults: link(true, "faults"),
+            modes: link(true, "modes"),
             sdgs,
-            single_ecu_jobs: format!("{base_path}/x-single-ecu-jobs"),
-            bulk_data: format!("{base_path}/bulk-data"),
+            bulk_data: link(available.bulk_data, "bulk-data"),
             x_sovd2uds_bulk_data: format!("{base_path}/x-sovd2uds-bulk-data"),
             x_sovd2uds_download: format!("{base_path}/x-sovd2uds-download"),
-            faults: format!("{base_path}/faults"),
             genericservice: format!("{base_path}/genericservice"),
-            modes: format!("{base_path}/modes"),
+            single_ecu_jobs: link(available.single_ecu_jobs, "x-single-ecu-jobs"),
             schema,
+            ..Default::default()
         }),
     )
         .into_response()
 }
 
+fn variant_map(
+    name: &str,
+    logical_address: u16,
+    is_base_variant: bool,
+) -> sovd_interfaces::components::ecu::Variant {
+    use sovd_interfaces::components::ecu::variant;
+    [
+        (variant::NAME, name.to_owned()),
+        (variant::LOGICAL_ADDRESS, format!("0x{logical_address:02x}")),
+        (variant::IS_BASE_VARIANT, is_base_variant.to_string()),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
+}
+
+/// Collections whose presence depends on the diagnostic description of the ECU.
+struct AvailableCollections {
+    data: bool,
+    single_ecu_jobs: bool,
+    bulk_data: bool,
+}
+
+impl AvailableCollections {
+    /// Looks the collections up without a security plugin: the capability document
+    /// describes what the ECU provides, not what the caller may access.
+    async fn query<T: UdsEcu + EmbeddedFilesProvider>(uds: &T, ecu_name: &str) -> Self {
+        let unrestricted: DynamicPlugin = Box::new(());
+        Self {
+            data: uds
+                .get_components_data_info(ecu_name, &unrestricted)
+                .await
+                .is_ok_and(|items| !items.is_empty()),
+            single_ecu_jobs: uds
+                .get_components_single_ecu_jobs_info(ecu_name)
+                .await
+                .is_ok_and(|items| !items.is_empty()),
+            bulk_data: match uds.embedded_files(ecu_name).await {
+                Ok(files) => !files.list().await.is_empty(),
+                Err(_) => false,
+            },
+        }
+    }
+}
+
 pub(crate) fn docs_get(op: TransformOperation) -> TransformOperation {
+    const EXAMPLE_BASE: &str = "http://localhost:20002/sovd/v1/components/my_ecu";
     op.description("Get ECU details")
         .response_with::<200, Json<sovd_interfaces::components::ecu::Ecu>, _>(|res| {
             res.example(sovd_interfaces::components::ecu::Ecu {
                 id: "my_ecu".to_string(),
                 name: "My ECU".to_string(),
-                variant: sovd_interfaces::components::ecu::Variant {
-                    name: "Variant Name".to_owned(),
-                    is_base_variant: false,
-                    state: sovd_interfaces::components::ecu::State::Online,
-                    logical_address: "0x42".to_owned(),
-                },
+                variant: variant_map("Variant Name", 0x42, false),
                 last_seen: Some("2026-10-09T08:15:00Z".to_owned()),
-                locks: "http://localhost:20002/vehicle/v15/components/my_ecu/locks".to_string(),
-                operations: "http://localhost:20002/vehicle/v15/components/my_ecu/operations"
-                    .to_string(),
-                data: "http://localhost:20002/vehicle/v15/components/my_ecu/data".to_string(),
-                configurations:
-                    "http://localhost:20002/vehicle/v15/components/my_ecu/configurations"
-                        .to_string(),
-                sdgs: None,
-                single_ecu_jobs:
-                    "http://localhost:20002/vehicle/v15/components/my_ecu/x-single-ecu-jobs"
-                        .to_string(),
-                bulk_data: "http://localhost:20002/vehicle/v15/components/my_ecu/bulk-data"
-                    .to_string(),
-                x_sovd2uds_bulk_data:
-                    "http://localhost:20002/vehicle/v15/components/my_ecu/x-sovd2uds-bulk-data"
-                        .to_string(),
-                x_sovd2uds_download:
-                    "http://localhost:20002/vehicle/v15/components/my_ecu/x-sovd2uds-download"
-                        .to_string(),
-                faults: "http://localhost:20002/vehicle/v15/components/my_ecu/faults".to_string(),
-                genericservice:
-                    "http://localhost:20002/vehicle/v15/components/my_ecu/genericservice"
-                        .to_string(),
-                modes: "http://localhost:20002/vehicle/v15/components/my_ecu/modes".to_string(),
-                schema: None,
+                locks: Some(format!("{EXAMPLE_BASE}/locks")),
+                operations: Some(format!("{EXAMPLE_BASE}/operations")),
+                data: Some(format!("{EXAMPLE_BASE}/data")),
+                configurations: Some(format!("{EXAMPLE_BASE}/configurations")),
+                single_ecu_jobs: Some(format!("{EXAMPLE_BASE}/x-single-ecu-jobs")),
+                faults: Some(format!("{EXAMPLE_BASE}/faults")),
+                modes: Some(format!("{EXAMPLE_BASE}/modes")),
+                bulk_data: Some(format!("{EXAMPLE_BASE}/bulk-data")),
+                x_sovd2uds_bulk_data: format!("{EXAMPLE_BASE}/x-sovd2uds-bulk-data"),
+                x_sovd2uds_download: format!("{EXAMPLE_BASE}/x-sovd2uds-download"),
+                genericservice: format!("{EXAMPLE_BASE}/genericservice"),
+                ..Default::default()
             })
             .description("Response with ECU information (i.e. detected variant) and service URLs")
         })
 }
 
-pub(crate) async fn post<T: UdsEcu + Clone, U: FileManager>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T, U>>,
+pub(crate) async fn post<T: UdsEcu + Clone>(
+    UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
+    State(WebserverEcuState {
+        ecu_name,
+        uds,
+        locks,
+        ..
+    }): State<WebserverEcuState<T>>,
 ) -> Response {
+    require_ecu_access!(write, security_plugin, &ecu_name, &locks, false);
     update(&ecu_name, uds).await
 }
 
@@ -188,9 +236,18 @@ pub(crate) async fn post<T: UdsEcu + Clone, U: FileManager>(
 // Delegates to the UDS layer which sends diagnostic requests to the ECU and
 // evaluates the responses against known variant patterns. Returns 200 with
 // the resulting variant on success or an error response if detection fails.
-pub(crate) async fn put<T: UdsEcu + Clone, U: FileManager>(
-    State(WebserverEcuState { ecu_name, uds, .. }): State<WebserverEcuState<T, U>>,
+// Detection sends UDS requests and changes the state other clients rely on,
+// so it needs a token and a write lock like every other ECU write.
+pub(crate) async fn put<T: UdsEcu + Clone>(
+    UseApi(Secured(security_plugin), _): UseApi<Secured, ()>,
+    State(WebserverEcuState {
+        ecu_name,
+        uds,
+        locks,
+        ..
+    }): State<WebserverEcuState<T>>,
 ) -> Response {
+    require_ecu_access!(write, security_plugin, &ecu_name, &locks, false);
     update(&ecu_name, uds).await
 }
 
@@ -226,12 +283,12 @@ async fn get_variant<T: UdsEcu>(
 ) -> Result<sovd_interfaces::components::ecu::Variant, DiagServiceError> {
     let status = uds.get_ecu_state(ecu_name).await?;
     let logical_address = uds.get_logical_address(ecu_name).await?;
-    Ok(sovd_interfaces::components::ecu::Variant {
-        name: status.name().unwrap_or("Unknown").to_owned(),
-        is_base_variant: status.is_base_variant(),
-        state: status.into_sovd(),
-        logical_address: format!("0x{logical_address:02x}"),
-    })
+    // The connection state is entity status, reported by `{entity}/status` (section 7.19.2).
+    Ok(variant_map(
+        status.name().unwrap_or("Unknown"),
+        logical_address,
+        status.is_base_variant(),
+    ))
 }
 
 impl IntoSovd for cda_interfaces::datatypes::ComplexComParamValue {
@@ -382,7 +439,7 @@ fn format_data_response<R: cda_interfaces::diagservices::DiagServiceResponse>(
         return api_error_from_diag_response(&response, include_schema).into_response();
     }
 
-    if response.is_empty() {
+    if !response.has_application_data() {
         return StatusCode::NO_CONTENT.into_response();
     }
 
@@ -544,10 +601,25 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| true);
+        mock.expect_has_application_data().returning(|| false);
 
         let service = DiagComm::new("ReadRPM", DiagCommType::Data);
         let response = format_data_response(mock, &service, true, false, None, BinaryEncoding::Hex);
+
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(body_bytes(response).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn positive_ack_without_client_data_returns_no_content_for_raw_accept() {
+        let mut mock = MockDiagServiceResponse::new();
+        mock.expect_response_type()
+            .returning(|| DiagServiceResponseType::Positive);
+        mock.expect_has_application_data().returning(|| false);
+
+        let service = DiagComm::new("WriteDID", DiagCommType::Data);
+        let response =
+            format_data_response(mock, &service, false, false, None, BinaryEncoding::Hex);
 
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert!(body_bytes(response).await.is_empty());
@@ -558,7 +630,7 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| false);
+        mock.expect_has_application_data().returning(|| true);
         mock.expect_into_json().returning(|_| {
             let mut map = serde_json::Map::new();
             map.insert("rpm".to_string(), serde_json::json!(1200));
@@ -588,7 +660,7 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| false);
+        mock.expect_has_application_data().returning(|| true);
         mock.expect_into_json().returning(|_| {
             Ok(DiagServiceJsonResponse {
                 data: serde_json::Value::Null,
@@ -607,7 +679,7 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| false);
+        mock.expect_has_application_data().returning(|| true);
         mock.expect_into_json().returning(|_| {
             Ok(DiagServiceJsonResponse {
                 data: serde_json::json!([1, 2, 3]),
@@ -629,7 +701,7 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| false);
+        mock.expect_has_application_data().returning(|| true);
         mock.expect_into_json().returning(|_| {
             Err(cda_interfaces::DiagServiceError::InvalidRequest(
                 "test".into(),
@@ -647,7 +719,7 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| false);
+        mock.expect_has_application_data().returning(|| true);
         mock.expect_get_raw()
             .return_const(vec![0xDEu8, 0xAD, 0xBE, 0xEF]);
 
@@ -665,7 +737,7 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| false);
+        mock.expect_has_application_data().returning(|| true);
         mock.expect_into_json().returning(|_| {
             Ok(DiagServiceJsonResponse {
                 data: serde_json::Value::Object(serde_json::Map::new()),
@@ -701,7 +773,7 @@ mod tests {
         let mut mock = MockDiagServiceResponse::new();
         mock.expect_response_type()
             .returning(|| DiagServiceResponseType::Positive);
-        mock.expect_is_empty().returning(|| false);
+        mock.expect_has_application_data().returning(|| true);
         mock.expect_into_json().returning(|_| {
             let mut map = serde_json::Map::new();
             map.insert("voltage".to_string(), serde_json::json!(12.0));
@@ -886,5 +958,68 @@ mod tests {
             }
             other => panic!("expected Raw, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod available_collections_tests {
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use cda_interfaces::{
+        DiagServiceError, HashMap,
+        mdd_chunks::{ChunkMetaData, ChunkType},
+        mock::{MockEmbeddedFiles, MockUdsEcu},
+    };
+
+    use super::AvailableCollections;
+
+    fn uds_with_embedded_files(result: Result<MockEmbeddedFiles, DiagServiceError>) -> MockUdsEcu {
+        let mut uds = MockUdsEcu::new();
+        uds.expect_get_components_data_info()
+            .returning(|_, _| Ok(Vec::new()));
+        uds.expect_get_components_single_ecu_jobs_info()
+            .returning(|_| Ok(Vec::new()));
+        let result = result.map(Arc::new);
+        uds.expect_embedded_file_store()
+            .returning(move |_| result.clone());
+        uds
+    }
+
+    fn one_file() -> MockEmbeddedFiles {
+        MockEmbeddedFiles::new(
+            [(
+                "file-1".to_owned(),
+                (
+                    ChunkMetaData {
+                        type_: ChunkType::EmbeddedFile,
+                        name: "hello.txt".to_owned(),
+                        uncompressed_size: 5,
+                        content_type: Some("text/plain".to_owned()),
+                    },
+                    Bytes::from_static(b"hello"),
+                ),
+            )]
+            .into_iter()
+            .collect::<HashMap<_, _>>(),
+        )
+    }
+
+    #[tokio::test]
+    async fn bulk_data_is_available_with_embedded_files() {
+        let uds = uds_with_embedded_files(Ok(one_file()));
+        assert!(AvailableCollections::query(&uds, "ECU1").await.bulk_data);
+    }
+
+    #[tokio::test]
+    async fn bulk_data_is_unavailable_without_embedded_files() {
+        let uds = uds_with_embedded_files(Ok(MockEmbeddedFiles::new(HashMap::default())));
+        assert!(!AvailableCollections::query(&uds, "ECU1").await.bulk_data);
+    }
+
+    #[tokio::test]
+    async fn bulk_data_is_unavailable_when_lookup_fails() {
+        let uds = uds_with_embedded_files(Err(DiagServiceError::NotFound("ECU1".to_owned())));
+        assert!(!AvailableCollections::query(&uds, "ECU1").await.bulk_data);
     }
 }
