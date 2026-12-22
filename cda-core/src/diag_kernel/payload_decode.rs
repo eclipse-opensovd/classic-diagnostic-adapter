@@ -3083,12 +3083,13 @@ mod tests {
                 .await
                 .expect("Expected successful conversion from UDS");
             let mapped = response.mapped_data.expect("mapped data missing");
-            match mapped.data.get("param1") {
-                Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::RawContainer(
-                    raw,
-                )) => compu_methods.push(raw.compu_method.clone().expect("no compu method")),
-                _ => panic!("param1 is not RawContainer"),
-            }
+            let Some(DiagDataTypeContainer::Struct(fields)) = mapped.data.get("main_param") else {
+                panic!("Expected nested main_param");
+            };
+            let Some(DiagDataTypeContainer::RawContainer(raw)) = fields.get("param1") else {
+                panic!("param1 is not RawContainer");
+            };
+            compu_methods.push(raw.compu_method.clone().expect("no compu method"));
         }
 
         let [first, second] = compu_methods.as_slice() else {
