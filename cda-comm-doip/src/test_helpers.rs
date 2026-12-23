@@ -355,7 +355,7 @@ fn session_with_sender(
 ) -> Arc<GatewaySession> {
     Arc::new(GatewaySession::new(
         DoipTransportConfig {
-            tester_ip: "127.0.0.1".to_owned(),
+            address: crate::address::DoipAddress::Ipv4(std::net::Ipv4Addr::LOCALHOST),
             port: fake.port(),
             vir_source_port: crate::config::VirSourcePort::default(),
             tls_port: 0,
@@ -415,6 +415,10 @@ impl EcuConnectivityHandler for OrderRecorder {
     }
 
     async fn on_ecu_replied(&self, _ecu_name: &str) {}
+}
+
+pub(crate) fn ipv6_loopback_available() -> bool {
+    std::net::UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_ok()
 }
 
 #[cfg(test)]

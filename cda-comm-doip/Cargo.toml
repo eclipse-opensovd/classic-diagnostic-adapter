@@ -51,6 +51,16 @@ tracing = { workspace = true }
 
 mbedtls-rs = { workspace = true, optional = true }
 
+[target.'cfg(not(any(target_os = "nto", target_os = "qnx")))'.dependencies]
+if-addrs = { workspace = true }
+
+[target.'cfg(any(target_os = "nto", target_os = "qnx"))'.dependencies]
+libc = { workspace = true }
+
+# Exercise the QNX interface lookup on Linux as well.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
+
 [features]
 default = []
 # EXPERIMENTAL
