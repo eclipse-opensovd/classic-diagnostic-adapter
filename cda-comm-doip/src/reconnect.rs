@@ -23,8 +23,7 @@ use doip_definitions::header::ProtocolVersion;
 use tokio::sync::RwLock;
 
 use crate::{
-    DiscoveredGateway, DoipTransportConfig, bind_vir_socket, discovery_target,
-    error::DoipGatewaySetupError, vir_vam,
+    DiscoveredGateway, DoipTransportConfig, bind_vir_socket, error::DoipGatewaySetupError, vir_vam,
 };
 
 /// Gateways to connect to directly, and gateways that need a VIR search.
@@ -127,8 +126,6 @@ where
     T: EcuAddresses,
     F: Future<Output = ()> + Send + 'static,
 {
-    let target = discovery_target(transport_config)
-        .map_err(|error| DiagServiceError::ResourceError(error.to_string()))?;
     let (mut socket, _) = bind_vir_socket(transport_config)
         .await
         .map_err(|error| match error {
@@ -138,7 +135,8 @@ where
             other => DiagServiceError::ResourceError(other.to_string()),
         })?;
     let gateways =
-        vir_vam::get_vehicle_identification(&mut socket, netmask, target, ecus, shutdown).await?;
+        vir_vam::get_vehicle_identification(&mut socket, netmask, transport_config, ecus, shutdown)
+            .await?;
     Ok(gateways
         .into_iter()
         .filter(|gateway| wanted.contains(&gateway.logical_address))

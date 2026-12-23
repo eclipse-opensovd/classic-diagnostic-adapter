@@ -550,6 +550,7 @@ dependencies = [
  "doip-definitions",
  "futures",
  "if-addrs",
+ "libc",
  "mbedtls-rs",
  "openssl",
  "schemars 1.2.3",

@@ -12,7 +12,7 @@
  */
 
 use std::{
-    net::IpAddr,
+    net::{IpAddr, Ipv6Addr},
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
@@ -66,6 +66,7 @@ mod vir_vam;
 pub(crate) mod test_helpers;
 
 use crate::{
+    address::DoipAddress,
     config::{DoipConfig, VirSourcePort},
     connections::{ConnectControl, EcuError},
     gateway_session::{ConnectFailure, DirectRejection, GatewaySession},
@@ -414,16 +415,12 @@ impl From<&DiscoveredGateway> for KnownGateway {
 }
 
 /// Transport-level settings shared across all `DoIP` gateway connections.
-/// Built once from `DoipConfig` in `DoipDiagGateway::new`; cloned into each
-/// `GatewayDoipConfig` when a specific gateway is discovered.
+/// Resolved when communication is enabled and cloned into each
+/// `GatewayDoipConfig` when a gateway is discovered.
 #[derive(Clone)]
 pub(crate) struct DoipTransportConfig {
-    /// IP address of the diagnostic tester interface.
-    pub(crate) tester_ip: String,
-    /// Interface index for IPv6 multicast and link-local TCP connections.
-    pub(crate) ipv6_interface_index: Option<u32>,
-    /// Multicast group used for IPv6 vehicle discovery.
-    pub(crate) ipv6_multicast_group: String,
+    /// Tester address and family-specific discovery settings.
+    pub(crate) address: DoipAddress,
     /// TCP port for `DoIP` communication.
     pub(crate) port: u16,
     /// Local UDP port (or range) VIRs are sent from, see `DoipConfig::vir_source_port`.
@@ -582,35 +579,21 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
         })
     }
 
-    fn transport_config(&self) -> DoipTransportConfig {
+    fn validated_transport_config(&self) -> Result<DoipTransportConfig, DoipGatewaySetupError> {
+        // The interface may only be available when communication is enabled.
         let config = &self.config;
-        DoipTransportConfig {
-            tester_ip: config.tester_address.clone(),
-            ipv6_interface_index: None,
-            ipv6_multicast_group: config.ipv6_multicast_group.clone(),
+        let address = config
+            .resolve_tester_address()
+            .map_err(|error| DoipGatewaySetupError::InvalidConfiguration(error.to_string()))?;
+        Ok(DoipTransportConfig {
+            address,
             port: config.gateway_port,
             vir_source_port: config.vir_source_port,
             tls_port: config.tls_port,
             send_diagnostic_message_ack: config.send_diagnostic_message_ack,
             send_timeout: Duration::from_millis(config.send_timeout_ms),
             alive_check_interval: Duration::from_secs(config.alive_check_interval_secs),
-        }
-    }
-
-    fn validated_transport_config(&self) -> Result<DoipTransportConfig, DoipGatewaySetupError> {
-        // Checked here and not at startup, so that communication can be enabled
-        // later (e.g. on demand) while the network interface is not up yet.
-        self.config
-            .check_tester_address_available()
-            .map_err(|error| DoipGatewaySetupError::InvalidConfiguration(error.to_string()))?;
-
-        let mut transport_config = self.transport_config();
-        transport_config.ipv6_interface_index =
-            address::resolve_interface(self.config.tester_address.parse().map_err(|error| {
-                DoipGatewaySetupError::InvalidAddress(format!("Invalid tester address: {error}"))
-            })?)
-            .map_err(|error| DoipGatewaySetupError::InvalidConfiguration(error.to_string()))?;
-        Ok(transport_config)
+        })
     }
 
     /// Shares `topology` with this gateway: its plan selects the discovery on the
@@ -734,7 +717,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
                 let gateways = vir_vam::get_vehicle_identification::<T, _>(
                     socket,
                     self.state.netmask,
-                    discovery_target(&session.transport_config)?,
+                    &session.transport_config,
                     &self.state.ecus,
                     shutdown.clone(),
                 )
@@ -759,7 +742,7 @@ impl<T: EcuAddresses + DoipComParams> DoipDiagGateway<T> {
                     &known,
                     &search,
                     &db_gateways,
-                    self.state.netmask.is_none(),
+                    session.transport_config.address.tester_ip().is_ipv6(),
                 );
                 tracing::info!(
                     unicast = plan.unicast.len(),
@@ -1777,63 +1760,18 @@ async fn connected_gateways(
     connected
 }
 
-/// Selects the broadcast or multicast destination for both discovery paths.
-fn discovery_target(
-    config: &DoipTransportConfig,
-) -> Result<std::net::SocketAddr, DoipGatewaySetupError> {
-    let tester_ip = config
-        .tester_ip
-        .parse::<std::net::IpAddr>()
-        .map_err(|error| {
-            DoipGatewaySetupError::InvalidAddress(format!(
-                "DoipGateway: Failed to parse tester IP address: {error:?}"
-            ))
-        })?;
-    match tester_ip {
-        std::net::IpAddr::V4(_) => Ok(std::net::SocketAddr::from((
-            [255, 255, 255, 255],
-            config.port,
-        ))),
-        std::net::IpAddr::V6(_) => {
-            let group = config
-                .ipv6_multicast_group
-                .parse::<std::net::Ipv6Addr>()
-                .map_err(|error| {
-                    DoipGatewaySetupError::InvalidAddress(format!(
-                        "DoipGateway: Failed to parse IPv6 multicast group: {error:?}"
-                    ))
-                })?;
-            if !group.is_multicast() {
-                return Err(DoipGatewaySetupError::InvalidConfiguration(
-                    "An IPv6 multicast address is required for discovery".to_owned(),
-                ));
-            }
-            let interface_index = config
-                .ipv6_interface_index
-                .filter(|index| *index != 0)
-                .ok_or_else(|| {
-                    DoipGatewaySetupError::InvalidConfiguration(
-                        "An IPv6 interface index is required for multicast discovery".to_owned(),
-                    )
-                })?;
-            Ok(std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
-                group,
-                config.port,
-                0,
-                interface_index,
-            )))
-        }
-    }
-}
-
 // Preserve configured VIR source ports for both IPv4 broadcast and IPv6 multicast.
 fn create_configured_vir_source_socket(
     config: &DoipTransportConfig,
 ) -> Result<(DoIPUdpSocket, u16), DoipGatewaySetupError> {
-    let target = discovery_target(config)?;
-    let std::net::SocketAddr::V6(target) = target else {
+    let DoipAddress::Ipv6 {
+        tester_ip,
+        multicast_group,
+        interface_index,
+    } = config.address
+    else {
         return create_udp_vir_source_socket(
-            &config.tester_ip,
+            &config.address.tester_ip().to_string(),
             config.vir_source_port,
             config.port,
         );
@@ -1863,10 +1801,10 @@ fn create_configured_vir_source_socket(
             continue;
         }
         match create_udp_vir_socket_v6(
-            &config.tester_ip,
+            tester_ip,
             port,
-            *target.ip(),
-            target.scope_id(),
+            multicast_group,
+            interface_index.get(),
             port == config.port,
         ) {
             Ok(bound) => return Ok(bound),
@@ -1877,28 +1815,6 @@ fn create_configured_vir_source_socket(
         "DoipGateway: No IPv6 VIR source port in {} could be bound: {last_error:?}",
         config.vir_source_port
     )))
-}
-
-/// Binds discovery to the requested local port for spontaneous VAMs.
-fn create_discovery_socket(
-    config: &DoipTransportConfig,
-    local_port: u16,
-) -> Result<(DoIPUdpSocket, std::net::SocketAddr), DoipGatewaySetupError> {
-    let target = discovery_target(config)?;
-    let socket = match target {
-        std::net::SocketAddr::V4(_) => create_udp_vir_socket(&config.tester_ip, local_port)?,
-        std::net::SocketAddr::V6(address) => {
-            create_udp_vir_socket_v6(
-                &config.tester_ip,
-                local_port,
-                *address.ip(),
-                address.scope_id(),
-                true,
-            )?
-            .0
-        }
-    };
-    Ok((socket, target))
 }
 
 fn create_netmask(
@@ -1951,7 +1867,7 @@ pub(crate) const VIR_SINGLE_PORT_BIND_RETRY_DELAY: Duration = Duration::from_mil
 pub(crate) async fn bind_vir_socket(
     config: &DoipTransportConfig,
 ) -> Result<(DoIPUdpSocket, u16), DoipGatewaySetupError> {
-    let tester_ip = config.tester_ip.as_str();
+    let tester_ip = config.address.tester_ip();
     let vir_source_port = config.vir_source_port;
     let gateway_port = config.port;
     if !vir_source_port.is_in_dynamic_range() {
@@ -1971,7 +1887,7 @@ pub(crate) async fn bind_vir_socket(
     loop {
         match create_configured_vir_source_socket(config) {
             Ok((socket, vir_port)) => {
-                tracing::debug!(tester_ip, vir_port, gateway_port, "Bound VIR socket");
+                tracing::debug!(%tester_ip, vir_port, gateway_port, "Bound VIR socket");
                 return Ok((socket, vir_port));
             }
             Err(error) if attempt < attempts => {
@@ -1987,7 +1903,7 @@ pub(crate) async fn bind_vir_socket(
             }
             Err(error) => {
                 tracing::error!(
-                    tester_ip,
+                    %tester_ip,
                     %vir_source_port,
                     attempts,
                     %error,
@@ -2008,16 +1924,15 @@ fn udp_bind_ip(tester_ip: &str) -> &str {
     }
 }
 
-/// Creates an unbound, non-blocking UDP socket with `SO_BROADCAST` set.
+/// Creates an unbound, non-blocking UDP socket with broadcast enabled for IPv4.
 /// With `reuse`, `SO_REUSEADDR` (and `SO_REUSEPORT` on Unix) are set as well, so
 /// that several sockets can share the `DoIP` discovery port.
-fn new_udp_socket(reuse: bool) -> Result<socket2::Socket, DoipGatewaySetupError> {
-    let socket = socket2::Socket::new(
-        socket2::Domain::IPV4,
-        socket2::Type::DGRAM,
-        Some(socket2::Protocol::UDP),
-    )
-    .map_err(|e| {
+fn new_udp_socket(
+    domain: socket2::Domain,
+    reuse: bool,
+) -> Result<socket2::Socket, DoipGatewaySetupError> {
+    let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))
+        .map_err(|e| {
         DoipGatewaySetupError::SocketCreationFailed(format!(
             "DoipGateway: Failed to create socket: {e:?}"
         ))
@@ -2036,11 +1951,13 @@ fn new_udp_socket(reuse: bool) -> Result<socket2::Socket, DoipGatewaySetupError>
             ))
         })?;
     }
-    socket.set_broadcast(true).map_err(|e| {
-        DoipGatewaySetupError::SocketCreationFailed(format!(
-            "DoipGateway: Failed to set broadcast flag on socket: {e:?}"
-        ))
-    })?;
+    if domain == socket2::Domain::IPV4 {
+        socket.set_broadcast(true).map_err(|e| {
+            DoipGatewaySetupError::SocketCreationFailed(format!(
+                "DoipGateway: Failed to set broadcast flag on socket: {e:?}"
+            ))
+        })?;
+    }
     socket.set_nonblocking(true).map_err(|e| {
         DoipGatewaySetupError::InvalidConfiguration(format!(
             "DoipGateway: Failed to set non-blocking mode: {e:?}"
@@ -2091,7 +2008,7 @@ pub fn create_udp_vir_socket(
 ) -> Result<DoIPUdpSocket, DoipGatewaySetupError> {
     let tester_ip = udp_bind_ip(tester_ip);
     let addr = udp_socket_addr(tester_ip, gateway_port)?;
-    let socket = new_udp_socket(true)?;
+    let socket = new_udp_socket(socket2::Domain::IPV4, true)?;
     socket.bind(&addr.into()).map_err(|e| {
         DoipGatewaySetupError::SocketCreationFailed(format!(
             "DoipGateway: Failed to bind socket, ip {tester_ip}, port {gateway_port}: {e:?}"
@@ -2158,7 +2075,7 @@ pub fn create_udp_vir_source_socket(
         if port == gateway_port && start != end {
             continue;
         }
-        let socket = new_udp_socket(false)?;
+        let socket = new_udp_socket(socket2::Domain::IPV4, false)?;
         match socket.bind(&udp_socket_addr(bind_ip, port)?.into()) {
             Ok(()) => {
                 let local_port = socket
@@ -2186,33 +2103,21 @@ pub fn create_udp_vir_source_socket(
     )))
 }
 
+// Only the wildcard listener receives spontaneous vehicle announcements.
+fn ipv6_groups(bind_ip: Ipv6Addr, request_group: Ipv6Addr) -> impl Iterator<Item = Ipv6Addr> {
+    const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xFF02, 0, 0, 0, 0, 0, 0, 1);
+    std::iter::once(request_group)
+        .chain((bind_ip.is_unspecified() && request_group != ALL_NODES).then_some(ALL_NODES))
+}
+
 fn create_udp_vir_socket_v6(
-    tester_ip: &str,
+    tester_ip: Ipv6Addr,
     gateway_port: u16,
     multicast_group: std::net::Ipv6Addr,
     interface_index: u32,
     reuse: bool,
 ) -> Result<(DoIPUdpSocket, u16), DoipGatewaySetupError> {
-    let tester_ip = tester_ip.parse::<std::net::Ipv6Addr>().map_err(|e| {
-        DoipGatewaySetupError::InvalidAddress(format!(
-            "DoipGateway: Failed to parse IPv6 tester address: {e:?}"
-        ))
-    })?;
-    let socket = socket2::Socket::new(
-        socket2::Domain::IPV6,
-        socket2::Type::DGRAM,
-        Some(socket2::Protocol::UDP),
-    )
-    .map_err(|e| {
-        DoipGatewaySetupError::SocketCreationFailed(format!(
-            "DoipGateway: Failed to create IPv6 discovery socket: {e:?}"
-        ))
-    })?;
-    socket.set_reuse_address(reuse).map_err(|e| {
-        DoipGatewaySetupError::SocketCreationFailed(format!(
-            "DoipGateway: Failed to set IPv6 socket reuse address: {e:?}"
-        ))
-    })?;
+    let socket = new_udp_socket(socket2::Domain::IPV6, reuse)?;
     socket.set_only_v6(true).map_err(|e| {
         DoipGatewaySetupError::SocketCreationFailed(format!(
             "DoipGateway: Failed to restrict discovery socket to IPv6: {e:?}"
@@ -2228,11 +2133,6 @@ fn create_udp_vir_socket_v6(
             "DoipGateway: Failed to set IPv6 multicast hop limit: {e:?}"
         ))
     })?;
-    socket.set_nonblocking(true).map_err(|e| {
-        DoipGatewaySetupError::InvalidConfiguration(format!(
-            "DoipGateway: Failed to set IPv6 discovery socket non-blocking: {e:?}"
-        ))
-    })?;
     let bind_addr = address::socket_address(tester_ip.into(), gateway_port, interface_index);
     socket.bind(&bind_addr.into()).map_err(|e| {
         DoipGatewaySetupError::SocketCreationFailed(format!(
@@ -2244,20 +2144,16 @@ fn create_udp_vir_socket_v6(
         .ok()
         .and_then(|addr| addr.as_socket())
         .map_or(gateway_port, |addr| addr.port());
-    let std_socket: std::net::UdpSocket = socket.into();
-    let doip_socket =
-        DoIPUdpSocket::new(std_socket, ProtocolVersion::DefaultValue).map_err(|e| {
-            DoipGatewaySetupError::SocketCreationFailed(format!(
-                "DoipGateway: Failed to create DoIP socket from IPv6 UDP socket: {e:?}"
-            ))
-        })?;
-    doip_socket
-        .join_multicast_v6(multicast_group, interface_index)
-        .map_err(|e| {
-            DoipGatewaySetupError::SocketCreationFailed(format!(
-                "DoipGateway: Failed to join IPv6 discovery group {multicast_group}: {e:?}"
-            ))
-        })?;
+    let doip_socket = into_doip_udp_socket(socket)?;
+    for group in ipv6_groups(tester_ip, multicast_group) {
+        doip_socket
+            .join_multicast_v6(group, interface_index)
+            .map_err(|e| {
+                DoipGatewaySetupError::SocketCreationFailed(format!(
+                    "DoipGateway: Failed to join IPv6 discovery group {group}: {e:?}"
+                ))
+            })?;
+    }
     Ok((doip_socket, local_port))
 }
 
@@ -2411,46 +2307,81 @@ mod tests {
 
     #[test]
     fn discovery_target_preserves_family_port_and_interface() {
-        let mut config = super::DoipTransportConfig {
-            tester_ip: "192.0.2.42".to_owned(),
-            ipv6_interface_index: None,
-            ipv6_multicast_group: "ff14::1515:1515".to_owned(),
-            vir_source_port: crate::config::VirSourcePort::default(),
-            port: 13400,
-            tls_port: 0,
-            send_diagnostic_message_ack: false,
-            send_timeout: Duration::from_secs(1),
-            alive_check_interval: Duration::ZERO,
-        };
+        use super::DoipAddress;
+        let ipv4 = DoipAddress::Ipv4(std::net::Ipv4Addr::LOCALHOST);
         assert_eq!(
-            super::discovery_target(&config).expect("valid IPv4 target"),
+            ipv4.discovery_target(13400),
             std::net::SocketAddr::from(([255, 255, 255, 255], 13400)),
         );
-
         for tester_ip in ["fd72::42", "fe80::42"] {
-            config.tester_ip = tester_ip.to_owned();
-            config.ipv6_interface_index = Some(31);
-            let expected = std::net::SocketAddrV6::new(
-                "ff14::1515:1515".parse().expect("valid multicast group"),
-                13400,
-                0,
-                31,
-            );
+            let config = DoipAddress::Ipv6 {
+                tester_ip: tester_ip.parse().expect("valid tester address"),
+                interface_index: std::num::NonZeroU32::new(31).expect("nonzero index"),
+                multicast_group: "ff14::1515:1515".parse().expect("valid multicast group"),
+            };
             assert_eq!(
-                super::discovery_target(&config).expect("valid IPv6 target"),
-                std::net::SocketAddr::V6(expected),
+                config.discovery_target(13400),
+                "[ff14::1515:1515%31]:13400"
+                    .parse::<std::net::SocketAddr>()
+                    .expect("scoped multicast"),
             );
         }
+    }
 
-        for index in [None, Some(0)] {
-            config.ipv6_interface_index = index;
-            assert!(super::discovery_target(&config).is_err());
+    /// [[ test~doip-ipv6-groups, Separate IPv6 request and announcement groups, test ]]
+    #[test]
+    fn ipv6_listener_joins_all_nodes_once() {
+        use std::net::Ipv6Addr;
+        let request = "ff15::1515:1515"
+            .parse::<Ipv6Addr>()
+            .expect("request group");
+        let all_nodes = "ff02::1".parse::<Ipv6Addr>().expect("all nodes");
+        let groups = |ip, group| super::ipv6_groups(ip, group).collect::<Vec<_>>();
+        assert_eq!(groups(Ipv6Addr::UNSPECIFIED, request), [request, all_nodes]);
+        assert_eq!(groups(Ipv6Addr::UNSPECIFIED, all_nodes), [all_nodes]);
+        assert_eq!(groups(Ipv6Addr::LOCALHOST, request), [request]);
+    }
+
+    /// [[ test~doip-ipv6-shared-port, Share the IPv6 discovery port with other listeners, test ]]
+    #[tokio::test]
+    async fn ipv6_listener_shares_the_discovery_port() {
+        if !crate::test_helpers::ipv6_loopback_available() {
+            return;
         }
-        config.ipv6_interface_index = Some(31);
-        for group in ["invalid", "fd72::1"] {
-            config.ipv6_multicast_group = group.to_owned();
-            assert!(super::discovery_target(&config).is_err());
-        }
+        let socket = super::new_udp_socket(socket2::Domain::IPV6, true).expect("shared socket");
+        #[cfg(unix)]
+        assert!(socket.reuse_port().expect("SO_REUSEPORT"));
+        socket.set_only_v6(true).expect("IPv6 only");
+        let wildcard = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, 0));
+        socket.bind(&wildcard.into()).expect("first listener");
+        let port = socket
+            .local_addr()
+            .expect("local address")
+            .as_socket()
+            .expect("IPv6")
+            .port();
+        let config = DoipConfig {
+            tester_address: "::1".to_owned(),
+            gateway_port: port,
+            vir_source_port: crate::config::VirSourcePort::Port(0),
+            ..Default::default()
+        };
+        let gateway = DoipDiagGateway::<TestEcu>::new(
+            &config,
+            Arc::new(HashMap::new()),
+            VariantDetectionSender::new(mpsc::channel(1).0),
+            Arc::new(RecordingConnectivityHandler::default()),
+        )
+        .await
+        .expect("IPv6 gateway");
+        let transport = gateway.validated_transport_config().expect("IPv6 loopback");
+        let (vir, vir_port) =
+            super::create_configured_vir_source_socket(&transport).expect("VIR socket");
+        assert_ne!(vir_port, 0);
+        let vir = Arc::new(Mutex::new(Some(vir)));
+        let listener = crate::vir_vam::vam_listener_socket(&transport, Some(vir_port), &vir)
+            .expect("second listener");
+        assert!(!Arc::ptr_eq(&vir, &listener));
     }
 
     const ECU_ADDR: u16 = 0x0E80;
@@ -2684,7 +2615,7 @@ mod tests {
         operation.cancel = Some(cancel.clone());
         operation.connection_tasks = Some(Arc::clone(&connection_tasks));
         *gateway.state.session.write().await = Some(Arc::new(GatewaySession::new(
-            gateway.transport_config(),
+            gateway.validated_transport_config().expect("local tester"),
             connection_tasks,
             cancel.clone(),
             gateway.variant_detection.clone(),
@@ -3399,7 +3330,7 @@ mod tests {
         .unwrap();
         let new_session = || {
             GatewaySession::new(
-                gateway.transport_config(),
+                gateway.validated_transport_config().expect("local tester"),
                 Arc::new(ConnectionTasks::new()),
                 CancellationToken::new(),
                 gateway.variant_detection.clone(),

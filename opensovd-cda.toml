@@ -786,7 +786,7 @@
 # enabled = true
 # UDP/TCP port for `DoIP` gateway discovery and communication.
 # gateway_port = 13400
-# IPv6 multicast group used for `DoIP` vehicle discovery.
+# IPv6 multicast group for `DoIP` identification requests. Announcements also use `ff02::1`.
 # ipv6_multicast_group = "ff15::1515:1515"
 # The name of the protocol to use.
 # Matched case-insensitive against the database.

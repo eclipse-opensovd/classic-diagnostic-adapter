@@ -11,11 +11,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+use std::net::{IpAddr, Ipv6Addr};
+
 use cda_interfaces::{
     Protocol,
     config::{ConfigSanity, ConfigSanityError},
 };
 use serde::{Deserialize, Serialize};
+
+use crate::address::{self, DoipAddress};
 
 /// How gateways are discovered on the network, once communication has been
 /// initialized. Independent of `communication.init_mode`, which controls when
@@ -194,7 +198,7 @@ pub struct DoipConfig {
     pub tester_address: String,
     /// Subnet mask for the tester network.
     pub tester_subnet: String,
-    /// IPv6 multicast group used for `DoIP` vehicle discovery.
+    /// IPv6 multicast group for `DoIP` identification requests. Announcements also use `ff02::1`.
     #[serde(default = "default_ipv6_multicast_group")]
     pub ipv6_multicast_group: String,
     /// UDP/TCP port for `DoIP` gateway discovery and communication.
@@ -267,29 +271,53 @@ impl DoipConfig {
     /// Returns [`ConfigSanityError::InvalidValue`] if the address cannot be
     /// parsed or no local interface has it.
     pub fn check_tester_address_available(&self) -> Result<(), ConfigSanityError> {
-        let ip = self
-            .tester_address
-            .parse::<std::net::IpAddr>()
-            .map_err(|e| ConfigSanityError::InvalidValue {
-                field: "tester_address".to_owned(),
-                reason: format!("{} is not a valid IP address: {e}", self.tester_address),
-            })?;
-        // Link-local IPv6 addresses need an interface scope even when they are
-        // assigned locally.
-        let address = crate::address::socket_address(
-            ip,
-            0,
-            crate::address::resolve_interface(ip)?.unwrap_or_default(),
-        );
-        std::net::UdpSocket::bind(address).map(|_| ()).map_err(|e| {
+        self.resolve_tester_address().map(|_| ())
+    }
+
+    fn multicast_group(&self) -> Result<Ipv6Addr, ConfigSanityError> {
+        let group = self.ipv6_multicast_group.parse::<Ipv6Addr>().map_err(|_| {
             ConfigSanityError::InvalidValue {
+                field: "ipv6_multicast_group".to_owned(),
+                reason: format!("{} is not a valid IPv6 address", self.ipv6_multicast_group),
+            }
+        })?;
+        if !group.is_multicast() {
+            return Err(ConfigSanityError::InvalidValue {
+                field: "ipv6_multicast_group".to_owned(),
+                reason: "Address must be an IPv6 multicast address".to_owned(),
+            });
+        }
+        Ok(group)
+    }
+
+    pub(crate) fn resolve_tester_address(&self) -> Result<DoipAddress, ConfigSanityError> {
+        let ip =
+            self.tester_address
+                .parse::<IpAddr>()
+                .map_err(|e| ConfigSanityError::InvalidValue {
+                    field: "tester_address".to_owned(),
+                    reason: format!("{} is not a valid IP address: {e}", self.tester_address),
+                })?;
+        let address = match ip {
+            IpAddr::V4(ip) => DoipAddress::Ipv4(ip),
+            IpAddr::V6(tester_ip) => {
+                address::validate_ipv6_endpoint(tester_ip, "tester_address")?;
+                DoipAddress::Ipv6 {
+                    tester_ip,
+                    multicast_group: self.multicast_group()?,
+                    interface_index: address::resolve_interface(tester_ip)?,
+                }
+            }
+        };
+        std::net::UdpSocket::bind(address.local_address())
+            .map(|_| address)
+            .map_err(|e| ConfigSanityError::InvalidValue {
                 field: "tester_address".to_owned(),
                 reason: format!(
                     "{ip} is not available on this host ({e}). Set doip.tester_address to the \
                      address of the network interface connected to the vehicle."
                 ),
-            }
-        })
+            })
     }
 }
 
@@ -384,22 +412,7 @@ impl ConfigSanity for DoipConfig {
             std::net::IpAddr::V4(_) => validate_ip(&self.tester_subnet, "tester_subnet")?,
             std::net::IpAddr::V6(ip) => {
                 crate::address::validate_ipv6_endpoint(ip, "tester_address")?;
-                let group = self
-                    .ipv6_multicast_group
-                    .parse::<std::net::Ipv6Addr>()
-                    .map_err(|_| ConfigSanityError::InvalidValue {
-                        field: "ipv6_multicast_group".to_owned(),
-                        reason: format!(
-                            "{} is not a valid IPv6 address",
-                            self.ipv6_multicast_group
-                        ),
-                    })?;
-                if !group.is_multicast() {
-                    return Err(ConfigSanityError::InvalidValue {
-                        field: "ipv6_multicast_group".to_owned(),
-                        reason: "Address must be an IPv6 multicast address".to_owned(),
-                    });
-                }
+                self.multicast_group()?;
             }
         }
         validate_port(self.gateway_port, "gateway_port")?;
@@ -616,6 +629,14 @@ mod tests {
                 ..Default::default()
             };
             assert!(config.validate_sanity().is_err());
+        }
+    }
+
+    /// [[ test~doip-ipv6-loopback, Check IPv6 loopback when available, test ]]
+    #[test]
+    fn tester_address_check_accepts_available_ipv6_loopback() {
+        if !crate::test_helpers::ipv6_loopback_available() {
+            return;
         }
         let config = DoipConfig {
             tester_address: "::1".to_owned(),

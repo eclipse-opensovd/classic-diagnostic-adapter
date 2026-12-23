@@ -11,7 +11,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use cda_interfaces::{
     DiagServiceError, DoipComParams, EcuAddresses, HashMap, VariantDetectionRequest,
@@ -25,6 +29,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::{
     DiscoveredGateway, DoipGatewaySetupError, DoipGatewayState, DoipTransportConfig,
+    address::DoipAddress,
     gateway_session::{GatewaySession, ecu_names_by_gateway},
     socket::DoIPUdpSocket,
     spawn_connection_task,
@@ -52,7 +57,7 @@ fn add_discovered_gateway(gateways: &mut Vec<DiscoveredGateway>, gateway: Discov
 pub(crate) async fn get_vehicle_identification<T, F>(
     socket: &mut DoIPUdpSocket,
     netmask: Option<u32>,
-    discovery_target: std::net::SocketAddr,
+    config: &DoipTransportConfig,
     ecus: &Arc<HashMap<String, RwLock<T>>>,
     mut shutdown_signal: futures::future::Shared<F>,
 ) -> Result<Vec<DiscoveredGateway>, DiagServiceError>
@@ -60,7 +65,7 @@ where
     T: EcuAddresses,
     F: Future<Output = ()> + Send + 'static,
 {
-    // send VIR
+    let discovery_target = config.address.discovery_target(config.port);
     tracing::info!(target = %discovery_target, "Broadcasting VIR");
     socket
         .send(
@@ -96,7 +101,7 @@ where
                                 tracing::trace!("Skipping own VIR");
                                 continue;
                             }
-                            match handle_vam::<T>(ecus, doip_msg, source_addr, netmask).await {
+                            match handle_vam::<T>(ecus, doip_msg, source_addr, config.address, netmask).await {
                                 Ok(Some(gateway)) => add_discovered_gateway(&mut gateways, gateway),
                                 Ok(None) => { /* ignore non-matching VAMs */ }
                                 Err(e) => tracing::error!(error = ?e, "Failed to handle VAM"),
@@ -124,7 +129,8 @@ where
 /// Selects the socket spontaneous VAMs are received on. VAMs are sent to the
 /// discovery port (ISO 13400-2 REQ 4.DoIP-009/010), so the VIR socket is only
 /// reused if it is bound to the unspecified address and the discovery port.
-/// Otherwise a shared socket on `0.0.0.0:<gateway_port>` is bound.
+/// Otherwise a shared wildcard socket is bound on the discovery port.
+/// IPv6 always uses a dedicated wildcard listener for multicast announcements.
 ///
 /// `vir_port` is `None` if no VIR socket is bound. Returns `None` if no socket
 /// is available to receive VAMs on; a failed bind never fails the caller.
@@ -133,14 +139,19 @@ pub(crate) fn vam_listener_socket(
     vir_port: Option<u16>,
     vir_socket: &Arc<Mutex<Option<DoIPUdpSocket>>>,
 ) -> Option<Arc<Mutex<Option<DoIPUdpSocket>>>> {
-    if transport_config
-        .tester_ip
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_ipv6())
+    if let DoipAddress::Ipv6 {
+        interface_index,
+        multicast_group,
+        ..
+    } = transport_config.address
     {
-        let mut listener_config = transport_config.clone();
-        "::".clone_into(&mut listener_config.tester_ip);
-        return match crate::create_discovery_socket(&listener_config, transport_config.port) {
+        return match crate::create_udp_vir_socket_v6(
+            Ipv6Addr::UNSPECIFIED,
+            transport_config.port,
+            multicast_group,
+            interface_index.get(),
+            true,
+        ) {
             Ok((socket, _)) => Some(Arc::new(Mutex::new(Some(socket)))),
             Err(error) => {
                 tracing::error!(%error, "Failed to listen for IPv6 multicast announcements");
@@ -150,7 +161,8 @@ pub(crate) fn vam_listener_socket(
     }
     let broadcast_ip = "0.0.0.0";
     let vir_on_discovery_port = vir_port == Some(transport_config.port);
-    if vir_on_discovery_port && transport_config.tester_ip == broadcast_ip {
+    if vir_on_discovery_port && transport_config.address == DoipAddress::Ipv4(Ipv4Addr::UNSPECIFIED)
+    {
         return Some(Arc::clone(vir_socket));
     }
     match crate::create_udp_vir_socket(broadcast_ip, transport_config.port) {
@@ -158,7 +170,7 @@ pub(crate) fn vam_listener_socket(
         Err(e) if vir_on_discovery_port => {
             tracing::warn!(
                 broadcast_ip = %broadcast_ip,
-                tester_ip = %transport_config.tester_ip,
+                tester_ip = %transport_config.address.tester_ip(),
                 gateway_port = %transport_config.port,
                 error = ?e,
                 "Failed to bind broadcast socket, falling back to the VIR socket, \
@@ -370,7 +382,15 @@ where
             );
             return;
         }
-        match handle_vam::<T>(&state.ecus, doip_msg, source_addr, state.netmask).await {
+        match handle_vam::<T>(
+            &state.ecus,
+            doip_msg,
+            source_addr,
+            session.transport_config.address,
+            state.netmask,
+        )
+        .await
+        {
             Ok(Some(doip_target)) => {
                 tracing::debug!(
                     gateway = %logical_address_hex(doip_target.logical_address),
@@ -446,35 +466,42 @@ where
     )
 }
 
+fn accepts_source(address: DoipAddress, netmask: Option<u32>, source: SocketAddr) -> bool {
+    match (address, source) {
+        (DoipAddress::Ipv4(_), SocketAddr::V4(peer)) => {
+            netmask.is_some_and(|mask| peer.ip().to_bits() & mask == mask)
+        }
+        (
+            DoipAddress::Ipv6 {
+                interface_index, ..
+            },
+            SocketAddr::V6(peer),
+        ) => {
+            // Validate scope before persisting a plain IP. Link-local addresses may
+            // identify different gateways on different links, so require a scope.
+            peer.scope_id() == interface_index.get()
+                || (peer.scope_id() == 0 && !peer.ip().is_unicast_link_local())
+        }
+        _ => false,
+    }
+}
+
 #[tracing::instrument(skip_all,
     fields(dlt_context = dlt_ctx!("DOIP"))
 )]
 async fn handle_vam<T>(
     ecus: &Arc<HashMap<String, RwLock<T>>>,
     doip_msg: doip_definitions::message::DoipMessage,
-    source_addr: std::net::SocketAddr,
+    source_addr: SocketAddr,
+    address: DoipAddress,
     netmask: Option<u32>,
 ) -> Result<Option<DiscoveredGateway>, DoipGatewaySetupError>
 where
     T: EcuAddresses,
 {
-    match source_addr {
-        std::net::SocketAddr::V4(_) if netmask.is_none() => return Ok(None),
-        std::net::SocketAddr::V4(socket_addr_v4) => {
-            if netmask.is_some_and(|mask| socket_addr_v4.ip().to_bits() & mask != mask) {
-                tracing::warn!(
-                    source_ip = %source_addr.ip(),
-                    subnet_mask = ?netmask,
-                    "Ignoring VAM from outside tester subnet"
-                );
-                return Ok(None);
-            }
-        }
-        std::net::SocketAddr::V6(_) => {
-            if netmask.is_some() {
-                return Ok(None);
-            }
-        }
+    if !accepts_source(address, netmask, source_addr) {
+        tracing::debug!(%source_addr, "Ignoring VAM outside the tester network or interface");
+        return Ok(None);
     }
     match doip_msg.payload {
         DoipPayload::VehicleAnnouncementMessage(vam) => {
@@ -531,6 +558,30 @@ mod tests {
 
     use super::{add_discovered_gateway, is_gateway};
     use crate::{DiscoveredGateway, test_helpers::TestEcu};
+
+    /// [[ test~doip-ipv6-vam-scope, Validate incoming IPv6 announcement scopes, test ]]
+    #[test]
+    fn ipv6_announcements_require_the_tester_scope_for_link_local_sources() {
+        let address = crate::address::DoipAddress::Ipv6 {
+            tester_ip: "fe80::1".parse().expect("tester IP"),
+            interface_index: std::num::NonZeroU32::new(2).expect("interface index"),
+            multicast_group: "ff02::1".parse().expect("multicast group"),
+        };
+        for (peer, accepted) in [
+            ("[fe80::42%2]:13400", true),
+            ("[fe80::42%3]:13400", false),
+            ("[fe80::42]:13400", false),
+            ("[fd00::42]:13400", true),
+            ("[fd00::42%3]:13400", false),
+            ("192.0.2.42:13400", false),
+        ] {
+            assert_eq!(
+                super::accepts_source(address, None, peer.parse().expect("peer")),
+                accepted,
+                "{peer}"
+            );
+        }
+    }
 
     fn gateway(ecu_name: &str, logical_address: u16) -> DiscoveredGateway {
         DiscoveredGateway {

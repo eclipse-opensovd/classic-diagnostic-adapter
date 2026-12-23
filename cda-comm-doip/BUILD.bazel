@@ -9,6 +9,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+load("@cda_crates//:defs.bzl", "crate_deps")
 load("//bazel:rust_crate.bzl", "workspace_mbedtls_rs_library", "workspace_rust_library")
 
 workspace_mbedtls_rs_library(
@@ -22,7 +23,6 @@ workspace_rust_library(
         "doip-codec",
         "doip-definitions",
         "futures",
-        "if-addrs",
         "schemars",
         "serde",
         "socket2",
@@ -38,5 +38,8 @@ workspace_rust_library(
     deps = [
         ":mbedtls_rs",
         "//cda-interfaces:cda_interfaces",
-    ],
+    ] + select({
+        "//bazel:qnx": crate_deps(["libc"]),
+        "//conditions:default": crate_deps(["if-addrs"]),
+    }),
 )

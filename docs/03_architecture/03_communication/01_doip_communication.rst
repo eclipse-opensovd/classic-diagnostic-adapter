@@ -32,7 +32,7 @@ For example, after assigning ``fd00:134::1`` to the intended local interface::
     tester_address = "fd00:134::1"
     ipv6_multicast_group = "ff15::1515:1515"
 
-The multicast group defaults to ``ff15::1515:1515`` and must match the vehicle
+The request multicast group defaults to ``ff15::1515:1515`` and must match the vehicle
 network. ``tester_subnet`` is used only for IPv4. The existing gateway and TLS
 ports, discovery modes and communication initialization settings apply to both
 families. Multicast discovery does not imply discovery across routers; multicast
@@ -53,10 +53,18 @@ local addresses produce a configuration error identifying ``tester_address``.
 Interface resolution is repeated after disabling and re-enabling communication.
 
 Initial discovery and fallback discovery share the IPv6 socket configuration.
-Spontaneous multicast announcements are received on an IPv6 wildcard listener
-joined to the configured group. Diagnostic TCP connections bind to the tester
-address. The same endpoint handling applies to the TCP connection underlying TLS.
-An interface index is not a strict operating-system device binding.
+The IPv6 wildcard listener joins the all-nodes group ``ff02::1`` on the selected
+interface for spontaneous vehicle announcements. It also joins the configured
+request group when the two groups differ. Shared discovery sockets enable
+address reuse and, on Unix, port reuse so multiple listeners can bind the
+discovery port.
+
+CDA checks the source scope before recording a gateway from either a response
+or a spontaneous announcement. Link-local sources must carry the selected
+interface index. Other IPv6 sources may omit the scope, but a conflicting
+scope is rejected. Diagnostic TCP connections, including those underlying TLS,
+bind to the tester address. An interface index is not a strict operating-system
+device binding.
 
 Persisted topology retains plain IP addresses without a machine-specific interface
 index. IPv6 addresses are eligible for direct reconnect when the active transport

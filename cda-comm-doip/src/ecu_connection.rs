@@ -266,43 +266,30 @@ impl<T: AsyncRead + Unpin> ECUConnectionRead for EcuConnectionReadVariant<T> {
 }
 
 async fn connect_to_gateway(
-    tester_ip: &str,
+    address: crate::address::DoipAddress,
     gateway_ip: &str,
     port: u16,
-    ipv6_interface_index: Option<u32>,
 ) -> Result<tokio::net::TcpStream, ConnectionError> {
     tracing::debug!("Connecting to gateway");
     let target_ip = gateway_ip.parse::<std::net::IpAddr>().map_err(|e| {
         ConnectionError::ConnectionFailed(format!("Failed to parse target IP address: {e:?}"))
     })?;
-    let source_ip = tester_ip.parse::<std::net::IpAddr>().map_err(|e| {
-        ConnectionError::ConnectionFailed(format!("Failed to parse source IP address: {e:?}"))
-    })?;
-    let (socket, target_addr, local_addr) = match (source_ip, target_ip) {
-        (std::net::IpAddr::V4(source), std::net::IpAddr::V4(target)) => (
+    let (socket, target_addr) = match (address, target_ip) {
+        (crate::address::DoipAddress::Ipv4(_), std::net::IpAddr::V4(target)) => (
             TcpSocket::new_v4(),
-            std::net::SocketAddr::V4(std::net::SocketAddrV4::new(target, port)),
-            std::net::SocketAddr::V4(std::net::SocketAddrV4::new(source, 0)),
+            std::net::SocketAddr::from((target, port)),
         ),
-        (std::net::IpAddr::V6(source), std::net::IpAddr::V6(target)) => {
-            for ip in [source, target] {
-                crate::address::validate_ipv6_endpoint(ip, "DoIP endpoint")
-                    .map_err(|error| ConnectionError::ConnectionFailed(error.to_string()))?;
-            }
-            let interface_index = ipv6_interface_index.unwrap_or_default();
-            if (source.is_unicast_link_local() || target.is_unicast_link_local())
-                && interface_index == 0
-            {
-                return Err(ConnectionError::ConnectionFailed(
-                    "Cannot scope a link-local DoIP endpoint: tester interface resolution is \
-                     missing"
-                        .to_owned(),
-                ));
-            }
+        (
+            crate::address::DoipAddress::Ipv6 {
+                interface_index, ..
+            },
+            std::net::IpAddr::V6(target),
+        ) => {
+            crate::address::validate_ipv6_endpoint(target, "DoIP endpoint")
+                .map_err(|error| ConnectionError::ConnectionFailed(error.to_string()))?;
             (
                 TcpSocket::new_v6(),
-                crate::address::socket_address(target.into(), port, interface_index),
-                crate::address::socket_address(source.into(), 0, interface_index),
+                crate::address::socket_address(target.into(), port, interface_index.get()),
             )
         }
         _ => {
@@ -314,7 +301,7 @@ async fn connect_to_gateway(
     let socket = socket.map_err(|e| {
         ConnectionError::ConnectionFailed(format!("Failed to create TCP socket: {e:?}"))
     })?;
-    socket.bind(local_addr).map_err(|e| {
+    socket.bind(address.local_address()).map_err(|e| {
         ConnectionError::ConnectionFailed(format!("Failed to bind TCP socket: {e:?}"))
     })?;
     let stream = socket.connect(target_addr).await.map_err(|e| {
@@ -336,7 +323,7 @@ fn socket_config(config: &GatewayConnectionConfig) -> DoipSocketConfig {
     fields(
         gateway = config.doip.name.clone(),
         gateway_ip = config.doip.gateway_ip.clone(),
-        tester_ip = config.doip.transport.tester_ip.clone(),
+        tester_ip = %config.doip.transport.address.tester_ip(),
         port = config.doip.transport.port,
         dlt_context = dlt_ctx!("DOIP"),
     )
@@ -347,10 +334,9 @@ pub(crate) async fn establish_ecu_connection(
     let mut gateway_conn = match tokio::time::timeout(
         config.ecu_timeouts.connection,
         connect_to_gateway(
-            &config.doip.transport.tester_ip,
+            config.doip.transport.address,
             &config.doip.gateway_ip,
             config.doip.transport.port,
-            config.doip.transport.ipv6_interface_index,
         ),
     )
     .await
@@ -427,7 +413,7 @@ pub(crate) async fn establish_ecu_connection(
     fields(
         gateway = config.doip.name.clone(),
         gateway_ip = config.doip.gateway_ip.clone(),
-        tester_ip = config.doip.transport.tester_ip.clone(),
+        tester_ip = %config.doip.transport.address.tester_ip(),
         port = config.doip.transport.tls_port,
         dlt_context = dlt_ctx!("DOIP"),
     )
@@ -438,10 +424,9 @@ pub(crate) async fn establish_tls_ecu_connection(
     let mut gateway_conn = match tokio::time::timeout(
         config.ecu_timeouts.connection,
         connect_to_gateway(
-            &config.doip.transport.tester_ip,
+            config.doip.transport.address,
             &config.doip.gateway_ip,
             config.doip.transport.tls_port,
-            config.doip.transport.ipv6_interface_index,
         ),
     )
     .await
@@ -654,18 +639,21 @@ mod tests {
     use super::connect_to_gateway;
 
     #[tokio::test]
-    async fn rejects_mismatched_families_and_unscoped_link_local_endpoints() {
+    async fn rejects_mismatched_families_and_invalid_ipv6_endpoints() {
+        use crate::address::DoipAddress;
+        let ipv4 = DoipAddress::Ipv4(std::net::Ipv4Addr::LOCALHOST);
+        let ipv6 = DoipAddress::Ipv6 {
+            tester_ip: std::net::Ipv6Addr::LOCALHOST,
+            interface_index: std::num::NonZeroU32::MIN,
+            multicast_group: "ff02::1".parse().expect("multicast group"),
+        };
         for (source, target) in [
-            ("127.0.0.1", "::1"),
-            ("::1", "127.0.0.1"),
-            ("::1", "fe80::1"),
-            ("fe80::1", "fd00::1"),
+            (ipv4, "::1"),
+            (ipv6, "127.0.0.1"),
+            (ipv6, "ff02::1"),
+            (ipv6, "::"),
         ] {
-            assert!(
-                connect_to_gateway(source, target, 13400, None)
-                    .await
-                    .is_err()
-            );
+            assert!(connect_to_gateway(source, target, 13400).await.is_err());
         }
     }
 }

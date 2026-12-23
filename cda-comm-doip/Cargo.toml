@@ -40,7 +40,6 @@ tokio-openssl = { workspace = true, optional = true }
 
 schemars = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-if-addrs = { workspace = true }
 socket2 = { workspace = true, features = ["all"] }
 #tokio
 tokio = { workspace = true, features = ["time", "fs", "sync", "rt", "macros"] }
@@ -51,6 +50,16 @@ futures = { workspace = true }
 tracing = { workspace = true }
 
 mbedtls-rs = { workspace = true, optional = true }
+
+[target.'cfg(not(any(target_os = "nto", target_os = "qnx")))'.dependencies]
+if-addrs = { workspace = true }
+
+[target.'cfg(any(target_os = "nto", target_os = "qnx"))'.dependencies]
+libc = { workspace = true }
+
+# Exercise the QNX interface lookup on Linux as well.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
 
 [features]
 default = []

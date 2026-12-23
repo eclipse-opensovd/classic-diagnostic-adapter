@@ -15,11 +15,12 @@ Communication
 
 .. testset:: DoIP Vehicle Identification
     :id: testset~doip-vehicle-identification
-    :links: test~doip-vam-connect-does-not-block-listener
+    :links: test~doip-vam-connect-does-not-block-listener, test~doip-ipv6-loopback, test~doip-ipv6-groups, test~doip-ipv6-shared-port, test~doip-ipv6-vam-scope
     :status: draft
 
     Verifies that connecting to an announced gateway does not block the reception of
-    further vehicle announcements.
+    further vehicle announcements. Covers IPv6 interface selection, multicast group
+    membership, shared discovery ports and rejection of incorrect link-local scopes.
 
 .. testset:: DoIP Spontaneous VAM Handling Mode
     :id: testset~doip-vam-handling-mode
