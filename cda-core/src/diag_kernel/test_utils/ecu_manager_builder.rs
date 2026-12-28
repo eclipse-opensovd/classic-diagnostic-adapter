@@ -377,10 +377,41 @@ pub(crate) fn create_ecu_manager_with_parameter_metadata()
     new_ecu_manager(db)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct InvalidInternalConstrServiceOptions {
+    pub(crate) interval_type: datatypes::IntervalType,
+    pub(crate) linear: bool,
+    pub(crate) length_key: bool,
+}
+
 pub(crate) fn create_ecu_manager_with_invalid_internal_constr_service(
-    interval_type: datatypes::IntervalType,
-    linear: bool,
-    length_key: bool,
+    options: InvalidInternalConstrServiceOptions,
+) -> (
+    crate::diag_kernel::ecumanager::EcuManager<DefaultSecurityPluginData>,
+    cda_interfaces::DiagComm,
+    u8,
+) {
+    create_ecu_manager_with_typed_invalid_internal_constr_service(options, DataType::UInt32)
+}
+
+pub(crate) fn create_ecu_manager_with_bytefield_invalid_internal_constr_service() -> (
+    crate::diag_kernel::ecumanager::EcuManager<DefaultSecurityPluginData>,
+    cda_interfaces::DiagComm,
+    u8,
+) {
+    create_ecu_manager_with_typed_invalid_internal_constr_service(
+        InvalidInternalConstrServiceOptions {
+            interval_type: datatypes::IntervalType::Open,
+            linear: false,
+            length_key: false,
+        },
+        DataType::ByteField,
+    )
+}
+
+fn create_ecu_manager_with_typed_invalid_internal_constr_service(
+    options: InvalidInternalConstrServiceOptions,
+    data_type: DataType,
 ) -> (
     crate::diag_kernel::ecumanager::EcuManager<DefaultSecurityPluginData>,
     cda_interfaces::DiagComm,
@@ -389,25 +420,29 @@ pub(crate) fn create_ecu_manager_with_invalid_internal_constr_service(
     let mut db_builder = EcuDataBuilder::new();
     let protocol_name = Protocol::default().to_string();
     let protocol = db_builder.create_protocol(&protocol_name, None, None, None);
-    let compu_method = if linear {
+    let compu_method = if options.linear {
         db_builder.create_linear_compu_method(10.0, 2.0, 1.0)
     } else {
         db_builder.create_compu_method(datatypes::CompuCategory::Identical, None, None)
     };
-    let diag_type = db_builder.create_diag_coded_type_standard_length(8, DataType::UInt32);
+    let diag_type = db_builder.create_diag_coded_type_standard_length(8, data_type);
+    let (lower, upper) = if data_type == DataType::ByteField {
+        ("0x05", "0x0a")
+    } else {
+        ("5", "10")
+    };
     let internal_constr = db_builder.create_internal_constr(
         None,
         None,
         &[datatypes::InternalScaleConstraint {
             lower_limit: Some(Limit {
-                value: "5".to_owned(),
-                interval_type,
+                value: lower.to_owned(),
+                interval_type: options.interval_type,
             }),
             upper_limit: Some(Limit {
-                value: "10".to_owned(),
-                interval_type,
+                value: upper.to_owned(),
+                interval_type: options.interval_type,
             }),
-            validity: datatypes::ScaleConstraintValidity::NotValid,
         }],
     );
     let value_dop = db_builder.create_regular_normal_dop_with_internal_constr(
@@ -422,7 +457,7 @@ pub(crate) fn create_ecu_manager_with_invalid_internal_constr_service(
     let diag_comm = new_diag_comm!(db_builder, dc_name, protocol);
     let request = {
         let sid_param = create_sid_param!(db_builder, sid);
-        let value_param = if length_key {
+        let value_param = if options.length_key {
             db_builder.create_length_key_param("value", value_dop, 1, 0)
         } else {
             db_builder.create_value_param("value", value_dop, 1, 0)

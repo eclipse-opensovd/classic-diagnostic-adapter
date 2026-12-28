@@ -1096,7 +1096,9 @@ mod tests {
 
     use super::*;
     use crate::diag_kernel::test_utils::ecu_manager_builder::{
-        ForbiddenRequestDop, create_ecu_manager_with_coded_const_in_struct_service,
+        ForbiddenRequestDop, InvalidInternalConstrServiceOptions,
+        create_ecu_manager_with_bytefield_invalid_internal_constr_service,
+        create_ecu_manager_with_coded_const_in_struct_service,
         create_ecu_manager_with_end_pdu_request_service,
         create_ecu_manager_with_forbidden_request_dop,
         create_ecu_manager_with_invalid_internal_constr_service,
@@ -1308,9 +1310,11 @@ mod tests {
     #[tokio::test]
     async fn test_normal_dop_internal_not_valid_range_is_rejected() {
         let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
-            datatypes::IntervalType::Closed,
-            false,
-            false,
+            InvalidInternalConstrServiceOptions {
+                interval_type: datatypes::IntervalType::Closed,
+                linear: false,
+                length_key: false,
+            },
         );
 
         let invalid_payload = hex_param_map([("value".to_owned(), json!(7))].into_iter().collect());
@@ -1337,9 +1341,11 @@ mod tests {
     #[tokio::test]
     async fn test_normal_dop_internal_not_valid_open_range() {
         let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
-            datatypes::IntervalType::Open,
-            false,
-            false,
+            InvalidInternalConstrServiceOptions {
+                interval_type: datatypes::IntervalType::Open,
+                linear: false,
+                length_key: false,
+            },
         );
 
         for value in [5, 10] {
@@ -1361,11 +1367,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_bytefield_internal_not_valid_open_range() {
+        let (ecu_manager, service, sid) =
+            create_ecu_manager_with_bytefield_invalid_internal_constr_service();
+
+        // The NOT-VALID interval is open, so both byte-field endpoints are accepted.
+        for (physical, internal) in [("0x05", 5), ("0x0a", 10)] {
+            let payload = hex_param_map(
+                [("value".to_owned(), json!(physical))]
+                    .into_iter()
+                    .collect(),
+            );
+            let result = ecu_manager
+                .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+                .await
+                .expect("open byte-field endpoint should encode");
+            assert_eq!(result.data, vec![sid, internal]);
+        }
+
+        // An interior byte-field value must still be rejected.
+        let payload = hex_param_map([("value".to_owned(), json!("0x07"))].into_iter().collect());
+        let error = ecu_manager
+            .create_uds_payload(&service, &skip_sec_plugin!(), Some(payload), None)
+            .await
+            .expect_err("byte field inside open range should be rejected");
+        assert!(
+            matches!(error, DiagServiceError::InvalidRequest(message) if message.contains("NOT-VALID"))
+        );
+    }
+
+    #[tokio::test]
     async fn test_normal_dop_internal_not_valid_infinite_range() {
         let (ecu_manager, service, _) = create_ecu_manager_with_invalid_internal_constr_service(
-            datatypes::IntervalType::Infinite,
-            false,
-            false,
+            InvalidInternalConstrServiceOptions {
+                interval_type: datatypes::IntervalType::Infinite,
+                linear: false,
+                length_key: false,
+            },
         );
 
         for value in [0, 7, 255] {
@@ -1383,9 +1421,11 @@ mod tests {
     #[tokio::test]
     async fn test_normal_dop_internal_not_valid_range_after_linear_conversion() {
         let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
-            datatypes::IntervalType::Closed,
-            true,
-            false,
+            InvalidInternalConstrServiceOptions {
+                interval_type: datatypes::IntervalType::Closed,
+                linear: true,
+                length_key: false,
+            },
         );
 
         // The fixture uses internal = (physical - 10) / 2 and rejects internal values in [5, 10].
@@ -1416,9 +1456,11 @@ mod tests {
     #[tokio::test]
     async fn test_length_key_internal_not_valid_range() {
         let (ecu_manager, service, sid) = create_ecu_manager_with_invalid_internal_constr_service(
-            datatypes::IntervalType::Closed,
-            false,
-            true,
+            InvalidInternalConstrServiceOptions {
+                interval_type: datatypes::IntervalType::Closed,
+                linear: false,
+                length_key: true,
+            },
         );
 
         let payload = hex_param_map([("value".to_owned(), json!(7))].into_iter().collect());
