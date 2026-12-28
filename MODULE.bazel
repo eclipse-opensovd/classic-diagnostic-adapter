@@ -83,6 +83,12 @@ cda_crate_universe.annotation(
     patches = ["//:patches/linkme-impl/001-qnx-elf.patch"],
     version = "=0.3.38",
 )
+cda_crate_universe.annotation(
+    crate = "lzma-sys",
+    patch_args = ["-p1"],
+    patches = ["//:patches/lzma-sys/001-qnx-skip-pthread.patch"],
+    version = "=0.1.20",
+)
 cda_crate_universe.from_cargo(
     name = "cda_crates",
     cargo_lockfile = "//:Cargo.lock",
