@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 #
-# Rust libc 0.2.191: recognize the existing QNX 8 target configuration.
+# Rust libc 0.2.192: recognize the existing QNX 8 target configuration.
 # Tracking: https://github.com/rust-lang/libc/issues/5139
 # QNX API: https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.lib_ref/topic/c/cfmakeraw.html
 diff --git a/build.rs b/build.rs
-index a0553ddc2..9fbe05203 100644
+index 3ed9dd4da..f78eb00a8 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -19,6 +19,8 @@ enum Cfg {
@@ -80,10 +80,10 @@ index 93789ec95..fbb6aa0c4 100644
      pub union __c_anonymous_ifr_ifru {
          pub ifru_addr: crate::sockaddr,
 diff --git a/src/unix/mod.rs b/src/unix/mod.rs
-index 62d48c9eb..43fec2e88 100644
+index 21fa279f8..8dad67888 100644
 --- a/src/unix/mod.rs
 +++ b/src/unix/mod.rs
-@@ -2223,7 +2223,7 @@ cfg_if! {
+@@ -2236,7 +2236,7 @@ cfg_if! {
      if #[cfg(not(any(
          target_os = "emscripten",
          target_os = "android",
@@ -92,7 +92,7 @@ index 62d48c9eb..43fec2e88 100644
      )))] {
          extern "C" {
              pub fn stpncpy(dst: *mut c_char, src: *const c_char, n: size_t) -> *mut c_char;
-@@ -2276,7 +2276,7 @@ cfg_if! {
+@@ -2289,7 +2289,7 @@ cfg_if! {
  }
 
  cfg_if! {
@@ -101,7 +101,7 @@ index 62d48c9eb..43fec2e88 100644
          extern "C" {
              pub fn open_wmemstream(ptr: *mut *mut wchar_t, sizeloc: *mut size_t) -> *mut FILE;
          }
-@@ -2381,7 +2381,7 @@ cfg_if! {
+@@ -2394,7 +2394,7 @@ cfg_if! {
  }
 
  cfg_if! {
@@ -110,7 +110,7 @@ index 62d48c9eb..43fec2e88 100644
          extern "C" {
              pub fn cfmakeraw(termios: *mut crate::termios) -> c_int;
          }
-@@ -2393,14 +2393,14 @@ cfg_if! {
+@@ -2406,14 +2406,14 @@ cfg_if! {
  }
 
  cfg_if! {
@@ -128,7 +128,7 @@ index 62d48c9eb..43fec2e88 100644
          extern "C" {
              #[cfg(not(target_os = "l4re"))]
 diff --git a/src/unix/nto/mod.rs b/src/unix/nto/mod.rs
-index 80c6fbf9e..1544fe550 100644
+index bcc45a51e..c5072b2c2 100644
 --- a/src/unix/nto/mod.rs
 +++ b/src/unix/nto/mod.rs
 @@ -81,7 +81,7 @@ pub type posix_spawnattr_t = crate::uintptr_t;
@@ -290,12 +290,22 @@ index 80c6fbf9e..1544fe550 100644
  pub const MNT_RDONLY: c_int = 0x01;
 
  pub const NET_RT_DUMP: c_int = 1;
-@@ -2136,11 +2136,11 @@ pub const RLIMIT_RSS: c_int = 6;
+@@ -2133,12 +2133,12 @@ pub const RLIMIT_MEMLOCK: c_int = 7;
+ pub const RLIMIT_NOFILE: c_int = 5;
+ pub const RLIMIT_NPROC: c_int = 8;
+ pub const RLIMIT_RSS: c_int = 6;
+-#[cfg(target_os = "qnx")]
++#[cfg(libc_qnx8)]
+ pub const RLIMIT_SIGEVENT_NP: c_int = 12;
  pub const RLIMIT_STACK: c_int = 3;
  pub const RLIMIT_VMEM: c_int = 6;
  #[deprecated(since = "0.2.64", note = "Not stable across OS versions")]
 -pub const RLIM_NLIMITS: c_int = if cfg!(target_os = "nto") { 14 } else { 19 };
 +pub const RLIM_NLIMITS: c_int = if cfg!(not(libc_qnx8)) { 14 } else { 19 };
+
+ pub const _NOTIFY_COND_EXTEN: c_int = 0x80000000u32 as c_int;
+ pub const _NOTIFY_COND_OBAND: c_int = 0x40000000;
+@@ -2155,7 +2155,7 @@ pub const _NOTIFY_ACTION_MASK: c_int = 0x7;
 
  pub const SCHED_ADJTOHEAD: c_int = 5;
  pub const SCHED_ADJTOTAIL: c_int = 6;
@@ -304,10 +314,13 @@ index 80c6fbf9e..1544fe550 100644
  pub const SCHED_SETPRIO: c_int = 7;
  pub const SCHED_SPORADIC: c_int = 4;
 
-@@ -2149,8 +2149,8 @@ pub const SIGCLD: c_int = SIGCHLD;
+@@ -2164,10 +2164,10 @@ pub const SIGCLD: c_int = SIGCHLD;
  pub const SIGDEADLK: c_int = 7;
  pub const SIGEMT: c_int = 7;
  pub const SIGEV_NONE: c_int = 0;
+-#[cfg(target_os = "qnx")]
++#[cfg(libc_qnx8)]
+ pub const SIGEV_PULSE: c_int = 4;
 -pub const SIGEV_SIGNAL: c_int = if cfg!(target_os = "nto") { 129 } else { 1 };
 -pub const SIGEV_THREAD: c_int = if cfg!(target_os = "nto") { 135 } else { 7 };
 +pub const SIGEV_SIGNAL: c_int = if cfg!(not(libc_qnx8)) { 129 } else { 1 };
@@ -315,7 +328,7 @@ index 80c6fbf9e..1544fe550 100644
  pub const SO_USELOOPBACK: c_int = 0x0040;
  pub const _SS_ALIGNSIZE: usize = size_of::<i64>();
  pub const _SS_MAXSIZE: usize = 128;
-@@ -2274,7 +2274,7 @@ pub const PTHREAD_CREATE_DETACHED: c_int = 0x01;
+@@ -2291,7 +2291,7 @@ pub const PTHREAD_CREATE_DETACHED: c_int = 0x01;
  pub const PTHREAD_MUTEX_ERRORCHECK: c_int = 1;
  pub const PTHREAD_MUTEX_RECURSIVE: c_int = 2;
  pub const PTHREAD_MUTEX_NORMAL: c_int = 3;
@@ -324,7 +337,7 @@ index 80c6fbf9e..1544fe550 100644
      256
  } else {
      4 * 1024
-@@ -2287,7 +2287,7 @@ pub const PTHREAD_PROCESS_SHARED: c_int = 0x01;
+@@ -2304,7 +2304,7 @@ pub const PTHREAD_PROCESS_SHARED: c_int = 0x01;
 
  pub const PTHREAD_KEYS_MAX: usize = 128;
 
@@ -333,7 +346,7 @@ index 80c6fbf9e..1544fe550 100644
  pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t {
      __u: 0x80000000,
      __owner: 0xffffffff,
-@@ -2297,7 +2297,7 @@ pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t {
+@@ -2314,7 +2314,7 @@ pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t {
      __u: 0x82000000,
      __owner: 0,
  };
@@ -342,7 +355,7 @@ index 80c6fbf9e..1544fe550 100644
  pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t {
      __u: 0x80000000,
      __owner: 0,
-@@ -2306,7 +2306,7 @@ pub const PTHREAD_COND_INITIALIZER: pthread_cond_t = pthread_cond_t {
+@@ -2323,7 +2323,7 @@ pub const PTHREAD_COND_INITIALIZER: pthread_cond_t = pthread_cond_t {
      __u: CLOCK_REALTIME as u32,
      __owner: 0xfffffffb,
  };
@@ -351,7 +364,7 @@ index 80c6fbf9e..1544fe550 100644
  pub const PTHREAD_RWLOCK_INITIALIZER: pthread_rwlock_t = pthread_rwlock_t {
      __active: 0,
      __blockedwriters: 0,
-@@ -2318,7 +2318,7 @@ pub const PTHREAD_RWLOCK_INITIALIZER: pthread_rwlock_t = pthread_rwlock_t {
+@@ -2335,7 +2335,7 @@ pub const PTHREAD_RWLOCK_INITIALIZER: pthread_rwlock_t = pthread_rwlock_t {
      __owner: -2i32 as c_uint,
      __spare: 0,
  };
@@ -360,7 +373,16 @@ index 80c6fbf9e..1544fe550 100644
  pub const PTHREAD_RWLOCK_INITIALIZER: pthread_rwlock_t = pthread_rwlock_t { __u: 0, __owner: 0 };
 
  const fn _CMSG_ALIGN(len: usize) -> usize {
-@@ -2476,7 +2476,7 @@ f! {
+@@ -2486,7 +2486,7 @@ f! {
+         (dev as c_uint) & 0x3ff
+     }
+
+-    #[cfg(target_os = "qnx")]
++    #[cfg(libc_qnx8)]
+     pub unsafe fn SIGEV_PULSE_INIT(
+         ev: *mut sigevent,
+         coid: c_int,
+@@ -2512,7 +2512,7 @@ f! {
  #[link(name = "socket")]
  #[cfg_attr(not(target_env = "nto70"), link(name = "regex"))]
  // `inotify_*` functions are provided by `fsnotify` on QNX 8.0
@@ -369,7 +391,7 @@ index 80c6fbf9e..1544fe550 100644
  extern "C" {
      pub fn sem_destroy(sem: *mut sem_t) -> c_int;
      pub fn sem_init(sem: *mut sem_t, pshared: c_int, value: c_uint) -> c_int;
-@@ -3089,7 +3089,7 @@ cfg_if! {
+@@ -3127,7 +3127,7 @@ cfg_if! {
      if #[cfg(any(target_env = "nto70", target_env = "nto71"))] {
          mod io_pkt;
          pub use self::io_pkt::*;
@@ -379,7 +401,7 @@ index 80c6fbf9e..1544fe550 100644
          pub use self::io_sock::*;
      } else {
 diff --git a/src/unix/nto/neutrino.rs b/src/unix/nto/neutrino.rs
-index b2603f8b1..c4e2d9dbc 100644
+index 1c9295dbe..16dfb6f4b 100644
 --- a/src/unix/nto/neutrino.rs
 +++ b/src/unix/nto/neutrino.rs
 @@ -172,7 +172,7 @@ s! {
@@ -418,7 +440,7 @@ index b2603f8b1..c4e2d9dbc 100644
      #[repr(align(8))]
      pub struct syspage_entry {
          pub size: u16,
-@@ -307,9 +307,9 @@ pub const STATE_STOPPED: c_int = 0x03;
+@@ -316,9 +316,9 @@ pub const STATE_STOPPED: c_int = 0x03;
  pub const STATE_SEND: c_int = 0x04;
  pub const STATE_RECEIVE: c_int = 0x05;
  pub const STATE_REPLY: c_int = 0x06;
@@ -430,7 +452,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const STATE_WAITTHREAD: c_int = 0x08;
  pub const STATE_WAITPAGE: c_int = 0x09;
  pub const STATE_SIGSUSPEND: c_int = 0x0a;
-@@ -321,13 +321,13 @@ pub const STATE_JOIN: c_int = 0x0f;
+@@ -330,13 +330,13 @@ pub const STATE_JOIN: c_int = 0x0f;
  pub const STATE_INTR: c_int = 0x10;
  pub const STATE_SEM: c_int = 0x11;
  pub const STATE_WAITCTX: c_int = 0x12;
@@ -448,7 +470,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const STATE_MAX: c_int = 63;
 
  pub const _NTO_TIMEOUT_RECEIVE: i32 = 1 << STATE_RECEIVE;
-@@ -346,12 +346,12 @@ pub const _NTO_MI_ENDIAN_BIG: u32 = 1;
+@@ -355,12 +355,12 @@ pub const _NTO_MI_ENDIAN_BIG: u32 = 1;
  pub const _NTO_MI_ENDIAN_DIFF: u32 = 2;
  pub const _NTO_MI_UNBLOCK_REQ: u32 = 256;
  pub const _NTO_MI_NET_CRED_DIRTY: u32 = 512;
@@ -463,7 +485,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_MI_SANDBOX: u32 = 16384;
 
  pub const _NTO_CI_ENDIAN_BIG: u32 = 1;
-@@ -361,9 +361,9 @@ pub const _NTO_CI_STOPPED: u32 = 128;
+@@ -370,9 +370,9 @@ pub const _NTO_CI_STOPPED: u32 = 128;
  pub const _NTO_CI_UNABLE: u32 = 256;
  pub const _NTO_CI_TYPE_ID: u32 = 512;
  pub const _NTO_CI_CHROOT: u32 = 2048;
@@ -475,7 +497,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_CI_SANDBOX: u32 = 16384;
  pub const _NTO_CI_LOADER: u32 = 32768;
  pub const _NTO_CI_FULL_GROUPS: u32 = 2147483648;
-@@ -407,7 +407,7 @@ pub const _NTO_PF_TERMING: u32 = 4;
+@@ -416,7 +416,7 @@ pub const _NTO_PF_TERMING: u32 = 4;
  pub const _NTO_PF_ZOMBIE: u32 = 8;
  pub const _NTO_PF_NOZOMBIE: u32 = 16;
  pub const _NTO_PF_FORKED: u32 = 32;
@@ -484,7 +506,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_PF_ORPHAN_PGRP: u32 = 64;
  pub const _NTO_PF_STOPPED: u32 = 128;
  pub const _NTO_PF_DEBUG_STOPPED: u32 = 256;
-@@ -416,50 +416,50 @@ pub const _NTO_PF_NOISYNC: u32 = 1024;
+@@ -425,50 +425,50 @@ pub const _NTO_PF_NOISYNC: u32 = 1024;
  pub const _NTO_PF_CONTINUED: u32 = 2048;
  pub const _NTO_PF_CHECK_INTR: u32 = 4096;
  pub const _NTO_PF_COREDUMP: u32 = 8192;
@@ -552,7 +574,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_TF_IOPRIV: u32 = 2147483648;
 
  pub const _NTO_TCTL_IO_PRIV: u32 = 1;
-@@ -468,20 +468,20 @@ pub const _NTO_TCTL_THREADS_CONT: u32 = 3;
+@@ -477,20 +477,20 @@ pub const _NTO_TCTL_THREADS_CONT: u32 = 3;
  pub const _NTO_TCTL_RUNMASK: u32 = 4;
  pub const _NTO_TCTL_ALIGN_FAULT: u32 = 5;
  pub const _NTO_TCTL_RUNMASK_GET_AND_SET: u32 = 6;
@@ -578,7 +600,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_TCTL_LOW_LATENCY: u32 = 16;
  pub const _NTO_TCTL_ADD_EXIT_EVENT: u32 = 17;
  pub const _NTO_TCTL_DEL_EXIT_EVENT: u32 = 18;
-@@ -503,9 +503,9 @@ pub const _NTO_CHF_SENDER_LEN: u32 = 32;
+@@ -512,9 +512,9 @@ pub const _NTO_CHF_SENDER_LEN: u32 = 32;
  pub const _NTO_CHF_COID_DISCONNECT: u32 = 64;
  pub const _NTO_CHF_REPLY_LEN: u32 = 128;
  pub const _NTO_CHF_PULSE_POOL: u32 = 256;
@@ -590,7 +612,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_CHF_ASYNC: u32 = 1024;
  pub const _NTO_CHF_GLOBAL: u32 = 2048;
  pub const _NTO_CHF_PRIVATE: u32 = 4096;
-@@ -518,19 +518,19 @@ pub const _NTO_CHO_CUSTOM_EVENT: u32 = 1;
+@@ -527,19 +527,19 @@ pub const _NTO_CHO_CUSTOM_EVENT: u32 = 1;
  pub const _NTO_COF_CLOEXEC: u32 = 1;
  pub const _NTO_COF_DEAD: u32 = 2;
  pub const _NTO_COF_NOSHARE: u32 = 64;
@@ -616,7 +638,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_COF_UNREG_EVENTS: u32 = 16384;
  pub const _NTO_COF_MASK: u32 = 65535;
 
-@@ -540,17 +540,17 @@ pub const _NTO_CONNECTION_SCOID: u32 = 65536;
+@@ -549,17 +549,17 @@ pub const _NTO_CONNECTION_SCOID: u32 = 65536;
  pub const _NTO_GLOBAL_CHANNEL: u32 = 1073741824;
 
  const STATE_TIMEOUT_MAX: u8 = 24;
@@ -637,7 +659,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_TIMEOUT_IMMEDIATE: u32 = 1 << (STATE_MAX + 1);
 
  pub const _NTO_IC_LATENCY: u32 = 0;
-@@ -573,54 +573,54 @@ pub const _NTO_HOOK_OVERDRIVE: u32 = 2147418114;
+@@ -582,54 +582,54 @@ pub const _NTO_HOOK_OVERDRIVE: u32 = 2147418114;
  pub const _NTO_HOOK_LAST: u32 = 2147418114;
  pub const _NTO_HOOK_IDLE2_FLAG: u32 = 32768;
 
@@ -715,7 +737,7 @@ index b2603f8b1..c4e2d9dbc 100644
  pub const _NTO_KEYDATA_PATHSIGN_CALCULATE_REUSE: u32 = 32770;
 
  pub const _NTO_SCTL_SETPRIOCEILING: u32 = 1;
-@@ -637,7 +637,7 @@ extern "C" {
+@@ -646,7 +646,7 @@ extern "C" {
      pub fn ChannelCreate(__flags: c_uint) -> c_int;
      pub fn ChannelCreate_r(__flags: c_uint) -> c_int;
      pub fn ChannelCreatePulsePool(__flags: c_uint, __config: *const nto_channel_config) -> c_int;
@@ -724,7 +746,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn ChannelCreateExt(
          __flags: c_uint,
          __mode: crate::mode_t,
-@@ -884,14 +884,14 @@ extern "C" {
+@@ -893,14 +893,14 @@ extern "C" {
          __bytes: usize,
          __info: *mut _msg_info64,
      ) -> c_int;
@@ -741,7 +763,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn MsgReceivePulsev_r(
          __chid: c_int,
          __iov: *const crate::iovec,
-@@ -922,7 +922,7 @@ extern "C" {
+@@ -931,7 +931,7 @@ extern "C" {
          __iov: *const crate::iovec,
          __parts: usize,
      ) -> c_int;
@@ -750,7 +772,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn MsgReadiov(
          __rcvid: c_int,
          __iov: *const crate::iovec,
-@@ -930,7 +930,7 @@ extern "C" {
+@@ -939,7 +939,7 @@ extern "C" {
          __offset: usize,
          __flags: c_int,
      ) -> isize;
@@ -759,7 +781,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn MsgReadiov_r(
          __rcvid: c_int,
          __iov: *const crate::iovec,
-@@ -997,7 +997,7 @@ extern "C" {
+@@ -1006,7 +1006,7 @@ extern "C" {
      pub fn MsgUnregisterEvent_r(__event: *const crate::sigevent) -> c_int;
      pub fn MsgInfo(__rcvid: c_int, __info: *mut _msg_info64) -> c_int;
      pub fn MsgInfo_r(__rcvid: c_int, __info: *mut _msg_info64) -> c_int;
@@ -768,7 +790,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn MsgKeyData(
          __rcvid: c_int,
          __oper: c_int,
-@@ -1006,7 +1006,7 @@ extern "C" {
+@@ -1015,7 +1015,7 @@ extern "C" {
          __iov: *const crate::iovec,
          __parts: c_int,
      ) -> c_int;
@@ -777,7 +799,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn MsgKeyData_r(
          __rcvid: c_int,
          __oper: c_int,
-@@ -1019,16 +1019,16 @@ extern "C" {
+@@ -1028,16 +1028,16 @@ extern "C" {
      pub fn MsgError_r(__rcvid: c_int, __err: c_int) -> c_int;
      pub fn MsgCurrent(__rcvid: c_int) -> c_int;
      pub fn MsgCurrent_r(__rcvid: c_int) -> c_int;
@@ -797,7 +819,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn MsgReceiveAsyncGbl(
          __chid: c_int,
          __rmsg: *mut c_void,
-@@ -1036,7 +1036,7 @@ extern "C" {
+@@ -1045,7 +1045,7 @@ extern "C" {
          __info: *mut _msg_info64,
          __coid: c_int,
      ) -> c_int;
@@ -806,7 +828,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn MsgReceiveAsync(__chid: c_int, __iov: *const crate::iovec, __parts: c_uint) -> c_int;
      pub fn MsgPause(__rcvid: c_int, __cookie: c_uint) -> c_int;
      pub fn MsgPause_r(__rcvid: c_int, __cookie: c_uint) -> c_int;
-@@ -1074,7 +1074,7 @@ extern "C" {
+@@ -1083,7 +1083,7 @@ extern "C" {
          __value: *const crate::sigval,
      ) -> c_int;
      pub fn SignalReturn(__info: *mut _sighandler_info) -> c_int;
@@ -815,7 +837,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn SignalFault(__sigcode: c_uint, __regs: *mut c_void, __refaddr: usize) -> c_int;
      pub fn SignalAction(
          __pid: crate::pid_t,
-@@ -1219,14 +1219,14 @@ extern "C" {
+@@ -1228,14 +1228,14 @@ extern "C" {
      pub fn InterruptDetach_r(__id: c_int) -> c_int;
      pub fn InterruptWait(__flags: c_int, __timeout: *const u64) -> c_int;
      pub fn InterruptWait_r(__flags: c_int, __timeout: *const u64) -> c_int;
@@ -832,7 +854,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn InterruptCharacteristic_r(
          __type: c_int,
          __id: c_int,
-@@ -1268,14 +1268,14 @@ extern "C" {
+@@ -1277,14 +1277,14 @@ extern "C" {
      pub fn SchedJobCreate_r(__job: *mut nto_job_t) -> c_int;
      pub fn SchedJobDestroy(__job: *mut nto_job_t) -> c_int;
      pub fn SchedJobDestroy_r(__job: *mut nto_job_t) -> c_int;
@@ -849,7 +871,7 @@ index b2603f8b1..c4e2d9dbc 100644
      pub fn SchedWaypoint_r(
          __job: *mut nto_job_t,
          __new: *const i64,
-@@ -1356,9 +1356,9 @@ extern "C" {
+@@ -1365,9 +1365,9 @@ extern "C" {
      pub fn SyncMutexLock_r(__sync: *mut crate::sync_t) -> c_int;
      pub fn SyncMutexUnlock(__sync: *mut crate::sync_t) -> c_int;
      pub fn SyncMutexUnlock_r(__sync: *mut crate::sync_t) -> c_int;
