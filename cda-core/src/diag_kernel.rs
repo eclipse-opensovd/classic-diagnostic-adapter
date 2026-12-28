@@ -146,6 +146,10 @@ impl DiagDataValue {
                     upper.and_then(|u| <&Limit as TryInto<Vec<u8>>>::try_into(u).ok());
                 let lower_bytes =
                     lower.and_then(|l| <&Limit as TryInto<Vec<u8>>>::try_into(l).ok());
+                let upper_open =
+                    upper.is_some_and(|limit| limit.interval_type == IntervalType::Open);
+                let lower_open =
+                    lower.is_some_and(|limit| limit.interval_type == IntervalType::Open);
 
                 // Determine max length for padding
                 let max_len = [
@@ -162,13 +166,21 @@ impl DiagDataValue {
                 // Check upper limit
                 let upper_ok = upper_bytes.is_none_or(|u| {
                     let padded_u = pad_msb_to_len(&u, max_len);
-                    padded_v <= padded_u
+                    if upper_open {
+                        padded_v < padded_u
+                    } else {
+                        padded_v <= padded_u
+                    }
                 });
 
                 // Check lower limit
                 let lower_ok = lower_bytes.is_none_or(|l| {
                     let padded_l = pad_msb_to_len(&l, max_len);
-                    padded_v >= padded_l
+                    if lower_open {
+                        padded_v > padded_l
+                    } else {
+                        padded_v >= padded_l
+                    }
                 });
 
                 upper_ok && lower_ok
@@ -563,6 +575,39 @@ mod tests {
         };
 
         assert!(!value.within_limits(Some(&upper), Some(&lower)));
+    }
+
+    #[test]
+    fn test_bytefield_open_and_closed_bounds() {
+        // Check each combination independently so mixed bounds cannot mask each other.
+        for (lower_type, upper_type, lower_included, upper_included) in [
+            (IntervalType::Open, IntervalType::Open, false, false),
+            (IntervalType::Open, IntervalType::Closed, false, true),
+            (IntervalType::Closed, IntervalType::Open, true, false),
+            (IntervalType::Closed, IntervalType::Closed, true, true),
+        ] {
+            let lower = Limit {
+                value: "0x05".to_owned(),
+                interval_type: lower_type,
+            };
+            // A leading zero tests equality after padding, not just identical byte lengths.
+            let upper = Limit {
+                value: "0x00 0x0a".to_owned(),
+                interval_type: upper_type,
+            };
+
+            // Include both endpoints, an interior value, and values on either side.
+            for (value, expected) in [
+                (4, false),
+                (5, lower_included),
+                (7, true),
+                (10, upper_included),
+                (11, false),
+            ] {
+                let value = DiagDataValue::ByteField(vec![value]);
+                assert_eq!(value.within_limits(Some(&upper), Some(&lower)), expected);
+            }
+        }
     }
 
     #[test]

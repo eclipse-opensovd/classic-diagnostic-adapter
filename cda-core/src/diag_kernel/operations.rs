@@ -1650,6 +1650,61 @@ mod tests {
     }
 
     #[test]
+    fn test_compu_lookup_bytefield_open_bounds() {
+        let scale = |lower: &str, upper: &str, interval_type, name: &str| CompuScale {
+            rational_coefficients: None,
+            consts: Some(CompuValues {
+                v: 0.0,
+                vt: Some(name.to_owned()),
+                vt_ti: None,
+            }),
+            lower_limit: Some(Limit {
+                value: lower.to_owned(),
+                interval_type,
+            }),
+            upper_limit: Some(Limit {
+                value: upper.to_owned(),
+                interval_type,
+            }),
+            inverse_values: None,
+        };
+        let compu_method = CompuMethod {
+            category: CompuCategory::TextTable,
+            internal_to_phys: CompuFunction {
+                scales: vec![
+                    scale("0x05", "0x0a", IntervalType::Open, "inside"),
+                    scale("0x05", "0x05", IntervalType::Closed, "boundary"),
+                ],
+            },
+        };
+
+        // The lower endpoint must skip the open scale and match the closed one.
+        for (value, expected) in [(5, "boundary"), (7, "inside")] {
+            let result = super::compu_lookup(
+                DataType::ByteField,
+                None,
+                &compu_method,
+                CompuCategory::TextTable,
+                false,
+                &[value],
+            )
+            .unwrap();
+            assert!(matches!(result, super::DiagDataValue::String(actual) if actual == expected));
+        }
+        // The upper endpoint matches neither scale and falls back to the raw value.
+        let result = super::compu_lookup(
+            DataType::ByteField,
+            None,
+            &compu_method,
+            CompuCategory::TextTable,
+            false,
+            &[10],
+        )
+        .unwrap();
+        assert!(matches!(result, super::DiagDataValue::ByteField(value) if value == vec![10]));
+    }
+
+    #[test]
     fn test_compu_convert_text_table() {
         let scale = CompuScale {
             rational_coefficients: None,

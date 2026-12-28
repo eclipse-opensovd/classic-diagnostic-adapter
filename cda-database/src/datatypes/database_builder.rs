@@ -1317,26 +1317,12 @@ impl<'a> EcuDataBuilder<'a> {
                     .upper_limit
                     .as_ref()
                     .map(|limit| self.cda_limit_to_flatbuf_limit(limit));
-                let validity = match constraint.validity {
-                    crate::datatypes::ScaleConstraintValidity::Valid => {
-                        dataformat::ValidType::VALID
-                    }
-                    crate::datatypes::ScaleConstraintValidity::NotValid => {
-                        dataformat::ValidType::NOT_VALID
-                    }
-                    crate::datatypes::ScaleConstraintValidity::NotDefined => {
-                        dataformat::ValidType::NOT_DEFINED
-                    }
-                    crate::datatypes::ScaleConstraintValidity::NotAvailable => {
-                        dataformat::ValidType::NOT_AVAILABLE
-                    }
-                };
                 dataformat::ScaleConstr::create(
                     &mut self.fbb,
                     &dataformat::ScaleConstrArgs {
                         lower_limit,
                         upper_limit,
-                        validity,
+                        validity: dataformat::ValidType::NOT_VALID,
                         ..Default::default()
                     },
                 )
