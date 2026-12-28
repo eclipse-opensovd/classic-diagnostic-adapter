@@ -97,7 +97,7 @@ ISO-TP Flow Control
 
 .. arch:: CAN ISO-TP Flow Control
     :id: arch~can-isotp-flow-control
-    :links: testset~can-isotp-flow-control
+    :links: dimpl~can-isotp-flow-control-resolution, dimpl~can-isotp-flow-control-socket, testset~can-isotp-flow-control
     :status: draft
 
     While the gateway receives a segmented response, it sends ISO-TP Flow Control frames
@@ -107,9 +107,11 @@ ISO-TP Flow Control
     - ``CP_BlockSize``: block size (``BS``), the number of consecutive frames before the
       next Flow Control frame. ``0`` means no limit; values above 255 are treated as ``255``,
       so the ECU is still paced.
-    - ``CP_STmin``: minimum separation time (``STmin``) in microseconds. It is rounded up
-      to the next value ISO 15765-2 can encode (100-900 us, or whole milliseconds up to
-      127 ms).
+    - ``CP_STmin``: minimum separation time (``STmin``) in microseconds. It is rounded up,
+      never down, to the next value ISO 15765-2 can encode (100-900 us, or whole
+      milliseconds up to 127 ms). A value above 127 ms cannot be encoded: any encodable
+      value would let the ECU send faster than the configured minimum, so the ECU is not
+      loaded and the error names the com-param.
 
     Both come from the ECU MDD communication parameters, unless the configuration sets
     them with ``precedence = "Config"``, globally in ``[com_params.can]`` or per ECU in

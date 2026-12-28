@@ -879,6 +879,7 @@ mod tests {
                             CanId::try_from(request).expect("valid test CAN ID"),
                             CanId::try_from(response).expect("valid test CAN ID"),
                             crate::config::CanAddressingMode::Standard,
+                            cda_interfaces::CanFlowControl::default(),
                         ),
                     )
                 })
@@ -1021,6 +1022,7 @@ mod tests {
             CanId::try_from(request).expect("valid test CAN ID"),
             CanId::try_from(response).expect("valid test CAN ID"),
             CanAddressingMode::Standard,
+            cda_interfaces::CanFlowControl::default(),
         )
     }
 
@@ -1393,6 +1395,7 @@ mod tests {
                 CanId::try_from(0x6F0).expect("valid test CAN ID"),
                 CanId::try_from(0x6F8).expect("valid test CAN ID"),
                 crate::config::CanAddressingMode::Standard,
+                cda_interfaces::CanFlowControl::default(),
             ),
         )]);
         let (gateway, reload) = CanDiagGateway::build(

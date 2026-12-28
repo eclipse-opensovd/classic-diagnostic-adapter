@@ -237,6 +237,8 @@ impl CanExchange {
 /// Flow Control values the CDA sends when it receives a segmented response
 /// (ISO 15765-2). The third value (`wftmax`) is not configurable: neither the
 /// Linux kernel nor the userspace ISO-TP backend uses it, so it stays 0.
+///
+/// [[ dimpl~can-isotp-flow-control-socket, The ISO-TP socket of an ECU sends its flow control values, dimpl ]]
 fn flow_control_options(flow_control: CanFlowControl) -> FlowControlOptions {
     FlowControlOptions::new(flow_control.block_size, flow_control.st_min, 0)
 }
@@ -329,6 +331,7 @@ mod tests {
             CanId::try_from(REQ_ID).unwrap(),
             CanId::try_from(RESP_ID).unwrap(),
             CanAddressingMode::Standard,
+            cda_interfaces::CanFlowControl::default(),
         )));
         let response = conn
             .send_receive(&[0x3E, 0x00], Duration::from_secs(2))

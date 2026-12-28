@@ -250,6 +250,7 @@ mod transport_routing_tests {
                     CanId::try_from(0x700).expect("valid CAN ID"),
                     CanId::try_from(0x708).expect("valid CAN ID"),
                     CanAddressingMode::Standard,
+                    cda_interfaces::CanFlowControl::default(),
                 ),
             )]),
             vec!["ecu1"],

@@ -39,6 +39,9 @@ pub struct CanEcuAddressing {
 }
 
 impl CanEcuAddressing {
+    /// `flow_control` is required, so that no connection is created without
+    /// the ISO-TP flow control of its ECU by mistake;
+    /// [`CanFlowControl::default`] lets the ECU send without pause.
     #[must_use]
     pub fn new(
         ecu_name: String,
@@ -46,6 +49,7 @@ impl CanEcuAddressing {
         request_id: CanId,
         response_id: CanId,
         addressing_mode: CanAddressingMode,
+        flow_control: CanFlowControl,
     ) -> Self {
         Self {
             ecu_name,
@@ -53,15 +57,8 @@ impl CanEcuAddressing {
             request_id,
             response_id,
             addressing_mode,
-            flow_control: CanFlowControl::default(),
+            flow_control,
         }
-    }
-
-    /// Sets the ISO-TP flow control values used for this ECU.
-    #[must_use]
-    pub fn with_flow_control(mut self, flow_control: CanFlowControl) -> Self {
-        self.flow_control = flow_control;
-        self
     }
 
     #[must_use]
@@ -211,8 +208,8 @@ pub async fn derive_can_topology<T: EcuAddresses + CanComParamProvider>(
                 request_id,
                 response_id,
                 mapping.addressing_mode,
-            )
-            .with_flow_control(ecu.can_flow_control());
+                ecu.can_flow_control(),
+            );
 
             tracing::debug!(
                 ecu = %mapping.ecu_name,
@@ -336,8 +333,8 @@ async fn add_connections_from_com_params<T: EcuAddresses + CanComParamProvider>(
             ids.request,
             ids.response,
             CanAddressingMode::Standard,
-        )
-        .with_flow_control(ecu.can_flow_control());
+            ecu.can_flow_control(),
+        );
         tracing::debug!(
             ecu = %name,
             logical_addr = logical_addr,

@@ -198,6 +198,7 @@ mod tests {
                 cda_interfaces::CanId::try_from(request).expect("valid test CAN ID"),
                 cda_interfaces::CanId::try_from(response).expect("valid test CAN ID"),
                 CanAddressingMode::Standard,
+                cda_interfaces::CanFlowControl::default(),
             ),
         )])
     }

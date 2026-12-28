@@ -115,19 +115,27 @@ pub struct CanFlowControl {
 }
 
 impl CanFlowControl {
+    /// Largest separation time in microseconds an ISO 15765-2 `STmin` byte
+    /// can encode (`0x7F` = 127 ms).
+    pub const MAX_ST_MIN_MICROS: u32 = 127_000;
+
     /// Encodes a separation time in microseconds as an ISO 15765-2 `STmin`
     /// byte. Values the encoding cannot represent are rounded up to the next
-    /// representable value, as `STmin` is a minimum; values above 127 ms are
-    /// capped at 127 ms.
+    /// representable value, as `STmin` is a minimum.
+    ///
+    /// Returns `None` above [`Self::MAX_ST_MIN_MICROS`]: no byte paces the ECU
+    /// at least that slowly, so the value cannot be used.
     #[must_use]
-    pub fn st_min_from_micros(micros: u32) -> u8 {
+    pub fn st_min_from_micros(micros: u32) -> Option<u8> {
         match micros {
-            0 => 0x00,
+            0 => Some(0x00),
             // 100-900 us in steps of 100 us: 0xF1-0xF9.
-            1..=900 => 0xF0 | u8::try_from(micros.div_ceil(100)).unwrap_or(0x09),
+            1..=900 => u8::try_from(micros.div_ceil(100))
+                .ok()
+                .map(|hundreds| 0xF0 | hundreds),
             // Whole milliseconds: 0x01-0x7F.
-            901..=127_000 => u8::try_from(micros.div_ceil(1000)).unwrap_or(0x7F),
-            _ => 0x7F,
+            901..=Self::MAX_ST_MIN_MICROS => u8::try_from(micros.div_ceil(1000)).ok(),
+            _ => None,
         }
     }
 }
@@ -174,7 +182,7 @@ mod tests {
         ] {
             assert_eq!(
                 CanFlowControl::st_min_from_micros(micros),
-                encoded,
+                Some(encoded),
                 "{micros} us"
             );
         }
@@ -188,12 +196,30 @@ mod tests {
             (150, 0xF2),
             (901, 0x01),
             (1_001, 0x02),
-            (127_001, 0x7F),
-            (u32::MAX, 0x7F),
+            (126_001, 0x7F),
         ] {
             assert_eq!(
                 CanFlowControl::st_min_from_micros(micros),
-                encoded,
+                Some(encoded),
+                "{micros} us"
+            );
+        }
+    }
+
+    /// A separation time above 127 ms has no encoding that paces the ECU at
+    /// least that slowly; it is not weakened to 127 ms.
+    ///
+    /// [[ test~can-isotp-flow-control-stmin-above-maximum, `STmin` above 127 ms is not encoded, test ]]
+    #[test]
+    fn st_min_above_the_maximum_is_not_encoded() {
+        assert_eq!(
+            CanFlowControl::st_min_from_micros(CanFlowControl::MAX_ST_MIN_MICROS),
+            Some(0x7F)
+        );
+        for micros in [CanFlowControl::MAX_ST_MIN_MICROS + 1, 200_000, u32::MAX] {
+            assert_eq!(
+                CanFlowControl::st_min_from_micros(micros),
+                None,
                 "{micros} us"
             );
         }
