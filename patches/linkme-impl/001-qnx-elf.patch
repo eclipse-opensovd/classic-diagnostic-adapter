@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
 # SPDX-License-Identifier: Apache-2.0
 #
-# linkme-impl 0.3.38: select the existing ELF section backend for QNX Neutrino.
+# linkme-impl 0.3.40: select the existing ELF section backend for QNX Neutrino.
 # Upstream: https://github.com/dtolnay/linkme, author David Tolnay.
 # Base: 59b5f4bd1328c47c3b091cc6b50cd819f5230d5e (impl/).
 # Upstream license: MIT OR Apache-2.0; this backport uses Apache-2.0.

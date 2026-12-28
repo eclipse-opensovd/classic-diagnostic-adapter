@@ -73,7 +73,7 @@ cda_crate_universe.annotation(
     crate = "linkme-impl",
     patch_args = ["-p1"],
     patches = ["@classic-diagnostic-adapter//:patches/linkme-impl/001-qnx-elf.patch"],
-    version = "=0.3.38",
+    version = "=0.3.40",
 )
 cda_crate_universe.from_cargo(
     name = "cda_crates",
