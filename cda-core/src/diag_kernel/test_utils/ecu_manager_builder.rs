@@ -3131,18 +3131,54 @@ pub(crate) fn create_ecu_manager_with_grouped_snapshots(
     let second = builder.create_structure_dop("second", second);
     let second = builder.create_value_param_no_byte_pos("Second", second);
     let env = builder.create_env_data_dop(&[], &[first, second]);
-    let desc = builder.create_env_data_desc_dop("snapshot", "dtc", &[env]);
+
+    let prefix = builder.create_value_param_no_byte_pos("prefix", byte);
+    let did_type = builder.create_diag_coded_type_standard_length(16, DataType::ByteField);
+    let did = builder.create_regular_normal_dop("did", did_type, compu);
+    let marker = builder.create_phys_const_param("Diagnostics", Some("1001"), did, 0, 0);
+    let selector = builder.create_table_key_param("selector", byte, &[("row", "5", Some(bits))], 2);
+    let table = builder.create_table_struct_param("by_id", selector, 3);
+    let after_table = builder.create_value_param_no_byte_pos("after_table", byte);
+    let length = builder.create_length_key_param("length", byte, 6, 0);
+    let variable_type =
+        builder.create_diag_coded_type_param_length_info("length", DataType::ByteField);
+    let variable = builder.create_regular_normal_dop("variable", variable_type, compu);
+    let bytes = builder.create_value_param("bytes", variable, 7, 0);
+    let suffix = builder.create_value_param_no_byte_pos("suffix", byte);
+    let group = builder.create_structure(
+        Some(vec![
+            marker,
+            table,
+            selector,
+            after_table,
+            bytes,
+            length,
+            suffix,
+        ]),
+        None,
+        true,
+    );
+    let group = builder.create_structure_dop("diagnostics", group);
+    let group = builder.create_value_param("Diagnostics", group, 1, 0);
+    let keyed = builder.create_env_data_dop(&[0x1235], &[prefix, group]);
+
+    let desc = builder.create_env_data_desc_dop("snapshot", "dtc", &[env, keyed]);
     let number = builder.create_value_param("Record_Numbers", byte, 0, 0);
-    let count = builder.create_value_param("DTCSnapshotRecordNumberOfIdentifiers", byte, 1, 0);
-    let env = builder.create_value_param("DTCSnapshotRecordData", desc, 2, 0);
+    let count =
+        builder.create_value_param_no_byte_pos("DTCSnapshotRecordNumberOfIdentifiers", byte);
+    let env = builder.create_value_param_no_byte_pos("DTCSnapshotRecordData", desc);
     let record = builder.create_structure(Some(vec![number, count, env]), None, true);
     let records = builder.create_end_of_pdu_field_dop(0, None, Some(record));
     let code_type = builder.create_diag_coded_type_standard_length(32, DataType::UInt32);
     let code = builder.create_dtc(0x1234, None, Some("Synthetic fault"), 0);
-    let dtc = builder.create_dtc_dop(code_type, Some(vec![code]), Some(compu));
+    let other = builder.create_dtc(0x1235, None, Some("Keyed fault"), 0);
+    let dtc = builder.create_dtc_dop(code_type, Some(vec![code, other]), Some(compu));
     let sid = service_ids::READ_DTC_INFORMATION;
     let diag_comm = new_diag_comm!(builder, "GroupedSnapshots", protocol);
-    let request = create_sid_only_request!(builder, sid);
+    let request_sid = create_sid_param!(builder, sid);
+    let subfunction =
+        builder.create_coded_const_param("subfunction", "4", 1, 0, 8, DataType::UInt32);
+    let request = builder.create_request(Some(vec![request_sid, subfunction]), None);
     let sid_param = create_sid_param!(builder, "sid", sid);
     let dtc = builder.create_value_param("dtc", dtc, 1, 0);
     let records = builder.create_value_param("snapshots", records, 5, 0);

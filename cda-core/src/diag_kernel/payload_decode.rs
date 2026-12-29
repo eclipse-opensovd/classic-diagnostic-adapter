@@ -735,7 +735,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 let diag_type = normal_dop.diag_coded_type()?;
                 let value = operations::extract_diag_data_container(
                     param_ctx.parameter.short_name(),
-                    param_ctx.abs_byte_pos(),
+                    param_ctx.read_byte_pos(uds_payload),
                     param_ctx.parameter.bit_position() as usize,
                     uds_payload,
                     &diag_type,
@@ -937,21 +937,17 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 let structure_dop = datatypes::DataOperation(structure_dop_ref);
                 match structure_dop.variant()? {
                     datatypes::DataOperationVariant::Structure(struct_dop) => {
-                        let struct_start = param_ctx.abs_byte_pos();
-                        uds_payload.push_slice(struct_start, uds_payload.len())?;
-                        uds_payload.set_last_read_byte_pos(0);
-                        let struct_data = self.map_struct_from_uds(
-                            &struct_dop,
-                            mapped_service,
-                            uds_payload,
-                            data,
-                        )?;
-                        uds_payload.pop_slice()?;
-
                         // Wrap in row name, matching the encode convention:
                         // {<row_short_name>: {<struct_params>}}
                         let mut wrapper = HashMap::default();
-                        wrapper.insert(row_name, DiagDataTypeContainer::Struct(struct_data));
+                        self.map_structure_dop_from_uds(
+                            mapped_service,
+                            uds_payload,
+                            &mut wrapper,
+                            &row_name,
+                            &struct_dop,
+                            param_ctx.with_outer_context(Some(data)),
+                        )?;
                         data.insert(
                             param_name.to_owned(),
                             DiagDataTypeContainer::Struct(wrapper),
@@ -978,8 +974,8 @@ impl<S: SecurityPlugin> EcuManager<S> {
             return Ok(data);
         };
 
-        for param in params {
-            let param = datatypes::Parameter(param);
+        let params: Vec<_> = params.iter().map(datatypes::Parameter).collect();
+        for param in hoist_positioned_keys(&params) {
             let short_name = param.short_name().ok_or_else(|| {
                 DiagServiceError::InvalidDatabase("Unable to find short name for param".to_owned())
             })?;
@@ -1085,7 +1081,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     uds_payload,
                     param_ctx.outer_context.unwrap_or(&*data),
                     &env_data_desc_dop,
-                    param_ctx.abs_byte_pos(),
+                    param_ctx.read_byte_pos(uds_payload),
                 )?;
                 data.extend(item);
             }
@@ -1590,9 +1586,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
             return Ok(item_data);
         };
 
+        uds_payload.set_last_read_byte_pos(base_offset);
         if let Some(params) = env_data.params() {
-            for param in params {
-                let param = datatypes::Parameter(param);
+            let params: Vec<_> = params.iter().map(datatypes::Parameter).collect();
+            for param in hoist_positioned_keys(&params) {
                 let name = param.short_name().ok_or_else(|| {
                     DiagServiceError::InvalidDatabase("EnvData param missing short_name".to_owned())
                 })?;
@@ -1640,7 +1637,8 @@ impl<S: SecurityPlugin> EcuManager<S> {
         let mut fields_end = structure_start;
         uds_payload.set_last_read_byte_pos(structure_start);
         if let Some(params) = structure_dop.params() {
-            for param in params.iter().map(datatypes::Parameter) {
+            let params: Vec<_> = params.iter().map(datatypes::Parameter).collect();
+            for param in hoist_positioned_keys(&params) {
                 let name = param.short_name().ok_or_else(|| {
                     DiagServiceError::InvalidDatabase(
                         "Structure param missing short_name".to_owned(),
@@ -2224,7 +2222,8 @@ mod tests {
         create_ecu_manager_with_dynamic_length_field_service_and_count_compu,
         create_ecu_manager_with_end_pdu_service, create_ecu_manager_with_env_data_desc,
         create_ecu_manager_with_env_data_desc_wildcard,
-        create_ecu_manager_with_fixed_and_variable_response, create_ecu_manager_with_mux_service,
+        create_ecu_manager_with_fixed_and_variable_response,
+        create_ecu_manager_with_grouped_snapshots, create_ecu_manager_with_mux_service,
         create_ecu_manager_with_mux_service_and_default_case,
         create_ecu_manager_with_param_length_info_service,
         create_ecu_manager_with_param_length_info_service_ordered,
@@ -2367,7 +2366,7 @@ mod tests {
 
     #[tokio::test]
     async fn grouped_snapshots_preserve_names_offsets_padding_and_repeated_records() {
-        let (manager, service, sid) = crate::diag_kernel::test_utils::ecu_manager_builder::create_ecu_manager_with_grouped_snapshots(Some(4));
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(4));
         let mut data = vec![sid, 0, 0, 0x12, 0x34];
         for number in [1, 2] {
             data.extend([number, 2, 0x12, 0x34, number, 0xAB, 0, 0x23, 0x45, 0x67, 0]);
@@ -2392,8 +2391,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grouped_snapshots_resolve_forward_keys_and_exclude_leading_fields_from_count() {
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(4));
+        let mut data = vec![sid, 0, 0, 0x12, 0x35];
+        for number in [1, 2] {
+            data.extend([number, 1, 99, 0x10, 1, 5, 0xAB, 0, 7, 2, 0x11, 0x22, number]);
+        }
+        let record = |number| {
+            json!({
+                "Record_Numbers": number, "DTCSnapshotRecordNumberOfIdentifiers": 1,
+                "prefix": 99,
+                "Diagnostics": {"selector":5, "by_id":{"row":{"low":11,"high":10}},
+                    "after_table":7, "length":2, "bytes":"0x11 0x22", "suffix":number}
+            })
+        };
+        assert_uds_converts_to_json(
+            &manager,
+            &service,
+            data,
+            json!({
+                "sid":sid, "dtc":{"code":0x1235, "fault_name":"Keyed fault","severity":0},
+                "snapshots":[record(1),record(2)]
+            }),
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn grouped_snapshots_reject_fields_outside_declared_size() {
-        let (manager, service, sid) = crate::diag_kernel::test_utils::ecu_manager_builder::create_ecu_manager_with_grouped_snapshots(Some(2));
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(2));
         let error = assert_uds_conversion_fails(
             &manager,
             &service,
