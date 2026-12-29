@@ -423,18 +423,26 @@ pub mod x {
                 Ok(Value::Object(normalized))
             }
 
-            /// Implements `Deserialize` for a request type whose top-level field names are
-            /// matched case-insensitively.
+            /// Implements `Serialize` and `Deserialize` for a request type whose top-level field
+            /// names are matched case-insensitively when deserializing.
             ///
-            /// The type must derive `Deserialize` with `#[serde(remote = "Self")]` and use
-            /// lowercase serde field names. The generated impl lowercases the keys of the
-            /// input object and then runs the derived deserializer on it.
-            ///
-            /// Because serde only sees lowercase keys, the public (documented) field names
-            /// are set separately via `#[schemars(rename = "...")]` in camelCase. Both differ
-            /// only in casing, so any casing of the documented name is accepted.
-            macro_rules! case_insensitive_deserialize {
+            /// The type must derive both traits with `#[serde(remote = "Self")]` and use the
+            /// runtime wire names for its lowercase serde field renames. The generated
+            /// deserializer lowercases incoming keys before running the derived deserializer.
+            /// Serialization uses the same remote derive and therefore emits those wire names.
+            /// Schema names remain independent because `schemars` annotations document the public
+            /// API but do not control runtime serialization.
+            macro_rules! case_insensitive_serde {
                 ($ty:ty) => {
+                    impl serde::Serialize for $ty {
+                        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+                        where
+                            S: serde::Serializer,
+                        {
+                            <$ty>::serialize(self, serializer)
+                        }
+                    }
+
                     impl<'de> serde::Deserialize<'de> for $ty {
                         fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
                         where
@@ -464,22 +472,22 @@ pub mod x {
 
             pub mod transfer_exit {
                 pub mod put {
-                    use serde::Deserialize;
+                    use serde::{Deserialize, Serialize};
 
                     /// Optional request body of the `RequestTransferExit` service. Field names
                     /// are matched case-insensitively.
-                    #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+                    #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
                     #[serde(remote = "Self")]
                     #[schemars(rename = "TransferExitRequest")]
                     pub struct Request {
                         /// Functional class used to resolve the `RequestTransferExit` service.
                         /// Falls back to the configured default when absent.
-                        #[serde(rename = "flashclass")]
+                        #[serde(rename = "flashclass", skip_serializing_if = "Option::is_none")]
                         #[schemars(rename = "flashClass")]
                         pub flash_class: Option<String>,
                     }
 
-                    case_insensitive_deserialize!(Request);
+                    case_insensitive_serde!(Request);
                 }
             }
 
@@ -489,7 +497,7 @@ pub mod x {
 
                     /// Request body of the flash transfer. Field names are matched
                     /// case-insensitively.
-                    #[derive(Debug, Deserialize, schemars::JsonSchema)]
+                    #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
                     #[serde(remote = "Self")]
                     #[schemars(rename = "FlashTransferRequest")]
                     pub struct Request {
@@ -503,12 +511,12 @@ pub mod x {
                         pub id: String,
                         /// Functional class used to resolve the `TransferData` service.
                         /// Falls back to the configured default when absent.
-                        #[serde(rename = "flashclass")]
+                        #[serde(rename = "flashclass", skip_serializing_if = "Option::is_none")]
                         #[schemars(rename = "flashClass")]
                         pub flash_class: Option<String>,
                     }
 
-                    case_insensitive_deserialize!(Request);
+                    case_insensitive_serde!(Request);
 
                     #[derive(Debug, Serialize, schemars::JsonSchema)]
                     #[schemars(rename = "FlashTransferResponse")]
@@ -583,7 +591,7 @@ pub mod x {
 
                     /// Request body of the `RequestDownload` service. Top-level field names are
                     /// matched case-insensitively, the parameter names are passed on unchanged.
-                    #[derive(Deserialize, schemars::JsonSchema)]
+                    #[derive(Serialize, Deserialize, schemars::JsonSchema)]
                     #[serde(remote = "Self")]
                     #[schemars(rename = "RequestDownloadRequest")]
                     pub struct Request {
@@ -592,12 +600,12 @@ pub mod x {
                         pub parameters: HashMap<String, serde_json::Value>,
                         /// Functional class used to resolve the `RequestDownload` service.
                         /// Falls back to the configured default when absent.
-                        #[serde(rename = "flashclass")]
+                        #[serde(rename = "flashclass", skip_serializing_if = "Option::is_none")]
                         #[schemars(rename = "flashClass")]
                         pub flash_class: Option<String>,
                     }
 
-                    case_insensitive_deserialize!(Request);
+                    case_insensitive_serde!(Request);
                     #[derive(Serialize, schemars::JsonSchema)]
                     #[schemars(rename = "RequestDownloadResponse")]
                     pub struct Response<T> {
@@ -943,9 +951,104 @@ mod tests {
     }
 
     mod flash_requests {
+        use cda_interfaces::HashMap;
+
         use crate::components::ecu::x::sovd2uds::download::{
             flash_transfer, request_download, transfer_exit,
         };
+
+        #[test]
+        fn transfer_exit_serialization_round_trips() {
+            let request = transfer_exit::put::Request {
+                flash_class: Some("flash_download_upload_bootloader".to_owned()),
+            };
+            let serialized =
+                serde_json::to_value(&request).expect("Request should serialize as JSON");
+            assert_eq!(
+                serialized,
+                serde_json::json!({"flashclass":"flash_download_upload_bootloader"})
+            );
+
+            let deserialized: transfer_exit::put::Request =
+                serde_json::from_value(serialized).expect("Serialized names should deserialize");
+            assert_eq!(
+                deserialized.flash_class.as_deref(),
+                Some("flash_download_upload_bootloader")
+            );
+
+            assert_eq!(
+                serde_json::to_value(transfer_exit::put::Request::default())
+                    .expect("Empty request should serialize"),
+                serde_json::json!({})
+            );
+        }
+
+        #[test]
+        fn flash_transfer_serialization_round_trips() {
+            let request = flash_transfer::post::Request {
+                block_sequence_counter: 1,
+                blocksize: 128,
+                offset: 256,
+                length: 64,
+                id: "file".to_owned(),
+                flash_class: Some("flash_download_upload_bootloader".to_owned()),
+            };
+            let serialized =
+                serde_json::to_value(&request).expect("Request should serialize as JSON");
+            assert_eq!(
+                serialized,
+                serde_json::json!({
+                    "blocksequencecounter": 1,
+                    "blocksize": 128,
+                    "offset": 256,
+                    "length": 64,
+                    "id": "file",
+                    "flashclass": "flash_download_upload_bootloader"
+                })
+            );
+
+            let deserialized: flash_transfer::post::Request =
+                serde_json::from_value(serialized).expect("Serialized names should deserialize");
+            assert_eq!(deserialized.block_sequence_counter, 1);
+            assert_eq!(deserialized.blocksize, 128);
+            assert_eq!(deserialized.offset, 256);
+            assert_eq!(deserialized.length, 64);
+            assert_eq!(deserialized.id, "file");
+            assert_eq!(
+                deserialized.flash_class.as_deref(),
+                Some("flash_download_upload_bootloader")
+            );
+        }
+
+        #[test]
+        fn request_download_serialization_round_trips() {
+            let request = request_download::put::Request {
+                parameters: [("MemoryAddress".to_owned(), serde_json::json!("0x1000"))]
+                    .into_iter()
+                    .collect::<HashMap<_, _>>(),
+                flash_class: Some("flash_download_upload_bootloader".to_owned()),
+            };
+            let serialized =
+                serde_json::to_value(&request).expect("Request should serialize as JSON");
+            assert_eq!(
+                serialized,
+                serde_json::json!({
+                    "requestdownload": {"MemoryAddress": "0x1000"},
+                    "flashclass": "flash_download_upload_bootloader"
+                })
+            );
+
+            let deserialized: request_download::put::Request =
+                serde_json::from_value(serialized).expect("Serialized names should deserialize");
+            assert_eq!(
+                deserialized.parameters.get("MemoryAddress"),
+                Some(&serde_json::json!("0x1000"))
+            );
+            assert_eq!(
+                deserialized.flash_class.as_deref(),
+                Some("flash_download_upload_bootloader")
+            );
+        }
 
         #[test]
         fn flash_transfer_fields_are_case_insensitive() {
