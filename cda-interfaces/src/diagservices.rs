@@ -89,6 +89,11 @@ pub trait DiagServiceResponse: Sized + Send + Sync + 'static + Clone {
         self,
         binary_encoding: BinaryEncoding,
     ) -> Result<DiagServiceJsonResponse, DiagServiceError>;
+    /// Snapshot field names for the response that was actually decoded.
+    fn snapshot_layout(&self) -> Option<&crate::datatypes::DtcSnapshotLayout> {
+        None
+    }
+
     /// Map the response as a Negative Response Code (NRC).
     /// # Errors
     /// Returns `String` if on failure to map the response as NRC.

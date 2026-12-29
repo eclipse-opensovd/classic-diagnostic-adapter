@@ -14,12 +14,12 @@
 use cda_database::datatypes;
 use cda_interfaces::{
     DiagCommType, DiagServiceError, Dtc, HashMap,
-    datatypes::{DtcLookup, DtcReadInformationFunction},
+    datatypes::{DtcLookup, DtcReadInformationFunction, DtcSnapshotLayout},
     service_ids,
 };
 use cda_plugin_security::SecurityPlugin;
 
-use super::ecumanager::EcuManager;
+use super::{ecumanager::EcuManager, param_metadata::effective_byte_positions};
 
 impl<S: SecurityPlugin> Dtc for EcuManager<S> {
     fn lookup_dtc_services(
@@ -141,4 +141,100 @@ fn extract_nested_params<'a>(
     }
 
     Ok(Vec::new())
+}
+
+pub(super) fn is_snapshot(service: &datatypes::DiagService<'_>) -> bool {
+    use DtcReadInformationFunction::{
+        FaultMemorySnapshotRecordByDtcNumber, UserMemoryDtcSnapshotRecordByDtcNumber,
+    };
+    service.request_id() == Some(service_ids::READ_DTC_INFORMATION)
+        && service.request_sub_function_id().is_some_and(|(id, _)| {
+            id == FaultMemorySnapshotRecordByDtcNumber as u32
+                || id == UserMemoryDtcSnapshotRecordByDtcNumber as u32
+        })
+}
+
+pub(super) fn snapshot_layout(
+    params: &[datatypes::Parameter<'_>],
+) -> Result<Option<DtcSnapshotLayout>, DiagServiceError> {
+    let mut layout = None;
+    for param in params {
+        let Some(record) = param
+            .specific_data_as_value()
+            .and_then(|v| v.dop())
+            .and_then(|dop| dop.specific_data_as_end_of_pdu_field())
+            .and_then(|field| field.field())
+            .and_then(|field| field.basic_structure())
+            .and_then(|dop| dop.specific_data_as_structure())
+            .and_then(|structure| structure.params())
+        else {
+            continue;
+        };
+        let fields: Vec<_> = record.iter().map(datatypes::Parameter).collect();
+        if let Some(candidate) = record_layout(param, &fields)?
+            && layout.replace(candidate).is_some()
+        {
+            return Err(DiagServiceError::InvalidDatabase(
+                "Multiple snapshot record arrays".to_owned(),
+            ));
+        }
+    }
+    Ok(layout)
+}
+
+fn record_layout(
+    records: &datatypes::Parameter<'_>,
+    fields: &[datatypes::Parameter<'_>],
+) -> Result<Option<DtcSnapshotLayout>, DiagServiceError> {
+    let mut number = None;
+    let mut count = None;
+    let mut entries = None;
+    for (param, position) in effective_byte_positions(fields) {
+        let Some(dop) = param.specific_data_as_value().and_then(|value| value.dop()) else {
+            continue;
+        };
+        let Some(name) = param.short_name() else {
+            continue;
+        };
+        // A dynamic array can overlap the count byte that determines its length.
+        if dop.specific_data_as_dynamic_length_field().is_some() && matches!(position, Some(1 | 2))
+        {
+            if entries.replace(name.to_owned()).is_some() {
+                return Err(DiagServiceError::InvalidDatabase(
+                    "Multiple snapshot entry arrays".to_owned(),
+                ));
+            }
+            continue;
+        }
+        let Some(normal) = dop.specific_data_as_normal_dop() else {
+            continue;
+        };
+        if param.bit_position() != 0
+            || !matches!(datatypes::NormalDop(normal).diag_coded_type()?.type_(),
+            datatypes::DiagCodedTypeVariant::StandardLength(length) if length.bit_length == 8)
+        {
+            continue;
+        }
+        let target = match position {
+            Some(0) => &mut number,
+            Some(1) => &mut count,
+            _ => continue,
+        };
+        if target.replace(name.to_owned()).is_some() {
+            return Err(DiagServiceError::InvalidDatabase(
+                "Ambiguous snapshot record header".to_owned(),
+            ));
+        }
+    }
+    let (Some(records), Some(record_number), Some(number_of_identifiers)) =
+        (records.short_name(), number, count)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(DtcSnapshotLayout {
+        records: records.to_owned(),
+        record_number,
+        number_of_identifiers,
+        entries,
+    }))
 }

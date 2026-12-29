@@ -21,7 +21,7 @@ use cda_interfaces::{
 };
 use cda_plugin_security::SecurityPlugin;
 
-use super::ecumanager::EcuManager;
+use super::{dtc, ecumanager::EcuManager};
 use crate::{
     MappedResponseData,
     diag_kernel::{
@@ -253,6 +253,13 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
                 }
             }
 
+            let snapshot_layout = if response_type == datatypes::ResponseType::Positive
+                && dtc::is_snapshot(&mapped_service)
+            {
+                dtc::snapshot_layout(&params)?
+            } else {
+                None
+            };
             let resp = create_diag_service_response(
                 diag_service,
                 data,
@@ -260,6 +267,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
                 has_application_data,
                 raw_uds_payload,
                 mapping_errors,
+                snapshot_layout,
             );
             let span = tracing::Span::current();
             if !span.is_disabled() {
@@ -376,6 +384,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             true,
             raw_uds_payload,
             mapping_errors,
+            None,
         );
 
         tracing::Span::current().record("output", "RequestMapped");
@@ -2119,6 +2128,7 @@ fn create_diag_service_response(
     has_application_data: bool,
     raw_uds_payload: Vec<u8>,
     mapping_errors: Vec<FieldParseError>,
+    snapshot_layout: Option<cda_interfaces::datatypes::DtcSnapshotLayout>,
 ) -> DiagServiceResponseStruct {
     match response_type {
         datatypes::ResponseType::Negative | datatypes::ResponseType::GlobalNegative => {
@@ -2128,6 +2138,7 @@ fn create_diag_service_response(
                 mapped_data: Some(MappedResponseData {
                     data,
                     errors: mapping_errors,
+                    snapshot_layout,
                 }),
                 response_type: DiagServiceResponseType::Negative,
                 has_application_data: false,
@@ -2139,6 +2150,7 @@ fn create_diag_service_response(
             mapped_data: Some(MappedResponseData {
                 data,
                 errors: mapping_errors,
+                snapshot_layout,
             }),
             response_type: DiagServiceResponseType::Positive,
             has_application_data,

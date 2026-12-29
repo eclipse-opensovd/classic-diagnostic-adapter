@@ -16,7 +16,7 @@ use std::sync::Arc;
 use cda_database::datatypes::{self, DataType};
 use cda_interfaces::{
     BinaryEncoding, DiagComm, DiagServiceError, HashMap, HashMapExtensions,
-    datatypes::{DtcField, DtcRecord},
+    datatypes::{DtcField, DtcRecord, DtcSnapshotLayout},
     diagservices::{
         DiagServiceJsonResponse, DiagServiceResponse, DiagServiceResponseType, FieldParseError,
         MappedNRC,
@@ -92,6 +92,8 @@ pub type MappedDiagServiceResponsePayload = HashMap<String, DiagDataTypeContaine
 
 #[derive(Debug, Clone)]
 pub struct MappedResponseData {
+    /// MDD layout for positive snapshot responses.
+    pub snapshot_layout: Option<DtcSnapshotLayout>,
     pub data: MappedDiagServiceResponsePayload,
     pub errors: Vec<FieldParseError>,
 }
@@ -129,10 +131,13 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
         self.serialize_to_json(binary_encoding)
     }
 
+    fn snapshot_layout(&self) -> Option<&DtcSnapshotLayout> {
+        self.mapped_data.as_ref()?.snapshot_layout.as_ref()
+    }
+
     fn as_nrc(&self) -> Result<MappedNRC, DiagServiceError> {
         let Some(MappedResponseData {
-            data: mapped_data,
-            errors: _,
+            data: mapped_data, ..
         }) = &self.mapped_data
         else {
             return extract_nrc_from_raw_data(&self.data);
@@ -254,7 +259,9 @@ impl DiagServiceResponseStruct {
         self,
         binary_encoding: BinaryEncoding,
     ) -> Result<DiagServiceJsonResponse, DiagServiceError> {
-        let MappedResponseData { data, mut errors } = self.get_mapped_payload()?;
+        let MappedResponseData {
+            data, mut errors, ..
+        } = self.get_mapped_payload()?;
         if data.is_empty() {
             return Ok(DiagServiceJsonResponse {
                 data: serde_json::Value::Null,

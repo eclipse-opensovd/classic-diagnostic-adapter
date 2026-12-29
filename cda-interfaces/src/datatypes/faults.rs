@@ -151,6 +151,19 @@ pub struct DtcRecordAndStatus {
     pub status: DtcStatus,
 }
 
+/// Short names resolved from the selected positive response's snapshot record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DtcSnapshotLayout {
+    /// Repeating record field in the response.
+    pub records: String,
+    /// One-byte record number at offset zero.
+    pub record_number: String,
+    /// One-byte identifier count at offset one.
+    pub number_of_identifiers: String,
+    /// Dynamic array of DID entries, absent for inline ENV-DATA.
+    pub entries: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DtcSnapshot {
     pub number_of_identifiers: u64,
