@@ -19,7 +19,11 @@ use cda_interfaces::{
 };
 use cda_plugin_security::SecurityPlugin;
 
-use super::{ecumanager::EcuManager, param_metadata::effective_byte_positions};
+use super::{
+    diagservices::{DiagDataTypeContainer, MappedDiagServiceResponsePayload},
+    ecumanager::EcuManager,
+    param_metadata::{effective_byte_positions, resolve_phys_const_coded_value},
+};
 
 impl<S: SecurityPlugin> Dtc for EcuManager<S> {
     fn lookup_dtc_services(
@@ -237,4 +241,104 @@ fn record_layout(
         number_of_identifiers,
         entries,
     }))
+}
+
+pub(super) fn snapshot_marker<'a>(
+    group: &datatypes::Parameter<'a>,
+) -> Option<datatypes::Parameter<'a>> {
+    let marker = group
+        .specific_data_as_value()?
+        .dop()?
+        .specific_data_as_structure()?
+        .params()?
+        .iter()
+        .next()
+        .map(datatypes::Parameter)?;
+    (marker.short_name() == group.short_name() && marker.specific_data_as_phys_const().is_some())
+        .then_some(marker)
+}
+
+pub(super) fn check_marker(
+    marker: &datatypes::Parameter<'_>,
+    payload: &[u8],
+    start: usize,
+) -> Result<(), DiagServiceError> {
+    let name = marker.short_name().unwrap_or_default();
+    let invalid =
+        || DiagServiceError::InvalidDatabase(format!("Cannot resolve snapshot DID for {name}"));
+    let constant = marker.specific_data_as_phys_const().ok_or_else(invalid)?;
+    let normal = constant
+        .dop()
+        .and_then(|dop| dop.specific_data_as_normal_dop())
+        .ok_or_else(invalid)?;
+    let coded = datatypes::NormalDop(normal).diag_coded_type()?;
+    if marker.bit_position() != 0
+        || marker.byte_position() != 0
+        || !matches!(coded.type_(), datatypes::DiagCodedTypeVariant::StandardLength(length) if length.bit_length == 16)
+    {
+        return Err(invalid());
+    }
+    let value = constant.phys_constant_value().ok_or_else(invalid)?;
+    let expected = if coded.base_datatype() == datatypes::DataType::ByteField {
+        let bytes = cda_interfaces::BinaryEncoding::Hex
+            .decode(value)
+            .map_err(|_| invalid())?;
+        u16::from_be_bytes(bytes.try_into().map_err(|_| invalid())?)
+    } else {
+        resolve_phys_const_coded_value(marker, value)
+            .and_then(|value| u16::try_from(value).ok())
+            .ok_or_else(invalid)?
+    };
+    let end = start.saturating_add(2);
+    let bytes = payload
+        .get(start..end)
+        .ok_or(DiagServiceError::NotEnoughData {
+            expected: end,
+            actual: payload.len(),
+        })?;
+    if bytes != expected.to_be_bytes() {
+        return Err(DiagServiceError::BadPayload(format!(
+            "Snapshot group {name} expected DID {expected:#06X}, got {bytes:02X?}"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn check_group_counts(
+    layout: &DtcSnapshotLayout,
+    data: &MappedDiagServiceResponsePayload,
+) -> Result<(), DiagServiceError> {
+    let Some(DiagDataTypeContainer::RepeatingStruct(records)) = data.get(&layout.records) else {
+        return Ok(());
+    };
+    for record in records {
+        let groups = record
+            .iter()
+            .filter(|(name, value)| {
+                matches!(value, DiagDataTypeContainer::Struct(fields)
+                if matches!(fields.get(*name), Some(DiagDataTypeContainer::PhysicalConstant(_))))
+            })
+            .count();
+        if groups == 0 {
+            continue;
+        }
+        let Some(DiagDataTypeContainer::RawContainer(count)) =
+            record.get(&layout.number_of_identifiers)
+        else {
+            return Err(DiagServiceError::BadPayload(
+                "Missing snapshot identifier count".to_owned(),
+            ));
+        };
+        let [count] = count.data.as_slice() else {
+            return Err(DiagServiceError::BadPayload(
+                "Invalid snapshot identifier count".to_owned(),
+            ));
+        };
+        if usize::from(*count) != groups {
+            return Err(DiagServiceError::BadPayload(format!(
+                "Snapshot declares {count} identifiers but contains {groups} DID groups"
+            )));
+        }
+    }
+    Ok(())
 }

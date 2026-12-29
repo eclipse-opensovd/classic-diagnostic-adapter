@@ -256,7 +256,11 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             let snapshot_layout = if response_type == datatypes::ResponseType::Positive
                 && dtc::is_snapshot(&mapped_service)
             {
-                dtc::snapshot_layout(&params)?
+                let layout = dtc::snapshot_layout(&params)?;
+                if let Some(layout) = &layout {
+                    dtc::check_group_counts(layout, &data)?;
+                }
+                layout
             } else {
                 None
             };
@@ -580,14 +584,6 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     data,
                     param_ctx,
                 )?;
-                // Decode first so implicit positions and internal references keep working.
-                // Only JSON serialization omits the constant, as schema generation does.
-                if let Some(value) = data.remove(param_name) {
-                    data.insert(
-                        param_name.to_owned(),
-                        DiagDataTypeContainer::PhysicalConstant(Box::new(value)),
-                    );
-                }
             }
             datatypes::ParamType::System => {
                 tracing::error!("System ParamType not implemented.");
@@ -1597,18 +1593,41 @@ impl<S: SecurityPlugin> EcuManager<S> {
 
         uds_payload.set_last_read_byte_pos(base_offset);
         if let Some(params) = env_data.params() {
+            let snapshot = dtc::is_snapshot(mapped_service);
             let params: Vec<_> = params.iter().map(datatypes::Parameter).collect();
             for param in hoist_positioned_keys(&params) {
                 let name = param.short_name().ok_or_else(|| {
                     DiagServiceError::InvalidDatabase("EnvData param missing short_name".to_owned())
                 })?;
+                let context =
+                    ParamContext::new(&param, base_offset).with_outer_context(Some(outer_data));
+                let marker = snapshot.then(|| dtc::snapshot_marker(&param)).flatten();
+                if let Some(marker) = &marker {
+                    dtc::check_marker(
+                        marker,
+                        uds_payload.data()?,
+                        context.read_byte_pos(uds_payload),
+                    )?;
+                }
                 self.map_param_from_uds(
                     mapped_service,
                     name,
                     uds_payload,
                     &mut item_data,
-                    ParamContext::new(&param, base_offset).with_outer_context(Some(outer_data)),
+                    context,
                 )?;
+                if marker.is_some()
+                    && let Some(DiagDataTypeContainer::Struct(data)) = item_data.get_mut(name)
+                {
+                    // Decode first so implicit positions and internal references keep working.
+                    // Only JSON serialization omits the constant, as schema generation does.
+                    if let Some(value) = data.remove(name) {
+                        data.insert(
+                            name.to_owned(),
+                            DiagDataTypeContainer::PhysicalConstant(Box::new(value)),
+                        );
+                    }
+                }
             }
         }
 
@@ -1713,7 +1732,9 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     Ok(()) => {}
                     Err(e) => {
                         match e {
-                            DiagServiceError::NotEnoughData { .. } => {
+                            DiagServiceError::NotEnoughData { .. }
+                                if !dtc::is_snapshot(mapped_service) =>
+                            {
                                 // Not enough data left to parse another struct, exit loop
                                 // and ignore eventual leftover bytes
                                 tracing::warn!(
@@ -2430,6 +2451,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grouped_snapshots_reject_wrong_dids_counts_and_truncated_records() {
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(4));
+        for (count, first, second, message) in [
+            (2, 0xFF, 0x23, "First"),
+            (2, 0x12, 0xFF, "Second"),
+            (1, 0x12, 0x23, "identifiers"),
+            (3, 0x12, 0x23, "identifiers"),
+        ] {
+            let error = assert_uds_conversion_fails(
+                &manager,
+                &service,
+                vec![
+                    sid, 0, 0, 0x12, 0x34, 1, count, first, 0x34, 1, 0xAB, 0, second, 0x45, 0x67, 0,
+                ],
+            )
+            .await;
+            assert!(
+                matches!(error, DiagServiceError::BadPayload(ref detail) if detail.contains(message)),
+                "{error:?}"
+            );
+        }
+        let error = assert_uds_conversion_fails(
+            &manager,
+            &service,
+            vec![sid, 0, 0, 0x12, 0x34, 1, 2, 0x12],
+        )
+        .await;
+        assert!(
+            matches!(error, DiagServiceError::NotEnoughData { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn grouped_snapshots_reject_fields_outside_declared_size() {
         let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(2));
         let error = assert_uds_conversion_fails(
@@ -2960,12 +3015,11 @@ mod tests {
 
         for encoding in cda_interfaces::BinaryEncoding::ALL {
             let json = mapped.clone().serialize_to_json(encoding).unwrap();
-            assert!(json.data.get("DID").is_none());
+            assert_eq!(json.data.get("DID"), Some(&json!(0xF190)));
             assert_eq!(json.data.get("data_param"), Some(&json!(0x42)));
         }
         let mapped_data = mapped.mapped_data.unwrap();
         let did = mapped_data.data.get("DID").unwrap();
-        assert!(matches!(did, DiagDataTypeContainer::PhysicalConstant(_)));
         assert!(matches!(
             did.decoded_value(),
             DiagDataTypeContainer::RawContainer(_)
@@ -3001,8 +3055,8 @@ mod tests {
             .clone()
             .serialize_to_json(cda_interfaces::BinaryEncoding::Hex)
             .unwrap();
-        assert!(json.data.get("DID").is_none());
-        assert!(json.data.get("DREC").is_none());
+        assert_eq!(json.data.get("DID"), Some(&json!(0xF190)));
+        assert!(json.data.get("DREC").is_some());
         let mapped_data = mapped.mapped_data.unwrap();
         assert!(mapped_data.data.contains_key("DID"));
         let Some(DiagDataTypeContainer::Struct(fields)) = mapped_data
