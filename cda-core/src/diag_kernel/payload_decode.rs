@@ -2435,6 +2435,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mux_text_table_selects_by_label_but_exposes_the_coded_selector() {
+        use cda_interfaces::EcuSchemas;
+        let mut builder = datatypes::database_builder::EcuDataBuilder::new();
+        let int = builder.create_diag_coded_type_standard_length(16, datatypes::DataType::UInt32);
+        let method = builder.create_text_table_compu_method(&[(
+            "test",
+            42,
+            datatypes::IntervalType::Closed,
+            datatypes::IntervalType::Closed,
+        )]);
+        let dop = builder.create_regular_normal_dop("key", int, method);
+        let key = builder.create_switch_key(0, Some(0), Some(dop));
+        let (manager, service, sid) =
+            create_ecu_manager_with_mux_service(Some(builder), Some(key), None);
+        assert_uds_converts_to_json(
+            &manager,
+            &service,
+            vec![sid, 0xFF, 0, 42],
+            json!({"test_service_pos_sid":sid, "mux_1_param":{"Selector":42}}),
+        )
+        .await;
+        let schema = manager
+            .schema_for_responses(&service)
+            .await
+            .unwrap()
+            .into_schema()
+            .unwrap();
+        let cases = schema
+            .as_value()
+            .pointer("/properties/mux_1_param/anyOf")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(cases.len(), 3);
+        for case in cases {
+            assert_eq!(
+                case.pointer("/properties/Selector"),
+                Some(&json!({"type":"integer"}))
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn test_mux_from_uds_invalid_case_no_default() {
         let (ecu_manager, service, sid) = create_ecu_manager_with_mux_service(None, None, None);
         assert_uds_conversion_fails(&ecu_manager, &service, vec![sid, 0xFF, 0xFF, 0xFF]).await;

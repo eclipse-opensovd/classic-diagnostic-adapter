@@ -645,13 +645,24 @@ fn map_mux_to_schema(
     request: Option<&datatypes::Request>,
 ) -> schemars::Schema {
     let mut selector = schemars::json_schema!({});
-    if let Some(dop) = mux.switch_key().and_then(|key| key.dop())
-        && let Ok(datatypes::DataOperationVariant::Normal(normal)) =
-            datatypes::DataOperation(dop).variant()
-        && let Err(error) =
-            normal_dop_to_schema(ctx, &normal, "Selector".to_owned(), "", &mut selector)
+    if let Some(normal) = mux
+        .switch_key()
+        .and_then(|key| key.dop())
+        .and_then(|dop| dop.specific_data_as_normal_dop())
+        && let Ok(coded) = datatypes::NormalDop(normal).diag_coded_type()
     {
-        tracing::trace!("Mapping {ctx}: Failed to map mux selector: {error}");
+        // Case selection uses the computation method, but Selector contains the coded value.
+        let mut field =
+            schemars::json_schema!({"type": ecu_datatype_to_jsontype(coded.base_datatype())});
+        if coded.base_datatype() == datatypes::DataType::ByteField {
+            field.insert(
+                "format".to_owned(),
+                cda_interfaces::BinaryEncoding::Base64
+                    .json_schema_format()
+                    .into(),
+            );
+        }
+        selector.insert("Selector".to_owned(), field.into());
     }
     let cases = mux
         .cases()
