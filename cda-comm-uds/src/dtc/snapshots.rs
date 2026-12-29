@@ -12,47 +12,41 @@
  */
 
 use cda_interfaces::{
-    BinaryEncoding, DataParseError, DiagServiceError, HashMap, SchemaDescription,
-    datatypes::{DtcSnapshot, ExtendedSnapshots},
+    BinaryEncoding, DataParseError, HashMap, SchemaDescription,
+    datatypes::{DtcSnapshot, DtcSnapshotLayout, ExtendedSnapshots},
     diagservices::{DiagServiceJsonResponse, FieldParseError},
 };
 use serde_json::{Map, Value, json};
 
-const RECORD_NAMES: &[&str] = &["DTCSnapshotRecordNumber", "Record_Numbers"];
-const COUNT: &str = "DTCSnapshotRecordNumberOfIdentifiers";
-
-fn field<'a>(obj: &'a Map<String, Value>, names: &[&str]) -> Option<&'a Value> {
-    obj.iter().find_map(|(name, value)| {
-        names
+fn legacy_layout(
+    records: &str,
+    fields: &Map<String, Value>,
+    kind: impl Fn(&Value) -> Option<&str>,
+) -> Option<DtcSnapshotLayout> {
+    if fields.len() != 3 {
+        return None;
+    }
+    let find = |expected| {
+        fields
             .iter()
-            .any(|candidate| name.eq_ignore_ascii_case(candidate))
-            .then_some(value)
+            .find(|(_, value)| kind(value) == Some(expected))
+            .map(|(name, _)| name.clone())
+    };
+    Some(DtcSnapshotLayout {
+        records: records.to_owned(),
+        record_number: find("string")?,
+        number_of_identifiers: find("integer")?,
+        entries: Some(find("array")?),
     })
 }
 
-fn is_metadata(name: &str) -> bool {
-    RECORD_NAMES
-        .iter()
-        .chain([&COUNT])
-        .any(|candidate| name.eq_ignore_ascii_case(candidate))
-}
-
-fn data_fields(obj: &Map<String, Value>) -> Map<String, Value> {
+fn data_fields(obj: &Map<String, Value>, layout: &DtcSnapshotLayout) -> Map<String, Value> {
     obj.iter()
-        .filter(|(name, _)| !is_metadata(name))
+        .filter(|(name, _)| {
+            **name != layout.record_number && **name != layout.number_of_identifiers
+        })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
-}
-
-fn array_data(
-    fields: &Map<String, Value>,
-    is_array: impl Fn(&Value) -> bool,
-) -> Result<Option<&Value>, &'static str> {
-    match fields.values().find(|value| is_array(value)) {
-        Some(array) if fields.len() == 1 => Ok(Some(array)),
-        Some(_) => Err("Ambiguous snapshot data: An array must be the only data field"),
-        None => Ok(None),
-    }
 }
 
 fn identifier_count(value: &Value, encoding: BinaryEncoding) -> Option<u64> {
@@ -70,11 +64,31 @@ fn identifier_count(value: &Value, encoding: BinaryEncoding) -> Option<u64> {
     }
 }
 
-fn record(value: &Value, encoding: BinaryEncoding) -> Result<(String, DtcSnapshot), &'static str> {
+fn record(
+    value: &Value,
+    encoding: BinaryEncoding,
+    layout: Option<&DtcSnapshotLayout>,
+    records: &str,
+) -> Result<(String, DtcSnapshot), &'static str> {
     let obj = value
         .as_object()
         .ok_or("Snapshot record must be an object")?;
-    let number = field(obj, RECORD_NAMES).ok_or("Missing snapshot record number")?;
+    let fallback;
+    let layout = if let Some(layout) = layout {
+        layout
+    } else {
+        fallback = legacy_layout(records, obj, |value| match value {
+            Value::String(_) => Some("string"),
+            Value::Number(_) => Some("integer"),
+            Value::Array(_) => Some("array"),
+            _ => None,
+        })
+        .ok_or("Ambiguous legacy snapshot record")?;
+        &fallback
+    };
+    let number = obj
+        .get(&layout.record_number)
+        .ok_or("Missing snapshot record number")?;
     let key = match number {
         Value::String(text) if !text.is_empty() => text.clone(),
         Value::Number(number) if number.as_u64().is_some_and(|v| v <= 255) => {
@@ -85,14 +99,25 @@ fn record(value: &Value, encoding: BinaryEncoding) -> Result<(String, DtcSnapsho
         }
         _ => return Err("Invalid snapshot record number"),
     };
-    let count = field(obj, &[COUNT])
+    let count = obj
+        .get(&layout.number_of_identifiers)
         .and_then(|value| identifier_count(value, encoding))
         .ok_or("Missing or invalid snapshot identifier count")?;
-    let fields = data_fields(obj);
-    let records = match array_data(&fields, Value::is_array)? {
-        Some(Value::Array(entries)) => entries.clone(),
-        _ if fields.is_empty() && count != 0 => return Err("Missing snapshot data"),
-        _ => vec![Value::Object(fields)],
+    let records = if let Some(entries) = &layout.entries {
+        let entries = obj
+            .get(entries)
+            .and_then(Value::as_array)
+            .ok_or("Missing snapshot entries")?;
+        if entries.len() as u64 != count {
+            return Err("Snapshot identifier count does not match the entry count");
+        }
+        entries.clone()
+    } else {
+        let fields = data_fields(obj, layout);
+        if fields.is_empty() && count != 0 {
+            return Err("Missing snapshot data");
+        }
+        vec![Value::Object(fields)]
     };
     Ok((
         key,
@@ -106,16 +131,31 @@ fn record(value: &Value, encoding: BinaryEncoding) -> Result<(String, DtcSnapsho
 pub(super) fn map(
     response: DiagServiceJsonResponse,
     encoding: BinaryEncoding,
+    layout: Option<&DtcSnapshotLayout>,
 ) -> ExtendedSnapshots {
     let mut data = HashMap::default();
     let mut errors = response.errors;
     if let Some(obj) = response.data.as_object() {
-        for (name, value) in obj {
-            let Some(records) = value.as_array() else {
-                continue;
-            };
+        let mut arrays = obj
+            .iter()
+            .filter(|(name, _)| layout.is_none_or(|layout| **name == layout.records))
+            .filter_map(|(name, value)| Some((name, value.as_array()?)));
+        if let Some((name, records)) = arrays.next() {
+            if arrays.next().is_some() {
+                errors.push(FieldParseError {
+                    path: String::new(),
+                    error: DataParseError {
+                        value: String::new(),
+                        details: "Ambiguous legacy snapshot arrays".to_owned(),
+                    },
+                });
+                return ExtendedSnapshots {
+                    data: None,
+                    errors: Some(errors),
+                };
+            }
             for (index, value) in records.iter().enumerate() {
-                let result = record(value, encoding).and_then(|(key, snapshot)| {
+                let result = record(value, encoding, layout, name).and_then(|(key, snapshot)| {
                     if data.contains_key(&key) {
                         return Err("Duplicate snapshot record number");
                     }
@@ -140,66 +180,76 @@ pub(super) fn map(
     }
 }
 
-fn record_schema(value: &Value) -> Result<Option<Value>, &'static str> {
-    if let Some(properties) =
-        value
-            .get("properties")
-            .and_then(Value::as_object)
-            .filter(|properties| {
-                field(properties, &[COUNT]).is_some() && field(properties, RECORD_NAMES).is_some()
-            })
-    {
-        let fields = data_fields(properties);
-        let data = if let Some(array) = array_data(&fields, |schema| {
-            schema.get("type").is_some_and(|kind| kind == "array")
-        })? {
-            array.clone()
-        } else {
-            let mut item = Map::from_iter([
-                ("type".to_owned(), json!("object")),
-                ("properties".to_owned(), Value::Object(fields)),
-            ]);
-            if let Some(constraints) = value.get("allOf") {
-                item.insert("allOf".to_owned(), constraints.clone());
-            }
-            json!({"type": "array", "items": item})
-        };
-        return Ok(Some(json!({"type": "object", "additionalProperties": {
-            "type": "object", "properties": {
-                "DTCSnapshotRecordNumberOfIdentifiers": {"type": "integer", "minimum": 0, "maximum": 255},
-                "DTCSnapshotRecord": data
-            }
-        }})));
-    }
-    match value {
-        Value::Object(obj) => find_record_schema(obj.values()),
-        Value::Array(values) => find_record_schema(values.iter()),
-        _ => Ok(None),
-    }
-}
-
-fn find_record_schema<'a>(
-    values: impl Iterator<Item = &'a Value>,
-) -> Result<Option<Value>, &'static str> {
-    for value in values {
-        if let Some(schema) = record_schema(value)? {
-            return Ok(Some(schema));
+fn record_schema(item: &Value, layout: &DtcSnapshotLayout) -> Option<Value> {
+    let properties = item.get("properties")?.as_object()?;
+    properties.get(&layout.record_number)?;
+    properties.get(&layout.number_of_identifiers)?;
+    let data = if let Some(entries) = &layout.entries {
+        properties.get(entries)?.clone()
+    } else {
+        let mut item = item.clone();
+        let fields = data_fields(properties, layout);
+        item.as_object_mut()?
+            .insert("properties".to_owned(), Value::Object(fields));
+        json!({"type": "array", "items": item})
+    };
+    Some(json!({"type": "object", "additionalProperties": {
+        "type": "object", "properties": {
+            "DTCSnapshotRecordNumberOfIdentifiers": {"type": "integer", "minimum": 0, "maximum": 255},
+            "DTCSnapshotRecord": data
         }
-    }
-    Ok(None)
+    }}))
 }
 
-pub(super) fn schema(description: &SchemaDescription) -> Result<Option<Value>, DiagServiceError> {
-    match description.schema() {
-        Some(schema) => record_schema(schema.as_value())
-            .map_err(|details| DiagServiceError::InvalidDatabase(details.to_owned())),
-        None => Ok(None),
+fn response_schema(response: &Value, layout: Option<&DtcSnapshotLayout>) -> Option<Value> {
+    if let Some(variants) = response.get("anyOf").and_then(Value::as_array) {
+        let schemas: Vec<_> = variants
+            .iter()
+            .filter_map(|v| response_schema(v, layout))
+            .collect();
+        return match schemas.as_slice() {
+            [] => None,
+            [schema] => Some(schema.clone()),
+            _ => Some(json!({"anyOf": schemas})),
+        };
     }
+    let properties = response.get("properties")?.as_object()?;
+    if let Some(layout) = layout {
+        return record_schema(properties.get(&layout.records)?.get("items")?, layout);
+    }
+    let mut arrays = properties
+        .iter()
+        .filter(|(_, field)| field.get("type").is_some_and(|t| t == "array"));
+    let (name, array) = arrays.next()?;
+    if arrays.next().is_some() {
+        return None;
+    }
+    let item = array.get("items")?;
+    let layout = legacy_layout(name, item.get("properties")?.as_object()?, |field| {
+        field.get("type")?.as_str()
+    })?;
+    record_schema(item, &layout)
+}
+
+pub(super) fn schema(
+    description: &SchemaDescription,
+    layout: Option<&DtcSnapshotLayout>,
+) -> Option<Value> {
+    response_schema(description.schema()?.as_value(), layout)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grouped() -> DtcSnapshotLayout {
+        DtcSnapshotLayout {
+            records: "records".to_owned(),
+            record_number: "Record_Numbers".to_owned(),
+            number_of_identifiers: "DTCSnapshotRecordNumberOfIdentifiers".to_owned(),
+            entries: None,
+        }
+    }
 
     fn response(data: Value) -> DiagServiceJsonResponse {
         DiagServiceJsonResponse {
@@ -220,6 +270,7 @@ mod tests {
                     "DTCSnapshotRecordData": {"First": {"value": 30}, "Second": {"value": 40}}
                 }]})),
                 encoding,
+                Some(&grouped()),
             );
             assert!(result.errors.is_none());
             let data = result.data.unwrap();
@@ -247,11 +298,74 @@ mod tests {
                 "DTCSnapshotRecordEntries": [{"DTCSnapshotRecordDid": 0x1234, "value": 42}]
             }]})),
             BinaryEncoding::Hex,
+            Some(&DtcSnapshotLayout {
+                record_number: "DTCSnapshotRecordNumber".to_owned(),
+                entries: Some("DTCSnapshotRecordEntries".to_owned()),
+                ..grouped()
+            }),
         );
         assert!(result.errors.is_none());
         assert_eq!(
             result.data.unwrap().get("FE").unwrap().record,
             vec![json!({"DTCSnapshotRecordDid": 0x1234, "value": 42})]
+        );
+    }
+
+    #[test]
+    fn legacy_fallback_accepts_only_unambiguous_array_records_and_checks_counts() {
+        let data = json!({"Stored": [
+            {"Record":"01", "Count":1, "Entries":[{"value":7}]},
+            {"Record":"02", "Count":1, "Entries":[]},
+            {"Record":"03", "Count":1, "Entries":[{"value":8}], "Extra":1}
+        ]});
+        let mapped = map(response(data), BinaryEncoding::Hex, None);
+        let records = mapped.data.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records.get("01").unwrap().record, vec![json!({"value":7})]);
+        assert_eq!(mapped.errors.unwrap().len(), 2);
+
+        let entries = json!({"type":"array","items":{"type":"object"}});
+        let schema = json!({"properties":{"Stored":{"type":"array","items":{"properties":{
+            "Record":{"type":"string"}, "Count":{"type":"integer"}, "Entries":entries
+        }}}}});
+        assert_eq!(
+            response_schema(&schema, None)
+                .unwrap()
+                .pointer("/additionalProperties/properties/DTCSnapshotRecord"),
+            Some(&entries)
+        );
+    }
+
+    #[test]
+    fn selected_layout_identifies_oem_fields_in_data_and_schema() {
+        let layout = DtcSnapshotLayout {
+            records: "Stored".to_owned(),
+            record_number: "Index".to_owned(),
+            number_of_identifiers: "N".to_owned(),
+            entries: None,
+        };
+        let mapped = map(
+            response(json!({
+                "Other": [0,1], "Stored": [{"Index":1, "N":"0x01", "Prefix":0, "Group":{"Index":2}}]
+            })),
+            BinaryEncoding::Hex,
+            Some(&layout),
+        );
+        assert!(mapped.errors.is_none());
+        assert_eq!(
+            mapped.data.unwrap().get("01").unwrap().record,
+            vec![json!({"Prefix":0,"Group":{"Index":2}})]
+        );
+        let schema = json!({"anyOf":[
+            {"properties":{"Other":{"type":"array","items":{"properties":{}}}}},
+            {"properties":{"Stored":{"type":"array","items":{"type":"object","properties":{
+                "N":{"type":"string"}, "Index":{"type":"integer"}, "Prefix":{"type":"integer"}
+            }}}}}
+        ]});
+        let mapped = response_schema(&schema, Some(&layout)).unwrap();
+        assert_eq!(
+            mapped.pointer("/additionalProperties/properties/DTCSnapshotRecord/items/properties"),
+            Some(&json!({"Prefix":{"type":"integer"}}))
         );
     }
 
@@ -272,7 +386,7 @@ mod tests {
                 details: "Existing decode error".to_owned(),
             },
         });
-        let result = map(result, BinaryEncoding::Hex);
+        let result = map(result, BinaryEncoding::Hex, Some(&grouped()));
         assert_eq!(result.data.unwrap().len(), 1);
         let errors = result.errors.unwrap();
         assert_eq!(errors.len(), 6);
@@ -287,7 +401,7 @@ mod tests {
         }, "allOf": [{"anyOf": [{"type": "object", "properties": {
             "First": {"type": "object", "properties": {"value": {"type": "integer"}}}
         }}]}]}});
-        let schema = record_schema(&value).unwrap().unwrap();
+        let schema = record_schema(value.get("items").unwrap(), &grouped()).unwrap();
         assert_eq!(
             schema.pointer(
                 "/additionalProperties/properties/DTCSnapshotRecordNumberOfIdentifiers/type"

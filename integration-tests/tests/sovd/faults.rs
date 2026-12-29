@@ -1752,8 +1752,9 @@ async fn test_grouped_snapshots_for_each_configured_dtc() {
                 Some(&expected)
             );
             assert!(
-                json.pointer("/environment_data/snapshots/errors")
-                    .is_none_or(serde_json::Value::is_null)
+                json.get("errors")
+                    .is_none_or(|errors| errors.as_array().is_some_and(Vec::is_empty)),
+                "Unexpected fault errors: {json:#}"
             );
             assert!(
                 json.pointer("/environment_data/extended_data_records")

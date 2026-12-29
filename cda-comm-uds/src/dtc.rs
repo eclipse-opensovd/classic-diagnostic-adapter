@@ -450,22 +450,21 @@ impl<S: EcuGateway, T: EcuManager> UdsManager<S, T> {
             )
             .await?;
 
-        let schema_desc = schema_desc.map(|s| s.with_binary_encoding(binary_encoding));
-        let schema = if include_schema {
-            snapshots::schema(&schema_desc.ok_or(DiagServiceError::InvalidRequest(
-                "Schema requested but not found".to_owned(),
-            ))?)?
-        } else {
-            None
-        };
-
         if snapshot_data_response.response_type() == DiagServiceResponseType::Negative {
-            return Ok((None, schema));
+            return Ok((None, None));
         }
 
+        let layout = snapshot_data_response.snapshot_layout().cloned();
+        let schema = schema_desc.and_then(|description| {
+            snapshots::schema(
+                &description.with_binary_encoding(binary_encoding),
+                layout.as_ref(),
+            )
+        });
         let snapshots = snapshots::map(
             snapshot_data_response.into_json(binary_encoding)?,
             binary_encoding,
+            layout.as_ref(),
         );
         Ok((Some(snapshots), schema))
     }
