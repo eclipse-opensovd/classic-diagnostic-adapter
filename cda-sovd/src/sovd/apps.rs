@@ -16,32 +16,34 @@ use std::sync::Arc;
 use aide::UseApi;
 use axum::{
     Extension,
-    extract::{OriginalUri, Query},
+    extract::{Query, State},
     response::Response,
 };
 use axum_extra::extract::WithRejection;
-use opensovd_axum_extra::ExtractHost;
+use cda_interfaces::UdsEcu;
 
 use crate::{
     dynamic_router::ResourceCatalog,
-    sovd::{IntoSovd, error::ApiError, resource_response},
+    external_base::ExternalBase,
+    sovd::{IntoSovd, WebserverState, error::ApiError, resource_response},
 };
 
 pub(crate) mod sovd2uds;
 
-pub(crate) async fn get(
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    State(state): State<WebserverState<T>>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
-    OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let entities = catalog.entities(uri.path());
+    let path = state.api_config.path("/apps");
+    let entities = catalog.entities(&path);
     resource_response(
-        &host,
-        &uri,
+        &base,
+        &path,
         entities
             .iter()
             .map(|(id, name)| (name.as_str(), Some(id.as_str())))

@@ -813,6 +813,7 @@ impl Default for DynamicRouter {
 mod tests {
     use aide::{axum::routing, openapi::ReferenceOr};
     use axum::{http::StatusCode, response::IntoResponse};
+    use cda_interfaces::mock::MockUdsEcu;
     use tower::ServiceExt;
 
     use super::*;
@@ -1248,8 +1249,15 @@ mod tests {
     async fn entity_collection_tracks_registered_routes() {
         let dr = DynamicRouter::new();
         let collection = "/sovd/v1/apps";
-        dr.add_routes(ApiRouter::new().route(collection, axum::routing::get(sovd::apps::get)))
-            .await;
+        dr.add_routes(
+            ApiRouter::new()
+                .route(
+                    collection,
+                    axum::routing::get(sovd::apps::get::<MockUdsEcu>),
+                )
+                .with_state(sovd::tests::create_test_state()),
+        )
+        .await;
         let handle = dr
             .add_routes(Routes::default().entity(
                 "/sovd/v1/apps/example",
@@ -1369,14 +1377,18 @@ mod tests {
     async fn nested_bulk_data_is_listed_with_its_full_path() {
         let dr = DynamicRouter::new();
         let collection = "/sovd/v1/components/example/bulk-data";
-        let nested = Routes::default()
-            .map_router(|router| {
-                router.route(
-                    "/bulk-data",
-                    axum::routing::get(sovd::components::ecu::x_sovd2uds_bulk_data::get),
-                )
-            })
-            .bulk_data("/bulk-data/files", routing::get(|| async { "files" }));
+        let listing = {
+            use sovd::components::ecu::x_sovd2uds_bulk_data::{BulkDataMount, get};
+            ApiRouter::new()
+                .route("/bulk-data", routing::get(get::<MockUdsEcu>))
+                .layer(axum::Extension(BulkDataMount("/bulk-data")))
+                .with_state(sovd::tests::create_test_webserver_state(
+                    "example".to_owned(),
+                    sovd::tests::cloneable_mock_uds(),
+                ))
+        };
+        let nested =
+            Routes::new(listing).bulk_data("/bulk-data/files", routing::get(|| async { "files" }));
         let handle = dr
             .add_routes(Routes::default().nest("/sovd/v1/components/example", nested))
             .await;
@@ -1559,7 +1571,12 @@ mod tests {
         let dr = DynamicRouter::new();
         let app = "/sovd/v1/apps/sovd2uds";
         dr.add_routes(
-            ApiRouter::new().route(app, axum::routing::get(crate::sovd::apps::sovd2uds::get)),
+            ApiRouter::new()
+                .route(
+                    app,
+                    axum::routing::get(crate::sovd::apps::sovd2uds::get::<MockUdsEcu>),
+                )
+                .with_state(sovd::tests::create_test_state()),
         )
         .await;
 

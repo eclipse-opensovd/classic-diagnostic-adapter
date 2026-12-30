@@ -16,15 +16,16 @@ use std::sync::Arc;
 use aide::UseApi;
 use axum::{
     Extension,
-    extract::{OriginalUri, Query},
+    extract::{Query, State},
     response::Response,
 };
 use axum_extra::extract::WithRejection;
-use opensovd_axum_extra::ExtractHost;
+use cda_interfaces::UdsEcu;
 
 use crate::{
     dynamic_router::ResourceCatalog,
-    sovd::{error::ApiError, resource_response},
+    external_base::ExternalBase,
+    sovd::{WebserverState, error::ApiError, resource_response},
 };
 
 pub(crate) mod flash_files;
@@ -34,19 +35,20 @@ pub(crate) mod runtimefiles;
 ///
 /// The `runtimefiles-*` categories only exist with a runtime update plugin, so they are
 /// listed together with its routes.
-pub(crate) async fn get(
-    UseApi(ExtractHost(host), _): UseApi<ExtractHost, String>,
+pub(crate) async fn get<T: UdsEcu + Clone>(
+    State(state): State<WebserverState<T>>,
+    UseApi(base, _): UseApi<ExternalBase, String>,
     Extension(catalog): Extension<Arc<ResourceCatalog>>,
     WithRejection(Query(query), _): WithRejection<
         Query<sovd_interfaces::IncludeSchemaQuery>,
         ApiError,
     >,
-    OriginalUri(uri): OriginalUri,
 ) -> Response {
-    let categories = catalog.bulk_data(uri.path());
+    let path = state.api_config.path("/apps/sovd2uds/bulk-data");
+    let categories = catalog.bulk_data(&path);
     resource_response(
-        &host,
-        &uri,
+        &base,
+        &path,
         categories.iter().map(|id| (id.as_str(), None)).collect(),
         query.include_schema,
     )

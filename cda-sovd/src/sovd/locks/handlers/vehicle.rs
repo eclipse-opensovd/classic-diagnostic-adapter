@@ -14,7 +14,7 @@
 use aide::{UseApi, transform::TransformOperation};
 use axum::{
     Json,
-    extract::{OriginalUri, Path, Query, State},
+    extract::{Path, Query, State},
     response::{IntoResponse, Response},
 };
 use axum_extra::extract::WithRejection;
@@ -127,7 +127,6 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
     UseApi(Secured(sec_plugin), _): UseApi<Secured, ()>,
     State(state): State<WebserverState<T>>,
     Query(query): Query<sovd_interfaces::IncludeSchemaQuery>,
-    OriginalUri(uri): OriginalUri,
     WithRejection(Json(body), _): WithRejection<Json<sovd_interfaces::locking::Request>, ApiError>,
 ) -> Response {
     let claims = sec_plugin.as_auth_plugin().claims();
@@ -167,7 +166,7 @@ pub(crate) async fn post<T: UdsEcu + Clone>(
             coverage: LockCoverage::vehicle(),
         },
         request,
-        uri.path(),
+        &state.api_config.path("/locks"),
         query.include_schema,
         sec_plugin,
     )
