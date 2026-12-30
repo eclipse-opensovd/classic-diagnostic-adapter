@@ -114,6 +114,8 @@ fun RequestsData.addDtcRequests() {
         val fault = ecu.dtcFaults(FaultMemory.Standard)[request.dtc]
         if (fault == null) {
             nrc(NrcError.RequestOutOfRange)
+        } else if (ecu.name == "FSNR2000") {
+            ack(fault.id.to24BitByteArray() + fault.status.asByteArray + groupedSnapshotData(request.recordNumber))
         } else {
             val response =
                 ReadDtcDTCWithSnapshotRecordByDTCNbrResponse(
@@ -131,6 +133,11 @@ fun RequestsData.addDtcRequests() {
         val fault = ecu.dtcFaults(FaultMemory.UserMem)[request.dtc]
         if (fault == null) {
             nrc(NrcError.RequestOutOfRange)
+        } else if (ecu.name == "FSNR2000") {
+            ack(
+                byteArrayOf(request.memorySelection) + fault.id.to24BitByteArray() +
+                    fault.status.asByteArray + groupedSnapshotData(request.recordNumber),
+            )
         } else {
             val response =
                 UserFaultMemReportDTCSnapshotRecordByDTCNbrResponse(
@@ -377,4 +384,13 @@ class UserFaultMemReportDTCExtendedDataByDTCNbrResponse(
             return byteArrayOf(memorySelection) + dtc.to24BitByteArray() + statusMask.asByteArray +
                 extendedDataRecords.map { it.asByteArray }.concat()
         }
+}
+
+private fun groupedSnapshotData(recordNumber: Byte): ByteArray {
+    val records =
+        listOf(
+            byteArrayOf(0x01, 0x02, 0xF1.toByte(), 0x01, 0x0A, 0x14, 0x1E, 0xF1.toByte(), 0x02, 0x28),
+            byteArrayOf(0x02, 0x02, 0xF1.toByte(), 0x01, 0x0B, 0x15, 0x1F, 0xF1.toByte(), 0x02, 0x29),
+        )
+    return records.filter { recordNumber == 0xFF.toByte() || it.first() == recordNumber }.concat()
 }

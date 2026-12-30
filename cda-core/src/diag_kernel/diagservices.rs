@@ -16,7 +16,7 @@ use std::sync::Arc;
 use cda_database::datatypes::{self, DataType};
 use cda_interfaces::{
     BinaryEncoding, DiagComm, DiagServiceError, HashMap, HashMapExtensions,
-    datatypes::{DtcField, DtcRecord},
+    datatypes::{DtcField, DtcRecord, DtcSnapshotLayout},
     diagservices::{
         DiagServiceJsonResponse, DiagServiceResponse, DiagServiceResponseType, FieldParseError,
         MappedNRC,
@@ -50,10 +50,23 @@ pub struct DiagDataContainerDtc {
 
 #[derive(Clone, Debug)]
 pub enum DiagDataTypeContainer {
+    /// Decoded PHYS-CONST retained for internal references, omitted from JSON.
+    PhysicalConstant(Box<DiagDataTypeContainer>),
     RawContainer(DiagDataTypeContainerRaw),
     Struct(HashMap<String, DiagDataTypeContainer>),
     RepeatingStruct(Vec<HashMap<String, DiagDataTypeContainer>>),
     DtcStruct(DiagDataContainerDtc),
+}
+
+impl DiagDataTypeContainer {
+    /// Access the decoded value, including values hidden from JSON output.
+    #[must_use]
+    pub fn decoded_value(&self) -> &Self {
+        match self {
+            Self::PhysicalConstant(value) => value.decoded_value(),
+            value => value,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -79,6 +92,8 @@ pub type MappedDiagServiceResponsePayload = HashMap<String, DiagDataTypeContaine
 
 #[derive(Debug, Clone)]
 pub struct MappedResponseData {
+    /// MDD layout for positive snapshot responses.
+    pub snapshot_layout: Option<DtcSnapshotLayout>,
     pub data: MappedDiagServiceResponsePayload,
     pub errors: Vec<FieldParseError>,
 }
@@ -116,10 +131,13 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
         self.serialize_to_json(binary_encoding)
     }
 
+    fn snapshot_layout(&self) -> Option<&DtcSnapshotLayout> {
+        self.mapped_data.as_ref()?.snapshot_layout.as_ref()
+    }
+
     fn as_nrc(&self) -> Result<MappedNRC, DiagServiceError> {
         let Some(MappedResponseData {
-            data: mapped_data,
-            errors: _,
+            data: mapped_data, ..
         }) = &self.mapped_data
         else {
             return extract_nrc_from_raw_data(&self.data);
@@ -195,6 +213,7 @@ impl DiagServiceResponse for DiagServiceResponseStruct {
                     Some(results.into_iter().flatten().flatten().collect())
                 }
                 DiagDataTypeContainer::RawContainer(_) => None,
+                DiagDataTypeContainer::PhysicalConstant(value) => get(value),
             }
         }
 
@@ -240,7 +259,9 @@ impl DiagServiceResponseStruct {
         self,
         binary_encoding: BinaryEncoding,
     ) -> Result<DiagServiceJsonResponse, DiagServiceError> {
-        let MappedResponseData { data, mut errors } = self.get_mapped_payload()?;
+        let MappedResponseData {
+            data, mut errors, ..
+        } = self.get_mapped_payload()?;
         if data.is_empty() {
             return Ok(DiagServiceJsonResponse {
                 data: serde_json::Value::Null,
@@ -252,6 +273,9 @@ impl DiagServiceResponseStruct {
         let mapped_data = data
             .iter()
             .filter_map(|(k, v)| -> Option<Result<(_, _), DiagServiceError>> {
+                if matches!(v, DiagDataTypeContainer::PhysicalConstant(_)) {
+                    return None;
+                }
                 let mapped = match Self::map_data(v, &mut errors, &format!("/{k}")) {
                     Ok(m) => m,
                     Err(e) => {
@@ -306,6 +330,7 @@ impl DiagServiceResponseStruct {
         ) -> Result<(), DiagServiceError> {
             for (k, v) in hash_map {
                 let val = match v {
+                    DiagDataTypeContainer::PhysicalConstant(_) => continue,
                     DiagDataTypeContainer::RawContainer(raw) => operations::uds_data_to_physical(
                         raw.data_type,
                         raw.physical_type,
@@ -385,6 +410,7 @@ impl DiagServiceResponseStruct {
         }
 
         match data {
+            DiagDataTypeContainer::PhysicalConstant(value) => Self::map_data(value, errors, path),
             DiagDataTypeContainer::RawContainer(raw) => Ok(operations::uds_data_to_physical(
                 raw.data_type,
                 raw.physical_type,

@@ -89,3 +89,15 @@ The `precedence = "Config"` setting ensures the config value overrides the inval
 policies, tester-present settings, etc.) use `precedence = "Database"` and fall back
 to their defaults when not found in the DB — see `integration-tests/tests/util/config.rs`
 for the full configuration.
+
+## Grouped snapshot fixture
+
+FSNR2000 uses `grouped_snapshots.py` for the standard and user-memory snapshot
+services. Its response contains repeated records with a byte-field identifier
+count and an ENV-DATA-DESC selected by the outer DTC. Each PHYS-CONST in the
+ENV-DATA starts a group; `First` contains a nested structure. FLXC1000 retains
+the legacy dynamic array of DID/data entries.
+
+The FSNR2000 simulator returns the same two synthetic snapshot records for every
+configured DTC, echoing the requested DTC and its current status in the header.
+Record 01 contains values 10, 20, 30 and 40; record 02 contains 11, 21, 31 and 41.

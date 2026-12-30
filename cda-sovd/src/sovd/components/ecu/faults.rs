@@ -324,6 +324,8 @@ pub(crate) mod id {
         type SovdType = ExtendedFault<VendorErrorCode>;
 
         fn into_sovd_with_schema(self, include_schema: bool) -> Result<Self::SovdType, ApiError> {
+            let has_snapshots = self.snapshots.is_some();
+            let has_extended_data = self.extended_data_records.is_some();
             let datatypes::DtcExtendedInfo {
                 record_and_status,
                 extended_data_records,
@@ -344,30 +346,38 @@ pub(crate) mod id {
                 schema: if include_schema {
                     let fault_schema = create_schema!(Fault).to_value();
 
-                    let snapshot_schema = snapshots_schema.ok_or_else(|| {
-                        ApiError::InternalServerError(Some(
-                            "Failed to extract snapshot schema".to_string(),
-                        ))
-                    })?;
-
-                    let extended_schema = extended_data_records_schema.ok_or_else(|| {
-                        ApiError::InternalServerError(Some(
-                            "Failed to extract extended schema".to_string(),
-                        ))
-                    })?;
+                    let mut environment_schema = serde_json::Map::new();
+                    for (name, present, schema) in [
+                        ("snapshots", has_snapshots, snapshots_schema),
+                        (
+                            "extended_data_records",
+                            has_extended_data,
+                            extended_data_records_schema,
+                        ),
+                    ] {
+                        match (schema, present) {
+                            (Some(schema), _) => {
+                                environment_schema.insert(
+                                    name.to_owned(),
+                                    serde_json::json!({
+                                        "data": schema
+                                    }),
+                                );
+                            }
+                            (None, true) => {
+                                return Err(ApiError::InternalServerError(Some(format!(
+                                    "Failed to extract {name} schema"
+                                ))));
+                            }
+                            (None, false) => {}
+                        }
+                    }
 
                     let schema_entries = [
                         ("item", fault_schema),
                         (
                             "environment_data",
-                            serde_json::json!({
-                                "snapshots": {
-                                    "data": snapshot_schema,
-                                },
-                                "extended_data_records": {
-                                    "data": extended_schema,
-                                }
-                            }),
+                            serde_json::Value::Object(environment_schema),
                         ),
                         (
                             "errors",
@@ -605,6 +615,51 @@ mod tests {
 
     use super::*;
     use crate::sovd::tests::create_test_webserver_state;
+
+    #[test]
+    fn fault_schema_includes_only_available_environment_sections() {
+        use cda_interfaces::datatypes::{DtcExtendedInfo, ExtendedDataRecords, ExtendedSnapshots};
+
+        use crate::sovd::IntoSovdWithSchema;
+
+        for (snapshots, extended) in [(true, false), (false, true), (false, false), (true, true)] {
+            let info = DtcExtendedInfo {
+                record_and_status: DtcRecordAndStatus {
+                    record: DtcRecord {
+                        code: 1,
+                        display_code: None,
+                        fault_name: "Synthetic".to_owned(),
+                        severity: 0,
+                    },
+                    scope: DtcReadInformationFunction::FaultMemoryByStatusMask,
+                    status: DtcStatus::default(),
+                },
+                snapshots: snapshots.then_some(ExtendedSnapshots {
+                    data: None,
+                    errors: None,
+                }),
+                snapshots_schema: snapshots.then(|| serde_json::json!({"type": "object"})),
+                extended_data_records: extended.then_some(ExtendedDataRecords {
+                    data: None,
+                    errors: None,
+                }),
+                extended_data_records_schema: extended
+                    .then(|| serde_json::json!({"type": "object"})),
+            };
+            let result = info.into_sovd_with_schema(true).unwrap();
+            let schema = serde_json::to_value(result.schema.unwrap()).unwrap();
+            assert_eq!(
+                schema.pointer("/environment_data/snapshots").is_some(),
+                snapshots
+            );
+            assert_eq!(
+                schema
+                    .pointer("/environment_data/extended_data_records")
+                    .is_some(),
+                extended
+            );
+        }
+    }
 
     #[tokio::test]
     async fn test_get_faults() {

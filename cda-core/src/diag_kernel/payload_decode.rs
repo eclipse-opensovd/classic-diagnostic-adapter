@@ -21,7 +21,7 @@ use cda_interfaces::{
 };
 use cda_plugin_security::SecurityPlugin;
 
-use super::ecumanager::EcuManager;
+use super::{dtc, ecumanager::EcuManager};
 use crate::{
     MappedResponseData,
     diag_kernel::{
@@ -253,6 +253,17 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
                 }
             }
 
+            let snapshot_layout = if response_type == datatypes::ResponseType::Positive
+                && dtc::is_snapshot(&mapped_service)
+            {
+                let layout = dtc::snapshot_layout(&params)?;
+                if let Some(layout) = &layout {
+                    dtc::check_group_counts(layout, &data)?;
+                }
+                layout
+            } else {
+                None
+            };
             let resp = create_diag_service_response(
                 diag_service,
                 data,
@@ -260,6 +271,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
                 has_application_data,
                 raw_uds_payload,
                 mapping_errors,
+                snapshot_layout,
             );
             let span = tracing::Span::current();
             if !span.is_disabled() {
@@ -376,6 +388,7 @@ impl<S: SecurityPlugin> PayloadDecoder for EcuManager<S> {
             true,
             raw_uds_payload,
             mapping_errors,
+            None,
         );
 
         tracing::Span::current().record("output", "RequestMapped");
@@ -727,7 +740,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 let diag_type = normal_dop.diag_coded_type()?;
                 let value = operations::extract_diag_data_container(
                     param_ctx.parameter.short_name(),
-                    param_ctx.abs_byte_pos(),
+                    param_ctx.read_byte_pos(uds_payload),
                     param_ctx.parameter.bit_position() as usize,
                     uds_payload,
                     &diag_type,
@@ -735,23 +748,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     None,
                 )?;
 
-                let value = match value {
-                    DiagDataTypeContainer::RawContainer(raw) => raw,
-                    DiagDataTypeContainer::Struct(_) => {
-                        return Err(DiagServiceError::ParameterConversionError(
-                            "Struct not supported for Normal DOP PhysConst".to_owned(),
-                        ));
-                    }
-                    DiagDataTypeContainer::RepeatingStruct(_) => {
-                        return Err(DiagServiceError::ParameterConversionError(
-                            "RepeatingStruct not supported for Normal DOP PhysConst".to_owned(),
-                        ));
-                    }
-                    DiagDataTypeContainer::DtcStruct(_) => {
-                        return Err(DiagServiceError::ParameterConversionError(
-                            "DtcStruct not supported for Normal DOP PhysConst".to_owned(),
-                        ));
-                    }
+                let DiagDataTypeContainer::RawContainer(value) = value else {
+                    return Err(DiagServiceError::ParameterConversionError(
+                        "Expected scalar value for Normal DOP PhysConst".to_owned(),
+                    ));
                 };
 
                 data.insert(
@@ -873,7 +873,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
         })?;
 
         // Extract the physical key string from the decoded TABLE-KEY value
-        let key_str = match key_container {
+        let key_str = match key_container.decoded_value() {
             DiagDataTypeContainer::RawContainer(raw) => {
                 let value = operations::uds_data_to_serializable(
                     raw.data_type,
@@ -942,21 +942,17 @@ impl<S: SecurityPlugin> EcuManager<S> {
                 let structure_dop = datatypes::DataOperation(structure_dop_ref);
                 match structure_dop.variant()? {
                     datatypes::DataOperationVariant::Structure(struct_dop) => {
-                        let struct_start = param_ctx.abs_byte_pos();
-                        uds_payload.push_slice(struct_start, uds_payload.len())?;
-                        uds_payload.set_last_read_byte_pos(0);
-                        let struct_data = self.map_struct_from_uds(
-                            &struct_dop,
-                            mapped_service,
-                            uds_payload,
-                            data,
-                        )?;
-                        uds_payload.pop_slice()?;
-
                         // Wrap in row name, matching the encode convention:
                         // {<row_short_name>: {<struct_params>}}
                         let mut wrapper = HashMap::default();
-                        wrapper.insert(row_name, DiagDataTypeContainer::Struct(struct_data));
+                        self.map_structure_dop_from_uds(
+                            mapped_service,
+                            uds_payload,
+                            &mut wrapper,
+                            &row_name,
+                            &struct_dop,
+                            param_ctx.with_outer_context(Some(data)),
+                        )?;
                         data.insert(
                             param_name.to_owned(),
                             DiagDataTypeContainer::Struct(wrapper),
@@ -983,8 +979,8 @@ impl<S: SecurityPlugin> EcuManager<S> {
             return Ok(data);
         };
 
-        for param in params {
-            let param = datatypes::Parameter(param);
+        let params: Vec<_> = params.iter().map(datatypes::Parameter).collect();
+        for param in hoist_positioned_keys(&params) {
             let short_name = param.short_name().ok_or_else(|| {
                 DiagServiceError::InvalidDatabase("Unable to find short name for param".to_owned())
             })?;
@@ -1090,7 +1086,7 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     uds_payload,
                     param_ctx.outer_context.unwrap_or(&*data),
                     &env_data_desc_dop,
-                    param_ctx.abs_byte_pos(),
+                    param_ctx.read_byte_pos(uds_payload),
                 )?;
                 data.extend(item);
             }
@@ -1158,7 +1154,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
         length_key_name: &str,
         param_ctx: ParamContext<'_>,
     ) -> Result<(), DiagServiceError> {
-        let byte_count = match data.get(length_key_name) {
+        let byte_count = match data
+            .get(length_key_name)
+            .map(DiagDataTypeContainer::decoded_value)
+        {
             Some(DiagDataTypeContainer::RawContainer(raw)) => {
                 let phys_val = operations::uds_data_to_serializable(
                     raw.data_type,
@@ -1511,7 +1510,10 @@ impl<S: SecurityPlugin> EcuManager<S> {
         outer_data: &MappedDiagServiceResponsePayload,
         param_short_name: &str,
     ) -> Result<u32, DiagServiceError> {
-        match outer_data.get(param_short_name) {
+        match outer_data
+            .get(param_short_name)
+            .map(DiagDataTypeContainer::decoded_value)
+        {
             Some(DiagDataTypeContainer::DtcStruct(dtc)) => Ok(dtc.code),
             Some(DiagDataTypeContainer::RawContainer(raw)) => {
                 let val = operations::uds_data_to_serializable(
@@ -1589,19 +1591,43 @@ impl<S: SecurityPlugin> EcuManager<S> {
             return Ok(item_data);
         };
 
+        uds_payload.set_last_read_byte_pos(base_offset);
         if let Some(params) = env_data.params() {
-            for param in params {
-                let param = datatypes::Parameter(param);
+            let snapshot = dtc::is_snapshot(mapped_service);
+            let params: Vec<_> = params.iter().map(datatypes::Parameter).collect();
+            for param in hoist_positioned_keys(&params) {
                 let name = param.short_name().ok_or_else(|| {
                     DiagServiceError::InvalidDatabase("EnvData param missing short_name".to_owned())
                 })?;
+                let context =
+                    ParamContext::new(&param, base_offset).with_outer_context(Some(outer_data));
+                let marker = snapshot.then(|| dtc::snapshot_marker(&param)).flatten();
+                if let Some(marker) = &marker {
+                    dtc::check_marker(
+                        marker,
+                        uds_payload.data()?,
+                        context.read_byte_pos(uds_payload),
+                    )?;
+                }
                 self.map_param_from_uds(
                     mapped_service,
                     name,
                     uds_payload,
                     &mut item_data,
-                    ParamContext::new(&param, base_offset).with_outer_context(Some(outer_data)),
+                    context,
                 )?;
+                if marker.is_some()
+                    && let Some(DiagDataTypeContainer::Struct(data)) = item_data.get_mut(name)
+                {
+                    // Decode first so implicit positions and internal references keep working.
+                    // Only JSON serialization omits the constant, as schema generation does.
+                    if let Some(value) = data.remove(name) {
+                        data.insert(
+                            name.to_owned(),
+                            DiagDataTypeContainer::PhysicalConstant(Box::new(value)),
+                        );
+                    }
+                }
             }
         }
 
@@ -1617,33 +1643,57 @@ impl<S: SecurityPlugin> EcuManager<S> {
         structure_dop: &datatypes::StructureDop,
         structure_param_ctx: ParamContext<'_>,
     ) -> Result<(), DiagServiceError> {
-        let structure_start = structure_param_ctx.abs_byte_pos();
-
-        if let Some(byte_size) = structure_dop.byte_size() {
-            let end = structure_start
-                .checked_add(byte_size as usize)
-                .ok_or_else(|| {
-                    DiagServiceError::BadPayload("Overflow in end calculation".to_owned())
-                })?;
-            if uds_payload.len() < end {
+        let structure_start = structure_param_ctx.read_byte_pos(uds_payload);
+        let structure_end = match structure_dop.byte_size() {
+            Some(size) => Some(structure_start.checked_add(size as usize).ok_or_else(|| {
+                DiagServiceError::BadPayload("Overflow in end calculation".to_owned())
+            })?),
+            None => None,
+        };
+        match structure_end {
+            Some(end) if uds_payload.len() < end => {
                 return Err(DiagServiceError::NotEnoughData {
                     expected: end,
                     actual: uds_payload.len(),
                 });
             }
+            _ => {}
         }
 
+        let previous_end = uds_payload.last_read_byte_pos();
+        let mut fields = MappedDiagServiceResponsePayload::default();
+        let mut fields_end = structure_start;
+        uds_payload.set_last_read_byte_pos(structure_start);
         if let Some(params) = structure_dop.params() {
-            for param in params.iter().map(datatypes::Parameter) {
+            let params: Vec<_> = params.iter().map(datatypes::Parameter).collect();
+            for param in hoist_positioned_keys(&params) {
+                let name = param.short_name().ok_or_else(|| {
+                    DiagServiceError::InvalidDatabase(
+                        "Structure param missing short_name".to_owned(),
+                    )
+                })?;
                 self.map_param_from_uds(
                     mapped_service,
-                    short_name,
+                    name,
                     uds_payload,
-                    data,
-                    ParamContext::new(&param, structure_start),
+                    &mut fields,
+                    ParamContext::new(&param, structure_start)
+                        .with_outer_context(structure_param_ctx.outer_context),
                 )?;
+                fields_end = fields_end.max(uds_payload.last_read_byte_pos());
+                uds_payload.set_last_read_byte_pos(fields_end);
             }
         }
+        match structure_end {
+            Some(end) if fields_end > end => {
+                return Err(DiagServiceError::BadPayload(
+                    "Structure fields exceed declared byte size".to_owned(),
+                ));
+            }
+            _ => {}
+        }
+        uds_payload.set_last_read_byte_pos(previous_end.max(structure_end.unwrap_or(fields_end)));
+        data.insert(short_name.to_owned(), DiagDataTypeContainer::Struct(fields));
         Ok(())
     }
 
@@ -1682,7 +1732,9 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     Ok(()) => {}
                     Err(e) => {
                         match e {
-                            DiagServiceError::NotEnoughData { .. } => {
+                            DiagServiceError::NotEnoughData { .. }
+                                if !dtc::is_snapshot(mapped_service) =>
+                            {
                                 // Not enough data left to parse another struct, exit loop
                                 // and ignore eventual leftover bytes
                                 tracing::warn!(
@@ -1954,25 +2006,10 @@ fn map_param_coded_const_from_uds(
         None,
     )?;
 
-    let value = match value {
-        DiagDataTypeContainer::RawContainer(diag_data_type_container_raw) => {
-            diag_data_type_container_raw
-        }
-        DiagDataTypeContainer::Struct(_hash_map) => {
-            return Err(DiagServiceError::ParameterConversionError(
-                "Struct not supported for UDS payload".to_owned(),
-            ));
-        }
-        DiagDataTypeContainer::RepeatingStruct(_vec) => {
-            return Err(DiagServiceError::ParameterConversionError(
-                "RepeatingStruct not supported for UDS payload".to_owned(),
-            ));
-        }
-        DiagDataTypeContainer::DtcStruct(_dtc) => {
-            return Err(DiagServiceError::ParameterConversionError(
-                "DtcStruct not supported for UDS payload".to_owned(),
-            ));
-        }
+    let DiagDataTypeContainer::RawContainer(value) = value else {
+        return Err(DiagServiceError::ParameterConversionError(
+            "Expected scalar value for CodedConst".to_owned(),
+        ));
     };
     let const_value = c.coded_value().ok_or(DiagServiceError::InvalidDatabase(
         "CodedConst has no coded value".to_owned(),
@@ -2112,6 +2149,7 @@ fn create_diag_service_response(
     has_application_data: bool,
     raw_uds_payload: Vec<u8>,
     mapping_errors: Vec<FieldParseError>,
+    snapshot_layout: Option<cda_interfaces::datatypes::DtcSnapshotLayout>,
 ) -> DiagServiceResponseStruct {
     match response_type {
         datatypes::ResponseType::Negative | datatypes::ResponseType::GlobalNegative => {
@@ -2121,6 +2159,7 @@ fn create_diag_service_response(
                 mapped_data: Some(MappedResponseData {
                     data,
                     errors: mapping_errors,
+                    snapshot_layout,
                 }),
                 response_type: DiagServiceResponseType::Negative,
                 has_application_data: false,
@@ -2132,6 +2171,7 @@ fn create_diag_service_response(
             mapped_data: Some(MappedResponseData {
                 data,
                 errors: mapping_errors,
+                snapshot_layout,
             }),
             response_type: DiagServiceResponseType::Positive,
             has_application_data,
@@ -2215,7 +2255,8 @@ mod tests {
         create_ecu_manager_with_dynamic_length_field_service_and_count_compu,
         create_ecu_manager_with_end_pdu_service, create_ecu_manager_with_env_data_desc,
         create_ecu_manager_with_env_data_desc_wildcard,
-        create_ecu_manager_with_fixed_and_variable_response, create_ecu_manager_with_mux_service,
+        create_ecu_manager_with_fixed_and_variable_response,
+        create_ecu_manager_with_grouped_snapshots, create_ecu_manager_with_mux_service,
         create_ecu_manager_with_mux_service_and_default_case,
         create_ecu_manager_with_param_length_info_service,
         create_ecu_manager_with_param_length_info_service_ordered,
@@ -2354,6 +2395,153 @@ mod tests {
             .convert_from_uds(service, &create_payload(payload_data), true, None)
             .await;
         assert!(response.is_ok(), "Expected convert_from_uds to succeed");
+    }
+
+    #[tokio::test]
+    async fn grouped_snapshots_preserve_names_offsets_padding_and_repeated_records() {
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(4));
+        let mut data = vec![sid, 0, 0, 0x12, 0x34];
+        for number in [1, 2] {
+            data.extend([number, 2, 0x12, 0x34, number, 0xAB, 0, 0x23, 0x45, 0x67, 0]);
+        }
+        let record = |number| {
+            json!({
+                "Record_Numbers": number, "DTCSnapshotRecordNumberOfIdentifiers": 2,
+                "First": {"value": number, "nested": {"low": 11, "high": 10}},
+                "Second": {"value": 0x67}
+            })
+        };
+        assert_uds_converts_to_json(
+            &manager,
+            &service,
+            data,
+            json!({
+                "sid": sid, "dtc": {"code": 0x1234, "fault_name": "Synthetic fault", "severity": 0},
+                "snapshots": [record(1), record(2)]
+            }),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn grouped_snapshots_resolve_forward_keys_and_exclude_leading_fields_from_count() {
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(4));
+        let mut data = vec![sid, 0, 0, 0x12, 0x35];
+        for number in [1, 2] {
+            data.extend([number, 1, 99, 0x10, 1, 5, 0xAB, 0, 7, 2, 0x11, 0x22, number]);
+        }
+        let record = |number| {
+            json!({
+                "Record_Numbers": number, "DTCSnapshotRecordNumberOfIdentifiers": 1,
+                "prefix": 99,
+                "Diagnostics": {"selector":5, "by_id":{"row":{"low":11,"high":10}},
+                    "after_table":7, "length":2, "bytes":"0x11 0x22", "suffix":number}
+            })
+        };
+        assert_uds_converts_to_json(
+            &manager,
+            &service,
+            data,
+            json!({
+                "sid":sid, "dtc":{"code":0x1235, "fault_name":"Keyed fault","severity":0},
+                "snapshots":[record(1),record(2)]
+            }),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn grouped_snapshots_reject_wrong_dids_counts_and_truncated_records() {
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(4));
+        for (count, first, second, message) in [
+            (2, 0xFF, 0x23, "First"),
+            (2, 0x12, 0xFF, "Second"),
+            (1, 0x12, 0x23, "identifiers"),
+            (3, 0x12, 0x23, "identifiers"),
+        ] {
+            let error = assert_uds_conversion_fails(
+                &manager,
+                &service,
+                vec![
+                    sid, 0, 0, 0x12, 0x34, 1, count, first, 0x34, 1, 0xAB, 0, second, 0x45, 0x67, 0,
+                ],
+            )
+            .await;
+            assert!(
+                matches!(error, DiagServiceError::BadPayload(ref detail) if detail.contains(message)),
+                "{error:?}"
+            );
+        }
+        let error = assert_uds_conversion_fails(
+            &manager,
+            &service,
+            vec![sid, 0, 0, 0x12, 0x34, 1, 2, 0x12],
+        )
+        .await;
+        assert!(
+            matches!(error, DiagServiceError::NotEnoughData { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn grouped_snapshots_reject_fields_outside_declared_size() {
+        let (manager, service, sid) = create_ecu_manager_with_grouped_snapshots(Some(2));
+        let error = assert_uds_conversion_fails(
+            &manager,
+            &service,
+            vec![
+                sid, 0, 0, 0x12, 0x34, 1, 2, 0x12, 0x34, 1, 0xAB, 0, 0x23, 0x45, 0x67,
+            ],
+        )
+        .await;
+        assert!(
+            matches!(error, DiagServiceError::BadPayload(_)),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mux_text_table_selects_by_label_but_exposes_the_coded_selector() {
+        use cda_interfaces::EcuSchemas;
+        let mut builder = datatypes::database_builder::EcuDataBuilder::new();
+        let int = builder.create_diag_coded_type_standard_length(16, datatypes::DataType::UInt32);
+        let method = builder.create_text_table_compu_method(&[(
+            "test",
+            42,
+            datatypes::IntervalType::Closed,
+            datatypes::IntervalType::Closed,
+        )]);
+        let dop = builder.create_regular_normal_dop("key", int, method);
+        let key = builder.create_switch_key(0, Some(0), Some(dop));
+        let (manager, service, sid) =
+            create_ecu_manager_with_mux_service(Some(builder), Some(key), None);
+        assert_uds_converts_to_json(
+            &manager,
+            &service,
+            vec![sid, 0xFF, 0, 42],
+            json!({"test_service_pos_sid":sid, "mux_1_param":{"Selector":42}}),
+        )
+        .await;
+        let schema = manager
+            .schema_for_responses(&service)
+            .await
+            .unwrap()
+            .into_schema()
+            .unwrap();
+        let cases = schema
+            .as_value()
+            .pointer("/properties/mux_1_param/anyOf")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(cases.len(), 3);
+        for case in cases {
+            assert_eq!(
+                case.pointer("/properties/Selector"),
+                Some(&json!({"type":"integer"}))
+            );
+        }
     }
 
     #[tokio::test]
@@ -2779,9 +2967,12 @@ mod tests {
         let mapped = response.mapped_data.unwrap();
         assert_eq!(mapped.errors.len(), 0);
         assert!(mapped.data.contains_key(SID_PARM_NAME));
-        assert!(mapped.data.contains_key("param1"));
-        assert!(mapped.data.contains_key("param2"));
-        assert!(mapped.data.contains_key("param3"));
+        let Some(DiagDataTypeContainer::Struct(fields)) = mapped.data.get("main_param") else {
+            panic!("Expected nested main_param");
+        };
+        assert!(fields.contains_key("param1"));
+        assert!(fields.contains_key("param2"));
+        assert!(fields.contains_key("param3"));
     }
 
     #[tokio::test]
@@ -2822,8 +3013,25 @@ mod tests {
         assert_eq!(mapped.data, response_data);
         assert!(mapped.mapped_data.is_some());
 
+        for encoding in cda_interfaces::BinaryEncoding::ALL {
+            let json = mapped.clone().serialize_to_json(encoding).unwrap();
+            assert_eq!(json.data.get("DID"), Some(&json!(0xF190)));
+            assert_eq!(json.data.get("data_param"), Some(&json!(0x42)));
+        }
         let mapped_data = mapped.mapped_data.unwrap();
-        assert!(mapped_data.data.contains_key("DID"));
+        let did = mapped_data.data.get("DID").unwrap();
+        assert!(matches!(
+            did.decoded_value(),
+            DiagDataTypeContainer::RawContainer(_)
+        ));
+        assert_eq!(
+            EcuManager::<DefaultSecurityPluginData>::discriminator_value_from_outer_data(
+                &mapped_data.data,
+                "DID"
+            )
+            .unwrap(),
+            61840
+        );
         assert!(mapped_data.data.contains_key("data_param"));
     }
 
@@ -2843,10 +3051,23 @@ mod tests {
         assert_eq!(mapped.data, response_data);
         assert!(mapped.mapped_data.is_some());
 
+        let json = mapped
+            .clone()
+            .serialize_to_json(cda_interfaces::BinaryEncoding::Hex)
+            .unwrap();
+        assert_eq!(json.data.get("DID"), Some(&json!(0xF190)));
+        assert!(json.data.get("DREC").is_some());
         let mapped_data = mapped.mapped_data.unwrap();
         assert!(mapped_data.data.contains_key("DID"));
-        assert!(mapped_data.data.contains_key("sub_param1"));
-        assert!(mapped_data.data.contains_key("sub_param2"));
+        let Some(DiagDataTypeContainer::Struct(fields)) = mapped_data
+            .data
+            .get("DREC")
+            .map(DiagDataTypeContainer::decoded_value)
+        else {
+            panic!("Expected nested DREC");
+        };
+        assert!(fields.contains_key("sub_param1"));
+        assert!(fields.contains_key("sub_param2"));
     }
 
     #[tokio::test]
@@ -2961,8 +3182,11 @@ mod tests {
         assert_eq!(mapped.errors.len(), 0);
         assert!(mapped.data.contains_key(SID_PARM_NAME));
 
+        let Some(DiagDataTypeContainer::Struct(fields)) = mapped.data.get("main_param") else {
+            panic!("Expected nested main_param");
+        };
         let param1_bytes = request_payload.get(3..5).expect("param1 bytes missing");
-        let param1_val = match mapped.data.get("param1") {
+        let param1_val = match fields.get("param1") {
             Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::RawContainer(raw)) => {
                 raw.data.clone()
             }
@@ -2971,7 +3195,7 @@ mod tests {
         assert_eq!(param1_bytes, &param1_val[..]);
 
         let param2_bytes = request_payload.get(5..9).expect("param2 bytes missing");
-        let param2_val = match mapped.data.get("param2") {
+        let param2_val = match fields.get("param2") {
             Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::RawContainer(raw)) => {
                 raw.data.clone()
             }
@@ -2994,12 +3218,13 @@ mod tests {
                 .await
                 .expect("Expected successful conversion from UDS");
             let mapped = response.mapped_data.expect("mapped data missing");
-            match mapped.data.get("param1") {
-                Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::RawContainer(
-                    raw,
-                )) => compu_methods.push(raw.compu_method.clone().expect("no compu method")),
-                _ => panic!("param1 is not RawContainer"),
-            }
+            let Some(DiagDataTypeContainer::Struct(fields)) = mapped.data.get("main_param") else {
+                panic!("Expected nested main_param");
+            };
+            let Some(DiagDataTypeContainer::RawContainer(raw)) = fields.get("param1") else {
+                panic!("param1 is not RawContainer");
+            };
+            compu_methods.push(raw.compu_method.clone().expect("no compu method"));
         }
 
         let [first, second] = compu_methods.as_slice() else {

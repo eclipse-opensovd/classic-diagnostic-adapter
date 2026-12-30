@@ -1584,11 +1584,11 @@ mod tests {
             "DID should survive roundtrip"
         );
         assert!(
-            mapped_data.data.contains_key("sub_param1"),
+            matches!(mapped_data.data.get("DREC").map(crate::diag_kernel::diagservices::DiagDataTypeContainer::decoded_value), Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::Struct(fields)) if fields.contains_key("sub_param1")),
             "sub_param1 should survive roundtrip"
         );
         assert!(
-            mapped_data.data.contains_key("sub_param2"),
+            matches!(mapped_data.data.get("DREC").map(crate::diag_kernel::diagservices::DiagDataTypeContainer::decoded_value), Some(crate::diag_kernel::diagservices::DiagDataTypeContainer::Struct(fields)) if fields.contains_key("sub_param2")),
             "sub_param2 should survive roundtrip"
         );
     }

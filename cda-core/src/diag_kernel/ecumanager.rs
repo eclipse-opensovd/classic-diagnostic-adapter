@@ -1155,6 +1155,7 @@ mod tests {
             service: service_comm,
             data: vec![0x62, 0x01],
             mapped_data: Some(MappedResponseData {
+                snapshot_layout: None,
                 data: data_map,
                 errors: vec![],
             }),

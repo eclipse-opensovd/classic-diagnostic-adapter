@@ -883,6 +883,39 @@ async fn test_get_fault_with_extended_dtc() {
     assert_eq!(fault.item.code, "01E240");
 
     assert_fault_data(&ext_dtc, fault);
+
+    for encoding in ["hex", "base64"] {
+        let path = format!(
+            "{ecu_endpoint}/faults/01E240?include-schema=true&include-snapshot-data=false&\
+             x-sovd2uds-binary-encoding={encoding}"
+        );
+        let response = send_authenticated_cda_request(
+            &test_env,
+            &path,
+            StatusCode::OK,
+            Method::GET,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let json = response_to_json(&response).unwrap();
+        let record_schema = json
+            .pointer("/schema/environment_data/extended_data_records/data/additionalProperties")
+            .expect("Extended-data schema must describe records keyed by record number");
+        let variants = record_schema.get("anyOf").unwrap().as_array().unwrap();
+        assert!(variants.iter().any(|variant| {
+            variant.pointer(
+                "/properties/DefaultTestExtDataStruct/properties/DTCExtDataRecordData/type",
+            ) == Some(&serde_json::json!("integer"))
+        }));
+        assert!(
+            variants
+                .iter()
+                .all(|variant| variant.pointer("/properties/Selector/type")
+                    == Some(&serde_json::json!("integer")))
+        );
+    }
 }
 
 /// Asserts that a previously created extended DTC in ECU-Sim is received as expected from CDA
@@ -1659,6 +1692,103 @@ async fn test_user_memory_fault_status_uses_status_byte() {
             "{endpoint}: UserMem DTC {dtc_code} must report status {status_mask}, not its low \
              byte 45"
         );
+    }
+}
+
+#[tokio::test]
+async fn test_grouped_snapshots_for_each_configured_dtc() {
+    let env = TestEnv::builder().await.unwrap();
+    for (code, status) in [("01E240", "29"), ("01E241", "08")] {
+        ecusim::add_dtc(
+            &env.ecu_sim,
+            sovd::ECU_FSNR2000,
+            "Standard",
+            &DtcMinimal {
+                id: code.to_owned(),
+                status_mask: status.to_owned(),
+                emissions_related: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let expected = serde_json::json!({
+        "01": {
+            "DTCSnapshotRecordNumberOfIdentifiers": 2,
+            "DTCSnapshotRecord": [{
+                "First": {"value": 10, "nested": {"left": 20, "right": 30}},
+                "Second": {"second_value": 40}
+            }]
+        },
+        "02": {
+            "DTCSnapshotRecordNumberOfIdentifiers": 2,
+            "DTCSnapshotRecord": [{
+                "First": {"value": 11, "nested": {"left": 21, "right": 31}},
+                "Second": {"second_value": 41}
+            }]
+        }
+    });
+    for code in ["01E240", "01E241"] {
+        for encoding in ["base64", "hex"] {
+            let path = format!(
+                "{}/faults/{code}?include-snapshot-data=true&include-extended-data=false&\
+                 include-schema=true&x-sovd2uds-binary-encoding={encoding}",
+                sovd::COMPONENTS_FSNR2000_BASE
+            );
+            let response = send_authenticated_cda_request(
+                &env,
+                &path,
+                StatusCode::OK,
+                Method::GET,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let json = response_to_json(&response).unwrap();
+            assert_eq!(json.pointer("/item/code"), Some(&serde_json::json!(code)));
+            assert_eq!(
+                json.pointer("/environment_data/snapshots/data"),
+                Some(&expected)
+            );
+            assert!(
+                json.get("errors")
+                    .is_none_or(|errors| errors.as_array().is_some_and(Vec::is_empty)),
+                "Unexpected fault errors: {json:#}"
+            );
+            assert!(
+                json.pointer("/environment_data/extended_data_records")
+                    .is_none_or(serde_json::Value::is_null)
+            );
+            let schema = json
+                .get("schema")
+                .expect("Snapshot schema should be present");
+            let item_schema = schema
+                .pointer(
+                    "/environment_data/snapshots/data/additionalProperties/properties/\
+                     DTCSnapshotRecord/items",
+                )
+                .expect("Snapshot item schema should be present");
+            let groups = item_schema
+                .pointer("/allOf/0/anyOf/0/properties")
+                .expect("ENV-DATA groups should apply directly to the snapshot item");
+            assert!(
+                item_schema
+                    .pointer("/properties/DTCSnapshotRecordData")
+                    .is_none(),
+                "{item_schema:#}"
+            );
+            assert!(groups.pointer("/First/properties/First").is_none());
+            assert!(groups.pointer("/Second/properties/Second").is_none());
+            assert_eq!(
+                groups.pointer("/First/properties/nested/properties/left/type"),
+                Some(&serde_json::json!("integer"))
+            );
+            assert_eq!(
+                groups.pointer("/Second/properties/second_value/type"),
+                Some(&serde_json::json!("integer"))
+            );
+        }
     }
 }
 
