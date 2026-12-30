@@ -188,6 +188,12 @@ impl schemars::JsonSchema for ComParamBool {
     }
 }
 
+/// A time com parameter in microseconds. Unlike `Duration` com parameters it
+/// may be zero, e.g. an ISO-TP `STmin` of 0.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct ComParamMicros(pub u32);
+
 /// Defines the default values for the Communication
 /// parameters which are used in the UDS communication
 #[derive(Deserialize, Serialize, Clone, Debug, schemars::JsonSchema)]
@@ -351,6 +357,17 @@ pub struct CanComParams {
     /// OEM databases using a different table name configure it here (mirrors
     /// `DoipComParams::logical_response_id_table_name`).
     pub unique_resp_id_table_name: String,
+
+    /// Block size (`BS`) the tester sends in its ISO-TP Flow Control frames
+    /// while it receives a segmented response (ISO 15765-2). `0` means no
+    /// limit; values above 255 are treated as 255.
+    pub block_size: ComParamConfig<u32>,
+
+    /// Minimum separation time (`STmin`) in microseconds the tester sends in
+    /// its ISO-TP Flow Control frames. Rounded up to the next value
+    /// ISO 15765-2 can encode (100-900 us, or whole milliseconds up to
+    /// 127 ms). A value above 127 ms cannot be encoded and fails the ECU load.
+    pub st_min: ComParamConfig<ComParamMicros>,
 }
 
 /// Defines the Communication parameters which are used in K-Line communication
@@ -645,6 +662,16 @@ impl Default for CanComParams {
                 precedence: ComParamPrecedence::Database,
             },
             unique_resp_id_table_name: "CP_UniqueRespIdTable".to_owned(),
+            block_size: ComParamConfig {
+                name: "CP_BlockSize".to_owned(),
+                value: 0,
+                precedence: ComParamPrecedence::Database,
+            },
+            st_min: ComParamConfig {
+                name: "CP_STmin".to_owned(),
+                value: ComParamMicros(0),
+                precedence: ComParamPrecedence::Database,
+            },
         }
     }
 }
@@ -776,6 +803,34 @@ impl DeserializableCompParam for Duration {
         });
 
         result.map_err(|_| "Unit conversion from micros failed".to_owned())
+    }
+}
+
+impl DeserializableCompParam for ComParamMicros {
+    fn parse_from_db(input: &str, unit: Option<&Unit>) -> Result<Self, String> {
+        let value = input.trim().parse::<f64>().map_err(|e| e.to_string())?;
+        // Without a unit the value is in microseconds, as for `Duration`.
+        let factor = unit.and_then(|u| u.factor_to_si_unit).unwrap_or(0.000_001);
+        let micros = value * factor * 1_000_000f64;
+        if !micros.is_finite() || !(0.0..=f64::from(u32::MAX)).contains(&micros) {
+            return Err(format!("Invalid time '{input}'"));
+        }
+        // Rounded up, never down: the value is a minimum (e.g. `STmin`), so a
+        // positive value must not become 0. Rounding to whole nanoseconds
+        // first keeps floating point noise of the unit conversion (e.g.
+        // 20 ms = 20000.000000000004 us) from adding a microsecond.
+        let rounded_up = ((micros * 1_000f64).round() / 1_000f64).ceil();
+        let micros = if micros > 0.0 {
+            rounded_up.max(1.0)
+        } else {
+            rounded_up
+        };
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "Value range validated above"
+        )]
+        Ok(ComParamMicros(micros as u32))
     }
 }
 
@@ -945,5 +1000,62 @@ mod tests {
         assert!(u32::parse_from_complex(&complex).is_err());
         assert!(u16::parse_from_complex(&complex).is_err());
         assert!(Duration::parse_from_complex(&complex).is_err());
+    }
+
+    /// [[ test~can-isotp-flow-control-micros-com-param, Microsecond com-param accepts zero and honours the unit, test ]]
+    #[test]
+    fn micros_com_param_accepts_zero_and_honours_the_unit() {
+        let millis = Unit {
+            factor_to_si_unit: Some(0.001),
+            offset_to_si_unit: None,
+        };
+        assert_eq!(
+            ComParamMicros::parse_from_db("0", None),
+            Ok(ComParamMicros(0))
+        );
+        assert_eq!(
+            ComParamMicros::parse_from_db("20000", None),
+            Ok(ComParamMicros(20_000))
+        );
+        assert_eq!(
+            ComParamMicros::parse_from_db("20", Some(&millis)),
+            Ok(ComParamMicros(20_000))
+        );
+        assert!(ComParamMicros::parse_from_db("-1", None).is_err());
+        assert!(ComParamMicros::parse_from_db("fast", None).is_err());
+        assert!(ComParamMicros::parse_from_db("NaN", None).is_err());
+        assert!(ComParamMicros::parse_from_db("inf", None).is_err());
+    }
+
+    /// A positive time below one microsecond is rounded up, not down to 0,
+    /// and unit conversion noise does not add a microsecond.
+    ///
+    /// [[ test~can-isotp-flow-control-micros-round-up, Microsecond com-param rounds positive values up, test ]]
+    #[test]
+    fn micros_com_param_rounds_positive_values_up() {
+        let seconds = Unit {
+            factor_to_si_unit: Some(1.0),
+            offset_to_si_unit: None,
+        };
+        let millis = Unit {
+            factor_to_si_unit: Some(0.001),
+            offset_to_si_unit: None,
+        };
+        for (input, unit, micros) in [
+            ("0.1", None, 1),
+            ("0.000001", None, 1),
+            ("0.0000001", Some(&seconds), 1),
+            ("1.5", None, 2),
+            ("0.0005", Some(&millis), 1),
+            ("20", Some(&millis), 20_000),
+            ("0.3", Some(&millis), 300),
+            ("0.02", Some(&seconds), 20_000),
+        ] {
+            assert_eq!(
+                ComParamMicros::parse_from_db(input, unit),
+                Ok(ComParamMicros(micros)),
+                "{input}"
+            );
+        }
     }
 }

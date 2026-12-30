@@ -33,6 +33,7 @@ pub(crate) fn unopenable_interface_topology() -> CanTopology {
             CanId::try_from(0x700).expect("valid test CAN ID"),
             CanId::try_from(0x708).expect("valid test CAN ID"),
             CanAddressingMode::Standard,
+            cda_interfaces::CanFlowControl::default(),
         ),
     )])
 }

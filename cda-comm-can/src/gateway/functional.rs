@@ -440,6 +440,7 @@ mod tests {
                 CanId::try_from(*request).expect("valid CAN id"),
                 CanId::try_from(*response).expect("valid CAN id"),
                 mode,
+                cda_interfaces::CanFlowControl::default(),
             );
             let key = name.to_lowercase();
             to_ecu.insert(*logical, key.clone());

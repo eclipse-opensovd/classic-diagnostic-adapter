@@ -335,6 +335,7 @@ mod tests {
                         CanId::try_from(0x600).unwrap(),
                         CanId::try_from(0x608).unwrap(),
                         CanAddressingMode::Standard,
+                        cda_interfaces::CanFlowControl::default(),
                     ),
                 ),
                 (
@@ -345,6 +346,7 @@ mod tests {
                         CanId::try_from(0x610).unwrap(),
                         CanId::try_from(0x618).unwrap(),
                         CanAddressingMode::Standard,
+                        cda_interfaces::CanFlowControl::default(),
                     ),
                 ),
                 (
@@ -355,6 +357,7 @@ mod tests {
                         CanId::try_from(0x620).unwrap(),
                         CanId::try_from(0x628).unwrap(),
                         CanAddressingMode::Standard,
+                        cda_interfaces::CanFlowControl::default(),
                     ),
                 ),
             ]),
