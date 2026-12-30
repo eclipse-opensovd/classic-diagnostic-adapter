@@ -264,8 +264,7 @@ pub(crate) mod test_utils {
     }
 
     /// A [`RuntimeReloaderPlugin`] whose database reload panics, to exercise the
-    /// supervisor path for an execution task that ends without writing a
-    /// terminal status.
+    /// runtime update panic recovery path.
     pub struct PanickingReloadHandler;
 
     #[async_trait]
