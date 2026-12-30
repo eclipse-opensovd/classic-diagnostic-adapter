@@ -23,6 +23,7 @@ workflows:
         - 'actions/setup-java@v5.7.0'
         - 'github/codeql-action@v4.39.3'
     '.github/workflows/crap-baseline.yml': []
+    '.github/workflows/dependency-licenses.yml': []
     '.github/workflows/duplicate-code-check.yml':
         - 'actions/checkout@v4.4.0'
         - 'actions/github-script@v7.1.0'
