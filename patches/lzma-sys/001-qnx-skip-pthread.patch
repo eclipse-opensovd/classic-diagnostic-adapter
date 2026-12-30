@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Copyright (c) Contributors to the Eclipse Foundation
+# SPDX-License-Identifier: Apache-2.0
+#
+# QNX provides pthreads in libc. QNX 7.1 qcc rejects -pthread when compiling C.
+# Upstream: https://github.com/alexcrichton/xz2-rs/tree/f68a0980b0a478a54b3f069c643867853dac4ed9/lzma-sys
+# Tracking: https://github.com/eclipse-opensovd/classic-diagnostic-adapter/issues/853
+diff --git a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -67,3 +67,6 @@
+     if !target.ends_with("msvc") {
+-        build.flag("-std=c99").flag("-pthread");
++        build.flag("-std=c99");
++        if !target.contains("-nto-") {
++            build.flag("-pthread");
++        }
+     }
