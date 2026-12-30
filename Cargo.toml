@@ -89,7 +89,7 @@ regex = "1.12.2"
 uuid = "1.18.1"
 bytes = "1"
 prost = "0.14"
-flatbuffers = "25.9.23"
+flatbuffers = "26.12.11"
 xz2 = "0.1.7"
 base64 = "0.22.1"
 hex = "0.4.3"
@@ -209,4 +209,4 @@ strip = false
 [patch.crates-io]
 doip-codec = { git = "https://github.com/theswiftfox/doip-codec.git", rev = "0dba319" }
 doip-definitions = { git = "https://github.com/theswiftfox/doip-definitions.git", rev = "bdeab8c" }
-flatbuffers = { git = "https://github.com/alexmohr/flatbuffers.git", rev = "0ba3307d" }
+flatbuffers = { git = "https://github.com/mbfm/flatbuffers.git", rev = "1a097e6" }
