@@ -21,7 +21,7 @@ use cda_interfaces::{
     topology::{PersistedEcu, PersistedEcuState, PersistedGateway, logical_address_hex},
 };
 use http::{Method, StatusCode};
-use opensovd_cda_lib::config::configfile::{Configuration, TransportOverride, TransportType};
+use opensovd_cda_lib::config::configfile::{Configuration, TransportType};
 use sovd_interfaces::{
     Items,
     apps::sovd2uds::operations::networkreset::OperationResponse,
@@ -869,11 +869,12 @@ async fn assert_persisted_offline(env: &TestEnv, ecu: &str, variant: &str) {
 fn persistence_config_with_fsnr2000_on_doip(env: &TestEnv) -> Configuration {
     let mut config = env.default_config().clone();
     config.communication = persistence_settings(CommunicationInitMode::WhenNotPersisted);
-    if let Some(can) = config.can.as_mut() {
-        can.transport_overrides.push(TransportOverride {
-            ecu_name: "FSNR2000".to_owned(),
-            transport: TransportType::DoIP,
-        });
+    if config.can.is_some() {
+        config
+            .ecu
+            .entry("FSNR2000".to_owned())
+            .or_default()
+            .transport = Some(TransportType::DoIP);
     }
     config
 }

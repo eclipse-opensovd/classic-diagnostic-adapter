@@ -45,16 +45,11 @@ use crate::{
 #[must_use]
 pub fn topology_plugin_input(config: &Configuration) -> TopologyPolicy {
     let ecus_pinned_to_can_transport: HashSet<String> = config
-        .can
-        .as_ref()
-        .map(|can| {
-            can.transport_overrides
-                .iter()
-                .filter(|o| matches!(o.transport, TransportType::Can))
-                .map(|o| o.ecu_name.to_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
+        .transport_pins()
+        .into_iter()
+        .filter(|(_, transport)| *transport == TransportType::Can)
+        .map(|(ecu_name, _)| ecu_name)
+        .collect();
     let mut settings = config.communication.topology;
     settings.ecu_list_persistence.enabled &= config.doip.enabled;
     TopologyPolicy {
@@ -184,6 +179,7 @@ mod tests {
     use cda_storage::LocalStorage;
 
     use super::*;
+    use crate::config::configfile::EcuConfig;
 
     fn config(persistence: bool, doip: bool) -> Configuration {
         let mut config = Configuration {
@@ -253,6 +249,29 @@ mod tests {
             assert_eq!(input.init_mode, CommunicationInitMode::WhenNotPersisted);
             assert!(input.ecus_pinned_to_can_transport.is_empty());
         }
+    }
+
+    #[test]
+    fn ecus_pinned_to_can_are_passed_to_the_policy() {
+        let mut config = config(true, true);
+        for (ecu_name, transport) in [
+            ("ECU_A", TransportType::Can),
+            ("ECU_B", TransportType::Can),
+            ("ECU_C", TransportType::DoIP),
+        ] {
+            config.ecu.insert(
+                ecu_name.to_owned(),
+                EcuConfig {
+                    transport: Some(transport),
+                    ..EcuConfig::default()
+                },
+            );
+        }
+
+        assert_eq!(
+            topology_plugin_input(&config).ecus_pinned_to_can_transport,
+            HashSet::from_iter(["ecu_a".to_owned(), "ecu_b".to_owned()])
+        );
     }
 
     /// [[ test~ecu-list-persistence-requires-doip, ECU list persistence is only active with the doip transport, test ]]

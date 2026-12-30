@@ -110,10 +110,15 @@ protocol = "UDS_CAN"
 # request_id = 0x700
 # response_id = 0x708
 
-# Optional: per-ECU transport selection overrides
+# Optional: per-ECU transport pins
 #
-# By default, DoIP is used when a DoIP gateway is available, falling back to CAN.
-# Use transport_overrides to force specific ECUs onto a particular transport.
+# Without a pin, an ECU is bound to the first transport that detects it,
+# trying DoIP first, then CAN, and stays bound to it until communication is
+# disabled: an ECU that is not reachable over DoIP at that moment stays on
+# CAN even when a DoIP gateway exists.
+# Set transport in the [ecu.<name>] section of an ECU to pin it to a
+# transport instead. A "can" pin needs the [can] section; a "doip" pin needs
+# no [can] section, only doip.enabled = true.
 # This is useful when:
 #   - An ECU is CAN-only and has no DoIP logical address
 #   - The MDD contains DoIP COM params for a gateway device, but you want to
@@ -124,12 +129,10 @@ protocol = "UDS_CAN"
 # "doip" / "DoIP" / "DOIP" (exact aliases, other casings are rejected).
 # ECU names are matched case-insensitively.
 #
-# [[can.transport_overrides]]
-# ecu_name = "CanOnlyEcu"
+# [ecu.CanOnlyEcu]
 # transport = "can"
 #
-# [[can.transport_overrides]]
-# ecu_name = "ForceDoipEcu"
+# [ecu.ForceDoipEcu]
 # transport = "doip"
 
 [logging.otel]

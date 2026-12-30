@@ -21,7 +21,7 @@ use std::time::Duration;
 // between crates (e.g. integration-tests vs. opensovd_cda_lib under
 // `--all-features`). A `[can]` section in a non-`can` build is rejected with
 // an actionable error in `Configuration::validate_sanity` instead.
-pub use cda_comm_can::config::{CanAddressingMode, CanConfig, CanEcuMapping, TransportOverride};
+pub use cda_comm_can::config::{CanAddressingMode, CanConfig, CanEcuMapping};
 pub use cda_comm_doip::config::DoipConfig;
 pub use cda_database::DatabaseConfig;
 use cda_interfaces::{
@@ -137,6 +137,18 @@ pub struct EcuConfig {
     /// the MDD for this ECU.  Replaces the global `doip.protocol_name`.
     #[serde(default)]
     pub protocol: Option<String>,
+    /// Pins this ECU to a transport, `"doip"` or `"can"`.
+    ///
+    /// Without a pin, the ECU is bound to the first transport that detects
+    /// it, trying `DoIP` first, then CAN, and stays bound to it until
+    /// communication is disabled: an ECU that is not reachable over `DoIP` at
+    /// that moment stays on CAN even when a `DoIP` gateway exists.
+    ///
+    /// A `"can"` pin needs a `[can]` section. A `"doip"` pin needs no `[can]`
+    /// section, only `doip.enabled = true` (the default). A `"kline"` pin is
+    /// rejected, as K-Line transport is not supported yet.
+    #[serde(default)]
+    pub transport: Option<TransportType>,
 }
 
 /// SOVD HTTP server configuration.
@@ -445,41 +457,77 @@ impl Configuration {
         Ok(())
     }
 
+    /// The transport pins by lower-case ECU name, from `ecu.<name>.transport`.
+    #[must_use]
+    pub fn transport_pins(&self) -> HashMap<String, TransportType> {
+        self.ecu
+            .iter()
+            .filter_map(|(ecu_name, ecu)| Some((ecu_name.to_lowercase(), ecu.transport?)))
+            .collect()
+    }
+
     /// Transport pins must be satisfiable: a pin to a transport that cannot
-    /// serve the ECU would only surface as `EcuOffline` at runtime.
-    fn validate_transport_overrides(&self) -> Result<(), ConfigSanityError> {
-        let Some(ref can) = self.can else {
-            return Ok(());
-        };
-        for transport_override in &can.transport_overrides {
-            match transport_override.transport {
-                // A pin to CAN is validated at gateway setup, not here: the
-                // ECU may get its CAN addressing from the MDD com-params,
-                // which the config layer cannot see.
-                TransportType::Can => {}
-                TransportType::KLine => {
-                    return Err(ConfigSanityError::InvalidValue {
-                        field: "can.transport_overrides".to_owned(),
-                        reason: format!(
-                            "Pins ECU '{}' to K-Line, but K-Line transport is not supported yet",
-                            transport_override.ecu_name
-                        ),
-                    });
-                }
-                TransportType::DoIP => {
-                    if !self.doip.enabled {
-                        return Err(ConfigSanityError::InvalidValue {
-                            field: "can.transport_overrides".to_owned(),
-                            reason: format!(
-                                "Pins ECU '{}' to DoIP, but doip.enabled = false",
-                                transport_override.ecu_name
-                            ),
-                        });
-                    }
-                }
+    /// serve the ECU would only surface as `EcuOffline` at runtime. ECU names
+    /// are matched case-insensitively, so sections whose names differ only in
+    /// case must not pin the ECU to different transports, or `HashMap`
+    /// iteration order would decide which pin wins.
+    ///
+    /// Pins are visited in name order, so that the error lists the same ECUs
+    /// in the same order on every run, independent of `HashMap` iteration
+    /// order.
+    fn validate_transport_pins(&self) -> Result<(), ConfigSanityError> {
+        let mut pins: Vec<(&str, TransportType)> = self
+            .ecu
+            .iter()
+            .filter_map(|(ecu_name, ecu)| Some((ecu_name.as_str(), ecu.transport?)))
+            .collect();
+        pins.sort_by_cached_key(|(ecu_name, _)| (ecu_name.to_lowercase(), *ecu_name));
+        let mut problems = Vec::new();
+        for same_ecu in pins.chunk_by(|(a, _), (b, _)| a.to_lowercase() == b.to_lowercase()) {
+            if same_ecu.iter().any(|(_, transport)| {
+                same_ecu
+                    .first()
+                    .is_some_and(|(_, first)| first != transport)
+            }) {
+                let sections: Vec<String> = same_ecu
+                    .iter()
+                    .map(|(ecu_name, transport)| format!("'{ecu_name}' ({transport})"))
+                    .collect();
+                problems.push(format!(
+                    "ECU sections {} name the same ECU but pin it to different transports",
+                    sections.join(", ")
+                ));
             }
+            problems.extend(
+                same_ecu.iter().filter_map(|&(ecu_name, transport)| {
+                    self.unsatisfiable_pin(ecu_name, transport)
+                }),
+            );
         }
-        Ok(())
+        if problems.is_empty() {
+            return Ok(());
+        }
+        Err(ConfigSanityError::InvalidValue {
+            field: "ecu.<name>.transport".to_owned(),
+            reason: problems.join("; "),
+        })
+    }
+
+    /// Why a pin of `ecu_name` to `transport` cannot work, if it cannot.
+    fn unsatisfiable_pin(&self, ecu_name: &str, transport: TransportType) -> Option<String> {
+        let reason = match transport {
+            // A pin to CAN is validated at gateway setup, not here: the
+            // ECU may get its CAN addressing from the MDD com-params,
+            // which the config layer cannot see.
+            TransportType::Can if self.can.is_some() => return None,
+            TransportType::Can => "there is no [can] section",
+            TransportType::KLine => "K-Line transport is not supported yet",
+            TransportType::DoIP if !self.doip.enabled => "doip.enabled = false",
+            TransportType::DoIP => return None,
+        };
+        Some(format!(
+            "Pins ECU '{ecu_name}' to {transport}, but {reason}"
+        ))
     }
 
     /// An empty default functional class would make every flash request without
@@ -551,7 +599,7 @@ impl ConfigSanity for Configuration {
         self.server.validate_sanity()?;
         self.validate_transport_presence()?;
         self.validate_can_mappings()?;
-        self.validate_transport_overrides()?;
+        self.validate_transport_pins()?;
         self.locks.validate_sanity()?;
         self.validate_flash_functional_class_default()?;
         self.validate_network_reset_rediscovery_timeout()?;
@@ -886,23 +934,185 @@ address = "127.0.0.1"
         );
     }
 
+    fn config_from_toml(config_str: &str) -> Configuration {
+        Figment::from(Serialized::defaults(Configuration::default()))
+            .merge(Toml::string(config_str))
+            .extract()
+            .expect("the test configuration parses")
+    }
+
+    /// Asserts that `validate_transport_pins` rejects `config_str` with
+    /// `expected_reason`.
+    fn assert_pin_rejected(config_str: &str, expected_reason: &str) {
+        assert!(matches!(
+            config_from_toml(config_str).validate_transport_pins(),
+            Err(ConfigSanityError::InvalidValue { field, reason })
+                if field == "ecu.<name>.transport" && reason == expected_reason
+        ));
+    }
+
     #[test]
     fn a_kline_pin_is_rejected_as_not_supported_yet() {
-        let config = Configuration {
-            can: Some(CanConfig {
-                transport_overrides: vec![TransportOverride {
-                    ecu_name: "ECU_K".to_owned(),
-                    transport: TransportType::KLine,
-                }],
-                ..CanConfig::default()
-            }),
-            ..Configuration::default()
-        };
-        assert!(matches!(
-            config.validate_transport_overrides(),
-            Err(ConfigSanityError::InvalidValue { field, reason })
-                if field == "can.transport_overrides" && reason.ends_with("not supported yet")
-        ));
+        assert_pin_rejected(
+            r#"
+[ecu.ECU_K]
+transport = "kline"
+"#,
+            "Pins ECU 'ECU_K' to K-Line, but K-Line transport is not supported yet",
+        );
+    }
+
+    /// A `DoIP` pin needs no `[can]` section, so it also works in a build
+    /// without CAN support.
+    #[test]
+    fn a_doip_pin_needs_no_can_section() {
+        let config = config_from_toml(
+            r#"
+[ecu.ECU_A]
+transport = "doip"
+"#,
+        );
+
+        config
+            .validate_sanity()
+            .expect("a DoIP pin needs no [can] section");
+        assert_eq!(
+            config.transport_pins(),
+            HashMap::from_iter([("ecu_a".to_owned(), TransportType::DoIP)])
+        );
+    }
+
+    #[test]
+    fn a_can_pin_with_a_can_section_is_accepted() {
+        let config = config_from_toml(
+            r#"
+[can]
+interface = "vcan0"
+
+[ecu.ECU_A]
+transport = "can"
+"#,
+        );
+
+        assert!(config.validate_transport_pins().is_ok());
+        assert_eq!(
+            config.transport_pins(),
+            HashMap::from_iter([("ecu_a".to_owned(), TransportType::Can)])
+        );
+    }
+
+    #[test]
+    fn a_can_pin_without_a_can_section_is_rejected() {
+        assert_pin_rejected(
+            r#"
+[ecu.ECU_A]
+transport = "can"
+"#,
+            "Pins ECU 'ECU_A' to CAN, but there is no [can] section",
+        );
+    }
+
+    #[test]
+    fn a_doip_pin_is_rejected_while_doip_is_disabled() {
+        assert_pin_rejected(
+            r#"
+[doip]
+enabled = false
+
+[ecu.ECU_A]
+transport = "doip"
+"#,
+            "Pins ECU 'ECU_A' to DoIP, but doip.enabled = false",
+        );
+    }
+
+    #[test]
+    fn case_variants_of_one_ecu_with_different_pins_are_rejected() {
+        assert_pin_rejected(
+            r#"
+[can]
+interface = "vcan0"
+
+[ecu.ecu_b]
+transport = "doip"
+
+[ecu.ECU_A]
+transport = "can"
+
+[ecu.Ecu_B]
+transport = "can"
+
+[ecu.ecu_a]
+transport = "doip"
+
+[ecu.ECU_C]
+transport = "can"
+"#,
+            &[
+                "ECU sections 'ECU_A' (CAN), 'ecu_a' (DoIP) name the same ECU but pin it to \
+                 different transports",
+                "ECU sections 'Ecu_B' (CAN), 'ecu_b' (DoIP) name the same ECU but pin it to \
+                 different transports",
+            ]
+            .join("; "),
+        );
+    }
+
+    /// Case variants that pin the same transport agree, so whichever
+    /// `transport_pins` keeps, the pin is the same.
+    #[test]
+    fn case_variants_of_one_ecu_with_the_same_pin_are_accepted() {
+        let config = config_from_toml(
+            r#"
+[ecu.ECU_A]
+transport = "doip"
+
+[ecu.ecu_a]
+transport = "doip"
+"#,
+        );
+
+        assert!(config.validate_transport_pins().is_ok());
+        assert_eq!(
+            config.transport_pins(),
+            HashMap::from_iter([("ecu_a".to_owned(), TransportType::DoIP)])
+        );
+    }
+
+    #[test]
+    fn every_unsatisfiable_pin_is_reported_in_name_order() {
+        assert_pin_rejected(
+            r#"
+[doip]
+enabled = false
+
+[ecu.ECU_E]
+transport = "can"
+
+[ecu.ECU_B]
+transport = "doip"
+
+[ecu.ECU_D]
+transport = "kline"
+
+[ecu.ECU_A]
+protocol = "UDS_CAN"
+
+[ecu.ECU_F]
+transport = "doip"
+
+[ecu.ECU_C]
+transport = "can"
+"#,
+            &[
+                "Pins ECU 'ECU_B' to DoIP, but doip.enabled = false",
+                "Pins ECU 'ECU_C' to CAN, but there is no [can] section",
+                "Pins ECU 'ECU_D' to K-Line, but K-Line transport is not supported yet",
+                "Pins ECU 'ECU_E' to CAN, but there is no [can] section",
+                "Pins ECU 'ECU_F' to DoIP, but doip.enabled = false",
+            ]
+            .join("; "),
+        );
     }
 
     #[test]

@@ -505,7 +505,7 @@ ECU List Persistence
     The persisted topology covers DoIP gateways and the ECUs reachable through them. ECU list persistence
     requires the DoIP transport: if DoIP is disabled, it must behave as disabled (see below), even if
     ``ecu_list_persistence.enabled`` is ``true``. ECUs that communicate over CAN/ISO-TP (e.g. pinned to CAN
-    via a transport override) are never registered in the AssumedOnline state.
+    with ``transport = "can"`` in ``[ecu.<name>]``) are never registered in the AssumedOnline state.
 
     This is a core diagnostic-tester capability, usable purely through ``[communication]`` configuration
     (``ecu_list_persistence.enabled``, ``init_mode``); it does not require the Vehicle Topology Plugin (see
