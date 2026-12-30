@@ -48,7 +48,7 @@ endif
 	precommit precommit-all-features \
 	coverage coverage-can integration-coverage deny deny-unused-ignores \
 	generate-config generate-test-config generate-flatbuffers generate-protos docs rustdoc \
-	tool-versions setup-devenv install-uv install-protoc doctor run heap-profiling depgraph clean clean-doc help update
+	tool-versions setup-devenv install-uv install-protoc doctor run build-openapi-gen run-openapi-gen heap-profiling depgraph clean clean-doc help update
 
 build:
 	cargo +$(STABLE) build --locked $(ARGS)
@@ -154,7 +154,7 @@ update:
 	cargo +$(NIGHTLY) update
 
 generate-config:
-	cargo +$(STABLE) run --locked --all-features -- generate-config --output $(or $(OUTPUT),opensovd-cda.toml)
+	cargo +$(STABLE) run --locked --all-features --bin opensovd-cda -- generate-config --output $(or $(OUTPUT),opensovd-cda.toml)
 
 generate-test-config:
 	cargo +$(STABLE) test --locked --workspace --all-features --test integration_tests -- --exact --ignored util::config::tests::generate_compose_configs
@@ -249,7 +249,13 @@ doctor:
 	@uv run --locked --group tools ruff --version
 
 run:
-	cargo +$(STABLE) run --locked --release -- $(ARGS)
+	cargo +$(STABLE) run --locked --release --bin opensovd-cda -- $(ARGS)
+
+build-openapi-gen:
+	$(MAKE) build ARGS="-p cda-openapi-gen --release $(ARGS)"
+
+run-openapi-gen:
+	cargo +$(STABLE) run --locked --release -p cda-openapi-gen --bin cda-openapi-gen -- $(ARGS)
 
 heap-profiling:
 	RUSTFLAGS="--cfg heap_profiling -C force-frame-pointers=yes" cargo +$(STABLE) build --profile release-with-debug --bin opensovd-cda
@@ -303,6 +309,8 @@ help:
 		'setup-devenv                 Install pinned development tools' \
 		'doctor                       Check development prerequisites' \
 		'run ARGS="..."               Run the release binary' \
+		'build-openapi-gen            Build the standalone OpenAPI generator (release)' \
+		'run-openapi-gen ARGS="..."   Run the OpenAPI generator, e.g. ARGS="--mdd x.mdd -d out"' \
 		'heap-profiling               Build the heap-profiling binary' \
 		'depgraph                     Generate depgraph.png' \
 		'clean / clean-doc            Clean all artifacts or Rustdoc artifacts'
