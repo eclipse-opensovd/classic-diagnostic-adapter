@@ -306,7 +306,7 @@ mod tests {
                 tester_address: [0, 0],
                 protocol_version: ProtocolVersion::Iso13400_2010,
                 transport: DoipTransportConfig {
-                    tester_ip: "127.0.0.1".to_owned(),
+                    address: crate::address::DoipAddress::Ipv4(std::net::Ipv4Addr::LOCALHOST),
                     port: 13400,
                     vir_source_port: crate::config::VirSourcePort::default(),
                     tls_port: 0,
