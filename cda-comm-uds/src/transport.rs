@@ -368,17 +368,20 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
         let ecu_sem_key = ecu.read().await.request_lock_key();
 
         let ecu_permits = Arc::from(
-            self.request_ecu_permits(vec![ecu_sem_key.clone()])
-                .await
-                .map_err(|error| {
-                    tracing::error!(
-                        ecu = ecu_name,
-                        request_lock_key = %ecu_sem_key,
-                        %error,
-                        "Failed waiting for ECU request permit"
-                    );
-                    error
-                })?,
+            self.request_ecu_permits_with_timeout(
+                vec![ecu_sem_key.clone()],
+                uds_params.request_permit_timeout,
+            )
+            .await
+            .map_err(|error| {
+                tracing::error!(
+                    ecu = ecu_name,
+                    request_lock_key = %ecu_sem_key,
+                    %error,
+                    "Failed waiting for ECU request permit"
+                );
+                error
+            })?,
         );
         let mut gateway_task = None;
 
@@ -764,6 +767,7 @@ impl<S: EcuGateway, T: UdsEcuDb + VariantDetection + EcuSecurity> UdsManager<S, 
             (
                 UdsParameters {
                     timeout_default: ecu.timeout_default(),
+                    request_permit_timeout: ecu.request_permit_timeout(),
                     rc_21_retry_policy: ecu.rc_21_retry_policy(),
                     rc_21_completion_timeout: ecu.rc_21_completion_timeout(),
                     rc_21_repeat_request_time: ecu.rc_21_repeat_request_time(),

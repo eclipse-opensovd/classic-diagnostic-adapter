@@ -57,6 +57,8 @@ pub trait UdsComParams: Send + Sync + 'static {
     fn rc_94_repeat_request_time(&self) -> Duration;
     #[must_use]
     fn timeout_default(&self) -> Duration;
+    #[must_use]
+    fn request_permit_timeout(&self) -> Duration;
 }
 
 pub trait DoipComParams: Send + Sync + 'static {

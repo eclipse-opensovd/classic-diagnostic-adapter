@@ -53,6 +53,7 @@ impl ResetTask {
 
 pub(crate) struct UdsParameters {
     pub(crate) timeout_default: Duration,
+    pub(crate) request_permit_timeout: Duration,
     pub(crate) rc_21_retry_policy: RetryPolicy,
     pub(crate) rc_21_completion_timeout: Duration,
     pub(crate) rc_21_repeat_request_time: Duration,
