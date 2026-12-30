@@ -88,8 +88,7 @@ impl<S: SecurityPlugin> ComponentInfos for EcuManager<S> {
 
         // Maps a common abbreviated service short name (using the configured affixes) to
         // a vector of bytes of: service_id, ID_parameter_coded_const
-        let mut result_map: HashMap<String, HashSet<Vec<u8>>> = HashMap::default();
-
+        let mut result_map: HashMap<String, (HashSet<Vec<u8>>, String)> = HashMap::default();
         // Maps common short name to long name
         let mut long_name_map: HashMap<String, String> = HashMap::default();
 
@@ -100,25 +99,58 @@ impl<S: SecurityPlugin> ComponentInfos for EcuManager<S> {
             .flat_map(|services| services.iter())
             .map(datatypes::DiagService)
             .filter(|service| is_service_visible::<S>(security_plugin, service))
-            .filter(|service| {
-                service
-                    .request_id()
-                    .is_some_and(|id| configuration_sids.contains(&id))
-            })
+            .filter(|service| service.request_id().is_some_and(|id| configuration_sids.contains(&id)))
             .filter_map(|service| {
                 service
                     .diag_comm()
                     .map(|dc| (service, datatypes::DiagComm(dc)))
             })
-            .filter(|(_, dc)| {
-                dc.funct_class().is_some_and(|fc| {
-                    fc.iter().any(|fc| {
-                        fc.short_name()
-                            .is_some_and(|n| configuration_func_class_short_names.contains(n))
+            .filter_map(|(service, dc)| {
+                let mapping = &self
+                    .database_naming_convention
+                    .component_resource_mapping
+                    .configurations;
+
+                let is_configuration = if mapping.is_empty() {
+                    dc.funct_class().is_some_and(|fc| {
+                        fc.iter().any(|fc| {
+                            fc.short_name().is_some_and(|name| {
+                                configuration_func_class_short_names.contains(name)
+                             })
+                        })
                     })
-                })
+                } else {
+                    let convention = &self.database_naming_convention;
+
+                    match convention.component_resource_mapping.key_type {
+                        cda_interfaces::datatypes::ComponentResourceMappingKeyType::Semantic => {
+                            dc.semantic()
+                                .and_then(|semantic| {
+                                    convention.component_resource_category(semantic, mapping)
+                                })
+                                .is_some()
+                        }
+                        cda_interfaces::datatypes::ComponentResourceMappingKeyType::FunctionalClass => {
+                            dc.funct_class()
+                                .and_then(|functional_classes| {
+                                    functional_classes.iter().find_map(|fc| {
+                                        fc.short_name().and_then(|name| {
+                                            convention.component_resource_category(name, mapping)
+                                        })
+                                    })
+                                })
+                                .is_some()
+                        }
+                    }
+                };
+
+                if !is_configuration {
+                    return None;
+                }
+
+                Some((service, dc, "parameter".to_owned()))
             })
-            .for_each(|(service, diag_comm)| {
+            .for_each(|(service, diag_comm, configurations_type)| {
                 // trim short names so write and read services are grouped together
                 let common_short_name = diag_comm
                     .short_name()
@@ -162,25 +194,25 @@ impl<S: SecurityPlugin> ComponentInfos for EcuManager<S> {
                 service_abstract_entry.push(service_id);
                 service_abstract_entry.extend_from_slice(id_param_bytes);
 
-                result_map
+                let entry = result_map
                     .entry(common_short_name)
-                    .or_default()
-                    .insert(service_abstract_entry);
-            });
+                    .or_insert_with(|| (HashSet::default(), configurations_type));
 
+                entry.0.insert(service_abstract_entry);
+            });
         let mut result: Vec<_> = result_map
             .into_iter()
-            .map(
-                |(common_short_name, abstracts)| ComponentConfigurationsInfo {
+            .map(|(common_short_name, (abstracts, configurations_type))| {
+                ComponentConfigurationsInfo {
                     name: long_name_map
                         .get(&common_short_name)
                         .cloned()
                         .unwrap_or_default(),
                     id: common_short_name,
-                    configurations_type: "parameter".to_owned(),
+                    configurations_type,
                     service_abstract: abstracts.into_iter().collect(),
-                },
-            )
+                }
+            })
             .collect();
         result.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(result)
@@ -596,10 +628,37 @@ impl<S: SecurityPlugin> ComponentInfos for EcuManager<S> {
 }
 
 impl<S: SecurityPlugin> EcuManager<S> {
-    /// Resolves the `/data` category for a 0x22/0x2E `DiagComm` by looking at its functional
-    /// classes and matching them against the configured `category_mapping`. Falls back to
-    /// `default_category` if none of the service's functional classes have a mapping entry.
+    /// Resolves the `/data` category for a `DiagComm` using the configured component resource mapping.
+    /// Uses the semantic or functional class according to the configured mapping key type.
+    /// Falls back to the default category when the mapping is empty.
     fn category_for_diag_comm(&self, diag_comm: &datatypes::DiagComm<'_>) -> String {
+        let convention = &self.database_naming_convention;
+        let mapping = &convention.component_resource_mapping.data;
+
+        if !mapping.is_empty() {
+            match convention.component_resource_mapping.key_type {
+                cda_interfaces::datatypes::ComponentResourceMappingKeyType::Semantic => {
+                    if let Some(semantic) = diag_comm.semantic()
+                        && let Some(category) =
+                            convention.component_resource_category(semantic, mapping)
+                    {
+                        return category;
+                    }
+                }
+                cda_interfaces::datatypes::ComponentResourceMappingKeyType::FunctionalClass => {
+                    if let Some(functional_classes) = diag_comm.funct_class() {
+                        for functional_class in functional_classes {
+                            if let Some(name) = functional_class.short_name()
+                                && let Some(category) =
+                                    convention.component_resource_category(name, mapping)
+                            {
+                                return category;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         diag_comm
             .funct_class()
             .and_then(|fc_vec| {
@@ -607,14 +666,14 @@ impl<S: SecurityPlugin> EcuManager<S> {
                     .iter()
                     .filter_map(|fc| fc.short_name())
                     .find_map(|name| {
-                        self.database_naming_convention
+                        convention
                             .category_mapping
                             .iter()
-                            .find(|mapping| mapping.functional_class.eq_ignore_ascii_case(name))
-                            .map(|mapping| mapping.category.clone())
+                            .find(|entry| entry.functional_class.eq_ignore_ascii_case(name))
+                            .map(|entry| entry.category.clone())
                     })
             })
-            .unwrap_or_else(|| self.database_naming_convention.default_category.clone())
+            .unwrap_or_else(|| convention.default_category.clone())
     }
 
     fn diag_comm_to_component_data_info(
@@ -1681,6 +1740,7 @@ mod tests {
     /// `funct_class_name`.
     fn build_ecu_manager_with_rdbi_service_and_funct_class(
         service_name: &str,
+        semantic: Option<&str>,
         funct_class_name: Option<&str>,
         naming_convention: DatabaseNamingConvention,
     ) -> super::super::ecumanager::EcuManager<DefaultSecurityPluginData> {
@@ -1692,6 +1752,7 @@ mod tests {
         let funct_class = funct_class_name.map(|name| vec![db_builder.create_funct_class(name)]);
         let diag_comm = db_builder.create_diag_comm(DiagCommParams {
             short_name: service_name,
+            semantic,
             diag_class_type: DiagClassType::START_COMM,
             protocols: Some(vec![protocol]),
             funct_class,
@@ -1749,6 +1810,7 @@ mod tests {
         };
         let ecu_manager = build_ecu_manager_with_rdbi_service_and_funct_class(
             "EngineTemp",
+            None, // semantic
             Some("sensors"),
             naming_convention,
         );
@@ -1758,6 +1820,204 @@ mod tests {
         assert_eq!(
             result.first().expect("Expected one data item").category,
             "identData"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_components_data_info_resolves_semantic_mapping() {
+        use cda_interfaces::datatypes::{
+            ComponentResourceMapping, ComponentResourceMappingKeyType,
+        };
+
+        let naming_convention = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::Semantic,
+                data: [("IDENTIFICATION".to_owned(), "identData".to_owned())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+            default_category: "x-sovd2uds-unmapped".to_owned(),
+            ..Default::default()
+        };
+
+        let ecu_manager = build_ecu_manager_with_rdbi_service_and_funct_class(
+            "EngineTemp",
+            Some("identification"),
+            None,
+            naming_convention,
+        );
+
+        let result = ecu_manager.get_components_data_info(&skip_sec_plugin!());
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result
+                .first()
+                .expect("Expected at least one data item")
+                .category,
+            "identData"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_components_data_info_resolves_functional_class_mapping() {
+        use cda_interfaces::datatypes::{
+            ComponentResourceMapping, ComponentResourceMappingKeyType,
+        };
+
+        let naming_convention = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [
+                    ("varcoding".to_owned(), "storedData".to_owned()),
+                    ("Ident".to_owned(), "identData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                configurations: [
+                    ("varcoding".to_owned(), "storedData".to_owned()),
+                    ("Ident".to_owned(), "identData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            default_category: "x-sovd2uds-unmapped".to_owned(),
+            ..Default::default()
+        };
+
+        let ecu_manager = build_ecu_manager_with_rdbi_service_and_funct_class(
+            "EngineTemp",
+            None,
+            Some("Ident"),
+            naming_convention,
+        );
+
+        let result = ecu_manager.get_components_data_info(&skip_sec_plugin!());
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result
+                .first()
+                .expect("Expected at least one data item")
+                .category,
+            "identData"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_components_data_info_resolves_varcoding_functional_class_mapping() {
+        use cda_interfaces::datatypes::{
+            ComponentResourceMapping, ComponentResourceMappingKeyType,
+        };
+
+        let naming_convention = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [
+                    ("varcoding".to_owned(), "storedData".to_owned()),
+                    ("Ident".to_owned(), "identData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                configurations: [
+                    ("varcoding".to_owned(), "storedData".to_owned()),
+                    ("Ident".to_owned(), "identData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            default_category: "x-sovd2uds-unmapped".to_owned(),
+            ..Default::default()
+        };
+
+        let ecu_manager = build_ecu_manager_with_rdbi_service_and_funct_class(
+            "VarCodingService",
+            None,
+            Some("varcoding"),
+            naming_convention,
+        );
+
+        let result = ecu_manager.get_components_data_info(&skip_sec_plugin!());
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(
+            result
+                .first()
+                .expect("Expected at least one data item")
+                .category,
+            "storedData"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_data_and_configurations_use_separate_resource_mappings() {
+        use cda_interfaces::datatypes::{
+            ComponentResourceMapping, ComponentResourceMappingKeyType,
+        };
+
+        let naming_convention = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [("calibration".to_owned(), "identData".to_owned())]
+                    .into_iter()
+                    .collect(),
+                configurations: [("varcoding".to_owned(), "storedData".to_owned())]
+                    .into_iter()
+                    .collect(),
+            },
+            default_category: "x-sovd2uds-unmapped".to_owned(),
+            ..Default::default()
+        };
+
+        let calibration_manager = build_ecu_manager_with_configuration_service(
+            "Calibration1",
+            "calibration",
+            naming_convention.clone(),
+        );
+
+        let data_result = calibration_manager.get_components_data_info(&skip_sec_plugin!());
+
+        assert_eq!(data_result.len(), 1);
+        assert_eq!(
+            data_result
+                .first()
+                .expect("Expected one data item")
+                .category,
+            "identData"
+        );
+        let configurations_result = calibration_manager
+            .get_components_configurations_info(&skip_sec_plugin!())
+            .expect("should return Ok");
+
+        assert!(configurations_result.is_empty());
+
+        let varcoding_manager = build_ecu_manager_with_configuration_service(
+            "VarCoding1",
+            "varcoding",
+            naming_convention,
+        );
+
+        let data_result = varcoding_manager.get_components_data_info(&skip_sec_plugin!());
+        assert_eq!(data_result.len(), 1);
+        assert_eq!(
+            data_result
+                .first()
+                .expect("Expected one data item")
+                .category,
+            "x-sovd2uds-unmapped"
+        );
+        let configurations_result = varcoding_manager
+            .get_components_configurations_info(&skip_sec_plugin!())
+            .expect("should return Ok");
+
+        assert_eq!(configurations_result.len(), 1);
+        assert_eq!(
+            configurations_result
+                .first()
+                .expect("Expected one configuration item")
+                .id,
+            "VarCoding1"
         );
     }
 
@@ -1773,6 +2033,7 @@ mod tests {
         };
         let ecu_manager = build_ecu_manager_with_rdbi_service_and_funct_class(
             "EngineTemp",
+            None, // semantic
             Some("unrelated_class"),
             naming_convention,
         );
@@ -1797,6 +2058,7 @@ mod tests {
         };
         let ecu_manager = build_ecu_manager_with_rdbi_service_and_funct_class(
             "EngineTemp",
+            None,
             None,
             naming_convention,
         );
@@ -1944,5 +2206,99 @@ mod tests {
             "Service whose functional class is not in configuration_functional_classes must not \
              be routed to /configurations"
         );
+    }
+
+    #[tokio::test]
+    async fn test_get_components_configurations_info_uses_resource_mapping() {
+        use cda_interfaces::datatypes::{
+            ComponentResourceMapping, ComponentResourceMappingKeyType,
+        };
+
+        let naming_convention = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                configurations: [("CALIBRATION".to_owned(), "storedData".to_owned())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let ecu_manager = build_ecu_manager_with_configuration_service(
+            "Calibration1",
+            "calibration",
+            naming_convention,
+        );
+
+        let result = ecu_manager
+            .get_components_configurations_info(&skip_sec_plugin!())
+            .expect("should return Ok");
+
+        assert_eq!(
+            result.len(),
+            1,
+            "A service matching the configured configurations mapping should be included"
+        );
+        assert_eq!(
+            result
+                .first()
+                .expect("Expected at least one configuration item")
+                .id,
+            "Calibration1"
+        );
+        assert_eq!(
+            result
+                .first()
+                .expect("Expected at least one configuration item")
+                .configurations_type,
+            "parameter"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_get_components_configurations_info_maps_varcoding_and_ident() {
+        use cda_interfaces::datatypes::{
+            ComponentResourceMapping, ComponentResourceMappingKeyType,
+        };
+
+        let naming_convention = DatabaseNamingConvention {
+            component_resource_mapping: ComponentResourceMapping {
+                key_type: ComponentResourceMappingKeyType::FunctionalClass,
+                data: [
+                    ("varcoding".to_owned(), "storedData".to_owned()),
+                    ("Ident".to_owned(), "identData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+                configurations: [
+                    ("varcoding".to_owned(), "storedData".to_owned()),
+                    ("Ident".to_owned(), "identData".to_owned()),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            ..Default::default()
+        };
+
+        for (service_name, funct_class) in
+            [("VarCoding1", "varcoding"), ("Identification1", "Ident")]
+        {
+            let ecu_manager = build_ecu_manager_with_configuration_service(
+                service_name,
+                funct_class,
+                naming_convention.clone(),
+            );
+
+            let result = ecu_manager
+                .get_components_configurations_info(&skip_sec_plugin!())
+                .expect("should return Ok");
+
+            assert!(
+                result.iter().any(|item| item.id == service_name),
+                "Service {service_name} with functional class {funct_class} should be included in \
+                 /configurations"
+            );
+        }
     }
 }
