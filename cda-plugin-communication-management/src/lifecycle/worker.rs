@@ -469,6 +469,20 @@ impl LifecycleWorker {
             .publish_enabling_result(result, kind, attempt)
     }
 
+    /// Deinitialization must stop all preemptible work before the transport
+    /// goes down. A guard left over here belongs to work that no
+    /// `deinitialize` hook stops, which is a bug in that work.
+    fn check_preemptible_guards_released(&self) {
+        let remaining = self.state.lock().preemptible_guards.len();
+        if remaining > 0 {
+            tracing::warn!(
+                remaining,
+                "Preemptible communication guards still held after deinitialization, their work \
+                 is cut off by the transport disable"
+            );
+        }
+    }
+
     /// Disables the transport for the current lease owner.
     async fn execute_disable(
         &self,
@@ -492,6 +506,7 @@ impl LifecycleWorker {
         }
 
         deinitialize_all(&self.resources.initializers).await;
+        self.check_preemptible_guards_released();
 
         match self.resources.transport_control.disable().await {
             Ok(()) => self.state.lock().publish_disable_result(id, Ok(())),

@@ -25,9 +25,14 @@ use std::time::Duration;
 
 pub mod disable;
 
-pub use access::{CommunicationAccess, CommunicationError, CommunicationGuard, CommunicationState};
+pub use access::{
+    CommunicationAccess, CommunicationError, CommunicationGuard, CommunicationState,
+    PreemptibleCommunicationGuard,
+};
 use async_trait::async_trait;
-pub use disable::{DisableCommunication, DisableError, DisableGuard, DisableReason};
+pub use disable::{
+    CommunicationInUse, DisableCommunication, DisableError, DisableGuard, DisableReason,
+};
 pub use doip_connect::{DoipConnect, DoipEndpoint};
 pub use error::CommControlError;
 pub use operation::{
@@ -220,6 +225,10 @@ pub const DEFAULT_DEFERRED_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Default upper bound for each `networkreset` rediscovery wait.
 pub const DEFAULT_NETWORK_RESET_REDISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default time (in milliseconds) an exclusive disable waits for in-flight
+/// diagnostic requests to finish, see
+/// [`CommunicationSettings::disable_drain_timeout_ms`].
+pub const DEFAULT_DISABLE_DRAIN_TIMEOUT_MS: u64 = 5000;
 
 /// Persistence of the detected ECU/gateway topology across restarts.
 #[derive(
@@ -289,6 +298,12 @@ pub struct CommunicationSettings {
     /// the bring-up of the rediscovery, including its variant detection, then for the
     /// resulting rediscovery to settle (and be persisted, if enabled).
     pub network_reset_rediscovery_timeout_seconds: u64,
+    /// How long (in milliseconds) an exclusive disable, i.e. for a runtime
+    /// update or a network reset, waits for in-flight diagnostic requests and variant detection
+    /// to finish before refusing. New requests are refused while it waits.
+    /// Background tester present never blocks a disable. `0` refuses
+    /// immediately while any request is in flight.
+    pub disable_drain_timeout_ms: u64,
     /// Topology plugin settings (`ecu_list_persistence`, `vam_handling_mode`).
     #[serde(flatten)]
     pub topology: TopologySettings,
@@ -303,6 +318,7 @@ impl Default for CommunicationSettings {
             deferred_retry_after_seconds: DEFAULT_DEFERRED_RETRY_AFTER.as_secs(),
             network_reset_rediscovery_timeout_seconds: DEFAULT_NETWORK_RESET_REDISCOVERY_TIMEOUT
                 .as_secs(),
+            disable_drain_timeout_ms: DEFAULT_DISABLE_DRAIN_TIMEOUT_MS,
             topology: TopologySettings::default(),
         }
     }

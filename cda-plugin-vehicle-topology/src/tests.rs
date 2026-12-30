@@ -18,8 +18,8 @@ use std::sync::{
 
 use cda_interfaces::{
     communication_control::{
-        CommunicationOperation, CommunicationOperationFailure, CommunicationState,
-        disable::DisableGuard,
+        CommunicationInUse, CommunicationOperation, CommunicationOperationFailure,
+        CommunicationState, disable::DisableGuard,
     },
     topology::{RediscoveryTicket, TopologyClearError, TopologyStoreError},
 };
@@ -134,7 +134,7 @@ struct FakeDisable {
 impl DisableCommunication for FakeDisable {
     async fn disable(&self, _reason: DisableReason) -> Result<Box<dyn DisableGuard>, DisableError> {
         if self.in_use.load(Ordering::Relaxed) {
-            return Err(DisableError::InUse);
+            return Err(DisableError::InUse(CommunicationInUse::default()));
         }
         if let Some(hold) = &self.hold_disable {
             hold.notified().await;
